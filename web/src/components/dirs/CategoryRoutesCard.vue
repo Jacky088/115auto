@@ -26,7 +26,7 @@
               <span>：</span>
             </span>
             <el-select v-model="unclassifiedAction" class="unclassified-select" filterable allow-create
-                       fit-input-width default-first-option @change="onUnclassifiedChange">
+                       default-first-option @change="onUnclassifiedChange">
               <el-option label="跳过（不转存、不云下载）" value="skip" />
               <el-option label="/待整理" value="/待整理" />
             </el-select>
@@ -64,6 +64,10 @@
         </template>
       </el-table-column>
     </el-table>
+    <div class="tip-box" style="margin-top: 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap">
+      <span>如需配置「分享追更」或「按文件名去重」策略，请前往全局转存控制设置。</span>
+      <el-button link type="primary" size="small" @click="$router.push('/settings?tab=transfer')">前往「系统设置 → 转存控制」→</el-button>
+    </div>
     <div class="btn-row end" style="margin-top: 14px">
       <span v-if="dirtyRoutes" class="tip-text">修改需点击「保存目录映射」后生效</span>
       <el-button type="primary" :disabled="!dirtyRoutes" @click="saveRoutes">保存目录映射</el-button>
@@ -104,7 +108,8 @@ const dirError = (p) => {
   if (!p || p === 'skip') return ''
   if (!p.startsWith('/')) return '目录需以 / 开头，填写 115 网盘路径，例如 /未整理'
   if (p === '/') return '不能使用网盘根目录 /，请填写一个子目录，例如 /未整理'
-  if (p.split('/').some((seg) => seg === '..')) return '目录不能包含 ..'
+  if (p.includes('\\') || p.includes('\0')) return '目录不能包含反斜杠或非法字符'
+  if (p.split('/').some((seg) => seg === '.' || seg === '..')) return '目录不能包含 . 或 ..'
   if (/\s/.test(p)) return '目录不能包含空格，请去掉空格后重试'
   if (p.length > 200) return '目录过长，请控制在 200 个字符以内'
   return ''
@@ -180,6 +185,11 @@ const removeRoute = async (idx) => {
 const addRoute = () => {
   const cat = newCat.value.trim()
   if (!cat) return
+  if (routes.value.some((r) => r.category === cat)) {
+    newCat.value = ''
+    ElMessage.warning(`分类「${cat}」已存在`)
+    return
+  }
   routes.value.push({ category: cat, target_dir: `/媒体库/${cat}`, offline_dir: '' })
   newCat.value = ''
   dirtyRoutes.value = true

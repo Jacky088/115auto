@@ -94,6 +94,7 @@
 import { computed, onUnmounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api, errMsg, fmtSize } from '../../api'
+import { alertWarning } from '../../composables/confirmDialog'
 import { runPreviewJob } from '../../composables/previewJob'
 
 const emit = defineEmits(['started'])
@@ -109,7 +110,7 @@ const previewFromCache = ref(false)
 const previewCountdown = ref(0)     // 弹窗自动暂存倒计时（秒）= 缓存剩余寿命
 let previewTimer = null
 
-const openPreviewDialog = (data, fromCache) => {
+const openPreviewDialog = (data, fromCache, useCacheCountdown = true) => {
   previewData.value = data
   previewFromCache.value = !!fromCache
   const sel = {}
@@ -120,7 +121,12 @@ const openPreviewDialog = (data, fromCache) => {
   previewSearch.value = ''
   previewPage.value = 1
   previewVisible.value = true
-  startPreviewCountdown()
+  if (useCacheCountdown && previewCache.value) {
+    startPreviewCountdown()
+  } else {
+    stopPreviewCountdown()
+    previewCountdown.value = 0
+  }
 }
 
 const startPreviewCountdown = () => {
@@ -168,8 +174,8 @@ const runPreview = async (ruleIds = null) => {
     return
   }
   if (pv.truncated) ElMessage.warning(pv.msg || '本轮扫描达到预算上限，已返回部分结果')
-  previewCache.value = { ts: Date.now(), data: pv }
-  openPreviewDialog(pv, false)
+  if (!hasFilter) previewCache.value = { ts: Date.now(), data: pv }
+  openPreviewDialog(pv, false, !hasFilter)
 }
 
 const previewRows = computed(() => {
@@ -234,7 +240,7 @@ const togglePreviewGroup = (group, val) => {
 
 const confirmRunAfterPreview = async () => {
   if (!previewSelectedIds.value.length) {
-    ElMessage.warning('请至少勾选一个需要执行分流整理的文件')
+    alertWarning({ title: '未选择文件', message: '请至少勾选一个需要执行分流整理的文件' })
     return
   }
   previewConfirming.value = true

@@ -118,6 +118,7 @@
 <script setup>
 import { computed, inject, ref } from 'vue'
 import { api, errMsg, toast } from '../../api'
+import { alertWarning } from '../../composables/confirmDialog'
 import DirPicker from '../DirPicker.vue'
 
 const { loadRules, loadStatus, isMobile } = inject('mediaCtx')
@@ -211,12 +212,12 @@ async function saveRule() {
   const isOrg = ruleDialog.value.mode === 'organize'
   if (isOrg) {
     if (!ruleDialog.value.source_dir.trim()) {
-      toast.error('源扫描目录为必选项，必须先选取网盘源目录')
+      await alertWarning({ title: '缺少源目录', message: '源扫描目录为必选项，必须先选取网盘源目录' })
       return
     }
   } else {
     if (!ruleDialog.value.target_dir.trim()) {
-      toast.error('刮削媒体目录为必选项，必须先选取媒体库目录')
+      await alertWarning({ title: '缺少刮削目录', message: '刮削媒体目录为必选项，必须先选取媒体库目录' })
       return
     }
   }

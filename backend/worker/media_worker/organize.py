@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import posixpath
+import random
 import time
 import uuid
 
@@ -23,7 +24,7 @@ from .common import (
     get_media_settings,
     is_system_running,
 )
-from .reports import _build_organize_tg_report
+from .reports import _build_organize_tg_report, aggregate_media_groups
 
 def _mw():
     """延迟获取 media_worker 包门面，避免循环导入并保证测试 patch 透明生效。"""
@@ -85,6 +86,11 @@ async def execute_organize_queue(rule_ids: list[int] | None = None, trigger: str
     """
     if not is_system_running():
         return {"ok": False, "msg": "系统处于停止状态，请先点击顶栏「运行」启动系统"}
+    if not await asyncio.to_thread(lambda: bool(db.get_setting("media_organize_enabled", False))):
+        return {"ok": False, "msg": "「目录整理」总开关已关闭，请先在「策略与设置」中开启"}
+    cd = _mw().client.risk_cooldown_remaining()
+    if cd > 0:
+        return {"ok": False, "risk_aborted": True, "msg": f"115 风控冷却中，请 {cd} 秒后再试"}
 
     lock = _get_lock("organize")
     if lock.locked():
@@ -146,6 +152,8 @@ async def execute_organize_queue(rule_ids: list[int] | None = None, trigger: str
 
                 for idx, it in enumerate(items, 1):
                     _check_not_cancelled()
+                    if trigger == "schedule" and not transfer_gate.is_in_schedule_window():
+                        raise MediaCancelled("已进入全局防风控静默时段，定时整理安全暂停")
                     pm: ParsedMedia = it["parsed"]
                     rel_dir, fname = format_media_target(pm, settings)
                     full_dest_dir, final_name = _split_rel_and_name(it["dest_root"], rel_dir, fname)
@@ -188,6 +196,19 @@ async def execute_organize_queue(rule_ids: list[int] | None = None, trigger: str
                             })
                         else:
                             skip_cnt += 1
+                            skip_reason = str(res.get("reason") or "已符合规范或跳过")[:300]
+                            await asyncio.to_thread(
+                                db.insert,
+                                "INSERT INTO organized_records "
+                                "(task_id, file_id, parent_cid, sha1, size, orig_path, orig_name, dest_path, dest_name, action, status, note, batch_id, undone, created_at) "
+                                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'skip', 'skipped', ?, ?, 0, ?)",
+                                (
+                                    tid, it["file_id"], str(it.get("parent_cid") or ""), str(it.get("sha1") or ""),
+                                    int(it.get("size") or 0), it["orig_path"], it["orig_name"],
+                                    str(res.get("dest_path") or full_dest_dir), str(res.get("dest_name") or final_name),
+                                    skip_reason, batch_id, time.time(),
+                                ),
+                            )
                         if res.get("replaced_file_id"):
                             from . import meta_gc
                             await asyncio.to_thread(meta_gc.cleanup_replaced_media_task, res["replaced_file_id"])
@@ -205,12 +226,23 @@ async def execute_organize_queue(rule_ids: list[int] | None = None, trigger: str
                             "UPDATE media_tasks SET status='failed', error=?, updated_at=?, finished_at=? WHERE id=?",
                             (str(e)[:400], time.time(), time.time(), tid),
                         )
+                        await asyncio.to_thread(
+                            db.insert,
+                            "INSERT INTO organized_records "
+                            "(task_id, file_id, parent_cid, sha1, size, orig_path, orig_name, dest_path, dest_name, action, status, note, batch_id, undone, created_at) "
+                            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'fail', 'failed', ?, ?, 0, ?)",
+                            (
+                                tid, it["file_id"], str(it.get("parent_cid") or ""), str(it.get("sha1") or ""),
+                                int(it.get("size") or 0), it["orig_path"], it["orig_name"],
+                                full_dest_dir, final_name, str(e)[:300], batch_id, time.time(),
+                            ),
+                        )
                         if _is_risk_error(e):
                             consec_risk += 1
-                            if consec_risk >= 2:
-                                alert_msg = "🚨 目录整理连续触发 2 次 115 风控拦截，已立即安全熔断并恢复主程序队列！"
+                            if consec_risk >= 2 or _mw().client.risk_cooldown_remaining() > 0:
+                                alert_msg = "🚨 目录整理触发 115 风控拦截，已立即安全熔断并恢复主程序队列！"
                                 logstream.error("organize", alert_msg)
-                                raise _RiskCircuitBreak("连续触发 2 次 115 风控限制，目录整理已安全熔断")
+                                raise _RiskCircuitBreak("触发 115 风控限制，目录整理已安全熔断")
                         else:
                             consec_risk = 0
 
@@ -236,6 +268,11 @@ async def execute_organize_queue(rule_ids: list[int] | None = None, trigger: str
                 await asyncio.to_thread(db.set_setting, "media_organize_last_run", now)
 
                 logstream.info("organize", f"✅ 目录整理完成：成功 {done_cnt}，跳过 {skip_cnt}，失败 {fail_cnt}")
+                if done_cnt > 0:
+                    try:
+                        _mw().notify_new_media_for_scrape()
+                    except Exception:
+                        pass
                 result_payload = {
                     "ok": True, "batch_id": batch_id, "total": total,
                     "done": done_cnt, "skipped": skip_cnt, "failed": fail_cnt,
@@ -272,6 +309,34 @@ async def execute_organize_queue(rule_ids: list[int] | None = None, trigger: str
         transfer_gate.resume_all()
 
     elapsed_sec = int(round(time.monotonic() - started_at))
+    all_groups = aggregate_media_groups(done_items)
+    latest_report = {
+        "batch_id": batch_id,
+        "trigger": trigger,
+        "outcome": outcome,
+        "finished_at": time.time(),
+        "elapsed_sec": elapsed_sec,
+        "done": done_cnt,
+        "unorganized": skip_cnt + fail_cnt,
+        "skipped": skip_cnt,
+        "failed": fail_cnt,
+        "removed_dirs": removed_dirs,
+        "total_groups": len(all_groups),
+        "groups": [
+            {
+                "media_type": g["media_type"],
+                "title": g["title"],
+                "year": g["year"],
+                "count": g["count"],
+                "sub_count": g["sub_count"],
+                "is_bdmv": g["is_bdmv"],
+                "target_disp": g["target_disp"],
+            }
+            for g in all_groups[:20]
+        ],
+    }
+    await asyncio.to_thread(db.set_setting, "media_organize_last_report", latest_report)
+
     tg_text = _build_organize_tg_report(
         outcome=outcome,
         scan_stats=organize_scan_stats,
@@ -289,7 +354,7 @@ async def execute_organize_queue(rule_ids: list[int] | None = None, trigger: str
         error_msg=outcome_msg,
         system_running=is_system_running(),
     )
-    if tg_text:
+    if tg_text and bool(settings.get("media_organize_notify", True)):
         jobs.enqueue_tg_message(tg_text, gap_sec=1.0)
 
     return result_payload
@@ -300,6 +365,8 @@ def _undo_records_sync(records: list[dict]) -> tuple[int, int]:
     failed = 0
     recreated_cids: dict[str, int] = {}
     for rec in records:
+        if transfer_gate.is_cancel_requested() or _mw().client.risk_cooldown_remaining() > 0:
+            break
         try:
             fid = str(rec["file_id"])
             orig_cid = int(str(rec.get("parent_cid") or "0") or 0)
@@ -343,10 +410,13 @@ def _undo_records_sync(records: list[dict]) -> tuple[int, int]:
                 _mw().client.rename_entry(fid, orig_name)
             db.execute("UPDATE organized_records SET undone=1 WHERE id=?", (rec["id"],))
             undone += 1
-            time.sleep(0.6 * _mw().client.pace_factor())
+            time.sleep(random.uniform(0.5, 1.0) * _mw().client.pace_factor())
         except Exception as e:
             failed += 1
             logstream.warn("organize", f"撤销记录 #{rec['id']}({rec['dest_name']}) 失败: {e}")
+            if _is_risk_error(e):
+                logstream.error("organize", "🚨 撤销整理触发 115 风控拦截，已立即中止剩余撤销！")
+                break
     return undone, failed
 
 
@@ -360,20 +430,29 @@ async def undo_organized(batch_id: str = "", record_id: int = 0) -> dict:
     lock = _get_lock("organize")
     if lock.locked():
         return {"ok": False, "msg": "目录整理或撤销任务已在执行中，请稍后再试"}
+    cd = _mw().client.risk_cooldown_remaining()
+    if cd > 0:
+        return {"ok": False, "msg": f"115 风控冷却中，请 {cd} 秒后再试"}
 
-    async with lock:
-        if transfer_gate.is_exclusive_busy():
-            return {"ok": False, "msg": "当前正在执行整理或刮削，请待结束后再执行撤销"}
-        if record_id:
-            rows = [dict(r) for r in await asyncio.to_thread(
-                db.query, "SELECT * FROM organized_records WHERE id=? AND undone=0", (int(record_id),)
-            )]
-        else:
-            rows = [dict(r) for r in await asyncio.to_thread(
-                db.query, "SELECT * FROM organized_records WHERE batch_id=? AND undone=0 ORDER BY id DESC", (batch_id,)
-            )]
-        if not rows:
-            return {"ok": False, "msg": "没有找到可撤销的未回退记录"}
+    ok, busy_msg = transfer_gate.try_begin_exclusive("organize", require_running=False)
+    if not ok:
+        return {"ok": False, "msg": busy_msg}
 
-        undone, failed = await _mw().client.run_pan_thread(_undo_records_sync, rows)
-        return {"ok": undone > 0, "undone": undone, "failed": failed, "msg": f"已撤销 {undone} 条，失败 {failed} 条"}
+    try:
+        async with lock:
+            if record_id:
+                rows = [dict(r) for r in await asyncio.to_thread(
+                    db.query, "SELECT * FROM organized_records WHERE id=? AND COALESCE(status,'done')='done' AND undone=0", (int(record_id),)
+                )]
+            else:
+                rows = [dict(r) for r in await asyncio.to_thread(
+                    db.query, "SELECT * FROM organized_records WHERE batch_id=? AND COALESCE(status,'done')='done' AND undone=0 ORDER BY id DESC", (batch_id,)
+                )]
+            if not rows:
+                return {"ok": False, "msg": "没有找到可撤销的未回退记录"}
+
+            undone, failed = await _mw().client.run_pan_thread(_undo_records_sync, rows)
+            return {"ok": undone > 0, "undone": undone, "failed": failed, "msg": f"已撤销 {undone} 条，失败 {failed} 条"}
+    finally:
+        transfer_gate.clear_cancel()
+        transfer_gate.resume_all()

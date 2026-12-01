@@ -21,14 +21,31 @@
         </template>
       </div>
 
+      <!-- 搜索与排序（纯本地模糊过滤排序，不额外请求 115 接口） -->
+      <div class="dp-toolbar">
+        <el-input v-model="searchKeyword" placeholder="模糊搜索当前目录（支持空格多词 / 跳字）..." clearable class="dp-search">
+          <template #prefix><el-icon><Search /></el-icon></template>
+        </el-input>
+        <el-select v-model="sortBy" class="dp-sort">
+          <el-option label="默认排序" value="default" />
+          <el-option label="时间：最新在前" value="mtime_desc" />
+          <el-option label="时间：最早在前" value="mtime_asc" />
+          <el-option label="名称：A → Z" value="name_asc" />
+        </el-select>
+      </div>
+
       <div ref="listEl" v-loading="loading" class="dp-list">
         <el-alert v-if="loadErr" :title="loadErr" type="error" show-icon :closable="false" />
         <div v-else-if="!dirs.length && !loading" class="dp-empty">当前目录下没有文件夹</div>
-        <div v-for="d in dirs" :key="rowPath(d)" class="dp-row"
+        <div v-else-if="!filteredDirs.length && !loading" class="dp-empty">
+          未找到匹配「{{ searchKeyword.trim() }}」的文件夹
+        </div>
+        <div v-for="d in filteredDirs" :key="rowPath(d)" class="dp-row"
              :class="{ active: selectedPath === rowPath(d) }" @click="select(d)">
           <span class="dp-radio" />
           <el-icon :size="16" class="dp-folder"><Folder /></el-icon>
           <span class="dp-name" :title="d.name">{{ d.name }}</span>
+          <span v-if="d.mtime || d.ctime" class="dp-time">{{ fmtTime(d.mtime || d.ctime) }}</span>
           <el-button text type="primary" @click.stop="enter(d)">进入</el-button>
         </div>
       </div>
@@ -59,6 +76,7 @@
 import { computed, nextTick, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { Search } from '@element-plus/icons-vue'
 import { api, errMsg } from '../api'
 
 defineProps({
@@ -75,8 +93,50 @@ const loading = ref(false)
 const loadErr = ref('')
 const crumbs = ref([{ id: 0, name: '根目录' }])
 const dirs = ref([])
+const searchKeyword = ref('')
+const sortBy = ref('default')
 const selectedPath = ref('')
 const selectedNode = ref(null)
+
+const _subseqMatch = (target, tok) => {
+  let ti = 0
+  for (let i = 0; i < target.length && ti < tok.length; i += 1) {
+    if (target[i] === tok[ti]) ti += 1
+  }
+  return ti === tok.length
+}
+
+const _fuzzyMatch = (name, query) => {
+  const target = String(name || '').toLowerCase()
+  const tokens = String(query || '').trim().toLowerCase().split(/\s+/).filter(Boolean)
+  if (!tokens.length) return true
+  return tokens.every((tok) => target.includes(tok) || _subseqMatch(target, tok))
+}
+
+const filteredDirs = computed(() => {
+  const kw = searchKeyword.value.trim()
+  let list = kw
+    ? dirs.value.filter((d) => _fuzzyMatch(d.name, kw))
+    : dirs.value.slice()
+
+  if (sortBy.value === 'mtime_desc') {
+    list.sort((a, b) => (Number(b.mtime || b.ctime || 0) - Number(a.mtime || a.ctime || 0)))
+  } else if (sortBy.value === 'mtime_asc') {
+    list.sort((a, b) => (Number(a.mtime || a.ctime || 0) - Number(b.mtime || b.ctime || 0)))
+  } else if (sortBy.value === 'name_asc') {
+    list.sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN'))
+  }
+  return list
+})
+
+const fmtTime = (ts) => {
+  const n = Number(ts || 0)
+  if (!n) return ''
+  const d = new Date(n * 1000)
+  if (Number.isNaN(d.getTime())) return ''
+  const pad = (x) => String(x).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
 
 const currentCid = computed(() => crumbs.value[crumbs.value.length - 1].id)
 // 根目录表示为 /；其余按面包屑逐级拼接
@@ -93,6 +153,8 @@ const goAccount = () => { emitVisible(false); router.push('/account') }
 const onOpen = () => {
   loginErr.value = ''
   loadErr.value = ''
+  searchKeyword.value = ''
+  sortBy.value = 'default'
   selectedPath.value = ''
   selectedNode.value = null
   crumbs.value = [{ id: 0, name: '根目录' }]
@@ -135,12 +197,14 @@ const select = (d) => {
 }
 const enter = (d) => {
   crumbs.value = [...crumbs.value, { id: d.id, name: d.name }]
+  searchKeyword.value = ''
   _resetPick()
   load(d.id)
 }
 const goTo = (i) => {
   if (i === crumbs.value.length - 1) return
   crumbs.value = crumbs.value.slice(0, i + 1)
+  searchKeyword.value = ''
   _resetPick()
   load(crumbs.value[i].id)
 }
@@ -154,12 +218,14 @@ const showMkdir = async () => {
     name = (r.value || '').trim()
   } catch { return } // 取消
   if (!name) return
+  const targetCid = currentCid.value
   try {
-    const { data } = await api.post('/api/files/mkdir', { pid: currentCid.value, name })
+    const { data } = await api.post('/api/files/mkdir', { pid: targetCid, name })
     ElMessage.success(`「${name}」已创建`)
-    await load(currentCid.value)
+    if (currentCid.value !== targetCid) return
+    await load(targetCid)
     // 创建成功后自动勾选新文件夹，方便直接确定
-    if (data?.cid != null && String(data.cid) !== '0') {
+    if (currentCid.value === targetCid && data?.cid != null && String(data.cid) !== '0') {
       selectedPath.value = rowPath({ name })
       selectedNode.value = { cid: String(data.cid), name, path: selectedPath.value }
     }
@@ -199,8 +265,13 @@ const needLogin = computed(() => !!loginErr.value && !dirs.value.length)
 .dp-crumb:hover { background: var(--saas-hover); color: var(--el-color-primary); }
 .dp-crumb.current { color: var(--saas-text-main); font-weight: 600; cursor: default; }
 .dp-sep { color: var(--saas-text-sub); }
+.dp-toolbar {
+  display: flex; align-items: center; gap: 8px; margin-top: 10px;
+}
+.dp-search { flex: 1; min-width: 0; }
+.dp-sort { width: 158px; flex: none; }
 .dp-list {
-  margin-top: 10px; max-height: 320px; overflow-y: auto;
+  margin-top: 8px; max-height: 320px; overflow-y: auto;
   border: 1px solid var(--saas-line); border-radius: 8px; min-height: 140px;
   background: var(--glass-bg, transparent);
 }
@@ -219,6 +290,10 @@ const needLogin = computed(() => !!loginErr.value && !dirs.value.length)
 }
 .dp-folder { color: #f59e0b; flex: none; }
 .dp-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dp-time {
+  flex: none; font-size: var(--fs-caption, 12px); color: var(--saas-text-sub);
+  font-variant-numeric: tabular-nums;
+}
 .dp-empty { padding: 40px 0; text-align: center; color: var(--saas-text-sub); font-size: var(--fs-body); }
 .dp-picked { margin-top: 10px; font-size: var(--fs-body); color: var(--saas-text-sub); }
 .dp-footer { display: flex; justify-content: space-between; align-items: center; width: 100%; gap: 12px; flex-wrap: wrap; }

@@ -71,7 +71,10 @@ def require_token(x_api_token: str = Header(default=""), request: Request = None
 
 def _share_code_from_url(url: str) -> tuple[str, str]:
     """从 115 分享链接提取 (share_code, receive_code)。"""
-    m = re.search(r"115\.com/s/([0-9A-Za-z]+)(?:\?password=([0-9A-Za-z]+))?", url or "")
+    m = re.search(
+        r"(?:(?:115|115cdn|anxia)\.com/s/|115://)([0-9A-Za-z]+)(?:\?password=([0-9A-Za-z]+))?",
+        url or "",
+    )
     if m:
         return m.group(1), m.group(2) or ""
     return "", ""
@@ -127,6 +130,10 @@ def enqueue_transfer(body: dict):
     rc = str(body.get("receive_code") or "").strip()
     if url and not code:
         code, rc = _share_code_from_url(url)
+    elif url and code:
+        url_code, _ = _share_code_from_url(url)
+        if not url_code or url_code != code:
+            raise HTTPException(400, "share_url 格式不合法或与 share_code 不一致")
     if not rc and "?" in url:
         m = re.search(r"[?&]password=([0-9A-Za-z]+)", url)
         if m:
@@ -135,7 +142,14 @@ def enqueue_transfer(body: dict):
     err = validate_link("share", code, share_url)
     if err:
         raise HTTPException(400, err)
+    if not bool(db.get_setting("enable_share_transfer", True)):
+        raise HTTPException(400, "「115 分享链接转存」功能开关已关闭")
     title = str(body.get("title") or "")[:200]
+    from ..core import classifier
+    cat = classifier.classify(title)[0] if title else ""
+    target_dir = classifier.resolve_target(cat)
+    if not target_dir:
+        target_dir = str(db.get_setting("default_target_dir", "/来自TG的转存") or "/来自TG的转存")
     row = db.query("SELECT id, status FROM transfers WHERE share_code=?"
                    " AND status IN ('queued','running','submitted','success') ORDER BY id LIMIT 1",
                    (code,), one=True)
@@ -148,8 +162,8 @@ def enqueue_transfer(body: dict):
     try:
         new_id = db.insert(
             "INSERT INTO transfers(kind,share_code,receive_code,share_url,title,category,target_dir,"
-            "status,bypass_filters,created_at) VALUES('share',?,?,?,?,'','','queued',0,?)",
-            (code, rc, share_url, title, time.time()))
+            "status,bypass_filters,created_at) VALUES('share',?,?,?,?,?,?,'queued',0,?)",
+            (code, rc, share_url, title, cat, target_dir, time.time()))
     except sqlite3.IntegrityError:
         row = db.query("SELECT id, status FROM transfers WHERE share_code=?"
                        " AND status IN ('queued','running','submitted','success')"

@@ -22,7 +22,9 @@
           <el-descriptions-item label="说明">使用 Cookie 维持登录，并按「系统设置 → 风控管理」自动检测有效性。国内推荐扫码登录，海外服务器建议「手动导入 Cookie」。</el-descriptions-item>
         </el-descriptions>
         <div class="btn-row" style="margin-top: 14px">
-          <el-button type="primary" title="重新扫码会覆盖当前 Cookie" @click="openQr">扫码登录 / 重新登录</el-button>
+          <el-tooltip content="重新扫码会覆盖当前 Cookie" placement="top" effect="dark">
+            <el-button type="primary" @click="openQr">扫码登录 / 重新登录</el-button>
+          </el-tooltip>
           <el-button @click="cookieVisible = true">手动导入 Cookie</el-button>
           <el-button
             :loading="s115Refreshing"
@@ -116,7 +118,7 @@
               placement="top"
             >
               <span>
-                <el-select :model-value="row.type" style="width: 172px" fit-input-width
+                <el-select :model-value="row.type" style="width: 172px"
                            :disabled="!row.enabled"
                            @change="(v) => changeType(row, v)">
                   <el-option label="网页轮询" value="polling" />
@@ -211,7 +213,7 @@
 
     <!-- 添加频道对话框 -->
     <el-dialog v-model="addVisible" title="添加监控频道" :width="'min(460px, calc(100vw - 36px))'" align-center
-               @close="addForm.name = ''; addForm.subOnly = null">
+               @close="addForm.name = ''; addForm.type = 'polling'; addForm.subOnly = null">
       <el-form label-width="96px">
         <el-form-item label="频道">
           <el-input v-model="addForm.name" placeholder="@channel_name 或 https://t.me/s/xxx" />
@@ -219,7 +221,7 @@
         <el-form-item label="接入方式">
           <el-radio-group v-model="addForm.type">
             <el-radio value="polling">网页轮询</el-radio>
-            <el-radio value="userbot">Userbot</el-radio>
+            <el-radio value="userbot" :disabled="!ubConnected">Userbot{{ ubConnected ? '' : '（未连接）' }}</el-radio>
           </el-radio-group>
         </el-form-item>
         <el-form-item label="订阅模式">
@@ -269,7 +271,7 @@ import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, CircleCheckFilled, CircleCloseFilled, InfoFilled } from '@element-plus/icons-vue'
 import { api, errMsg, fmtClock, fmtTime, highlightLinks, saveOk, statusLabel, statusTagType } from '../api'
-import { confirmAction } from '../composables/confirmDialog'
+import { alertWarning, confirmAction } from '../composables/confirmDialog'
 import { useCooldown } from '../composables/useCooldown'
 import CookieImportDialog from '../components/CookieImportDialog.vue'
 import UserbotLogin from '../components/UserbotLogin.vue'
@@ -432,7 +434,8 @@ const runTgTest = async () => {
 const adding = ref(false)
 const add = async () => {
   if (adding.value) return
-  if (addForm.subOnly === null) { ElMessage.warning('请先选择订阅模式（全盘转存 / 仅订阅）'); return }
+  if (!addForm.name.trim()) { alertWarning({ title: '请完善输入', message: '请输入频道用户名或私有频道 ID' }); return }
+  if (addForm.subOnly === null) { alertWarning({ title: '请选择订阅模式', message: '请先选择订阅模式（全盘转存 / 仅订阅）' }); return }
   adding.value = true
   try {
     const { data } = await api.post('/api/channels', {
@@ -564,7 +567,8 @@ const transferMsg = async (m) => {
   transferingId.value = m.message_id
   try {
     const { data } = await api.post(`/api/channels/${previewChId.value}/messages/${m.message_id}/transfer`)
-    ElMessage.success(data.queued ? `已将 #${m.message_id} 的链接加入转存队列` : `该消息已处理过或无有效链接`)
+    const queued = data.result?.queued ?? data.queued
+    ElMessage.success(queued ? `已将 #${m.message_id} 的链接加入转存队列` : `该消息已处理过或无有效链接`)
     previewMsgs.value = (await api.get(`/api/channels/${previewChId.value}/messages`)).data
   } catch (e) { ElMessage.error(errMsg(e)) } finally { transferingId.value = '' }
 }

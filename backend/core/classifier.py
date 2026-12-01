@@ -164,6 +164,13 @@ def test_text(text: str, channel: str | None = None) -> dict:
     # 云下载目标（消息含 ED2K/磁力时显示）
     offline_target = resolve_target(category, kind="offline") if category else ""
     matched_subs = [s["keyword"] for s in subscribe.match_all(text) if s.get("keyword")]
+    sub_only = bool(db.get_setting("subscription_only", False))
+    if ch:
+        ch_row = db.query("SELECT sub_only FROM channels WHERE name=?", (ch,), one=True)
+        if ch_row and ch_row["sub_only"] is not None:
+            sub_only = bool(int(ch_row["sub_only"]))
+    if sub_only and not matched_subs:
+        skipped = True
     share_cnt = sum(1 for l in links if l.get("kind", "share") != "offline")
     offline_cnt = sum(1 for l in links if l.get("kind", "share") == "offline")
     return {

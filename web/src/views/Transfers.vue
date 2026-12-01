@@ -3,10 +3,9 @@
     <template #header>
       <div class="card-head">
         <div class="title-with-badge">
-          <span class="card-title">转存与整理记录</span>
-          <el-tag size="small" class="count-tag">
-            {{ activeTab === 'records' ? `共 ${total} 条转存` : `共 ${ledgerTotal} 条整理` }}
-          </el-tag>
+          <span class="card-title">记录查询</span>
+          <el-tag v-if="activeTab === 'records'" size="small" class="count-tag">共 {{ total }} 条转存</el-tag>
+          <el-tag v-else-if="activeTab === 'ledger'" size="small" class="count-tag">共 {{ ledgerTotal }} 条分流</el-tag>
         </div>
       </div>
     </template>
@@ -20,7 +19,12 @@
             :key="sc.value"
             class="status-chip"
             :class="{ active: filter.status === sc.value }"
+            role="button"
+            tabindex="0"
+            :aria-pressed="filter.status === sc.value"
             @click="filter.status = sc.value; loadFromFirstPage()"
+            @keydown.enter="filter.status = sc.value; loadFromFirstPage()"
+            @keydown.space.prevent="filter.status = sc.value; loadFromFirstPage()"
           >
             <span>{{ sc.label }}</span>
             <span class="chip-cnt">{{ statusCounts[sc.key] ?? 0 }}</span>
@@ -28,13 +32,13 @@
         </div>
 
         <div class="toolbar">
-          <el-select v-model="filter.status" placeholder="状态" clearable style="width: 120px" fit-input-width @change="loadFromFirstPage">
+          <el-select v-model="filter.status" placeholder="状态" clearable style="width: 120px" @change="loadFromFirstPage">
             <el-option v-for="(v, k) in statusLabel" :key="k" :label="v" :value="k" />
           </el-select>
-          <el-select v-model="filter.category" placeholder="分类" clearable style="width: 115px" fit-input-width @change="loadFromFirstPage">
+          <el-select v-model="filter.category" placeholder="分类" clearable style="width: 115px" @change="loadFromFirstPage">
             <el-option v-for="r in routeOptions" :key="r.category" :label="r.category" :value="r.category" />
           </el-select>
-          <el-select v-model="filter.kind" placeholder="类型" clearable style="width: 105px" fit-input-width @change="loadFromFirstPage">
+          <el-select v-model="filter.kind" placeholder="类型" clearable style="width: 105px" @change="loadFromFirstPage">
             <el-option label="分享" value="share" />
             <el-option label="云下载" value="offline" />
             <el-option label="追更" value="increment" />
@@ -48,22 +52,22 @@
           <el-button type="primary" plain @click="openManualDialog">
             <el-icon><Plus /></el-icon>手动转存
           </el-button>
-          <el-button type="danger" plain :disabled="!selected.length" @click="delSelected">
-            批量删除{{ selected.length ? `（${selected.length}）` : '' }}
-          </el-button>
           <el-button type="warning" plain :loading="retrying" @click="retryAll">批量重试失败任务</el-button>
-          <el-button type="danger" text @click="clearStale">清理无效记录</el-button>
         </div>
 
         <el-alert v-if="loadError" type="error" :title="loadError" :closable="false" show-icon
                   style="margin-bottom: 10px" />
 
-        <el-table ref="tableRef" :data="items" size="small" v-loading="loading"
-                  @selection-change="onSelect">
+        <el-table :data="items" size="small" v-loading="loading" class="pc-only-table">
           <template #empty>
-            <el-empty :image-size="60" description="暂无转存记录" />
+            <el-empty :image-size="60" description="暂无转存记录">
+              <el-button v-if="filter.status || filter.category || filter.kind || filter.search" size="small"
+                         @click="filter.status = ''; filter.category = ''; filter.kind = ''; filter.search = ''; loadFromFirstPage()">
+                清空筛选
+              </el-button>
+              <el-button v-else type="primary" size="small" @click="openManualDialog">手动转存</el-button>
+            </el-empty>
           </template>
-          <el-table-column type="selection" width="42" :selectable="canDelete" />
           <el-table-column prop="created_at" label="时间" width="150">
             <template #default="{ row }">{{ fmtTime(row.created_at) }}</template>
           </el-table-column>
@@ -105,12 +109,48 @@
                 <el-button v-if="row.status === 'success' && row.kind === 'share'
                                 && row.channel && row.message_id"
                            type="primary" text @click="openBackfill(row)">补全</el-button>
-                <el-button v-if="['queued', 'submitted', 'failed', 'skipped', 'duplicate'].includes(row.status)"
-                           type="danger" text @click="del(row)">删除</el-button>
+                <el-button v-if="row.status === 'queued'"
+                           type="danger" text @click="cancelQueued(row)">取消排队</el-button>
               </div>
             </template>
           </el-table-column>
         </el-table>
+
+        <div class="mobile-card-list" v-loading="loading">
+          <el-empty v-if="!loading && !items.length" :image-size="56" description="暂无转存记录">
+            <el-button v-if="filter.status || filter.category || filter.kind || filter.search" size="small"
+                       @click="filter.status = ''; filter.category = ''; filter.kind = ''; filter.search = ''; loadFromFirstPage()">
+              清空筛选
+            </el-button>
+            <el-button v-else type="primary" size="small" @click="openManualDialog">手动转存</el-button>
+          </el-empty>
+          <div v-for="row in items" :key="row.id" class="m-card-item">
+            <div class="m-card-head">
+              <div class="m-card-title">{{ row.title || row.share_code }}</div>
+              <el-tag :type="statusTag(row.status)" size="small">{{ statusLabel[row.status] || row.status }}</el-tag>
+            </div>
+            <div class="m-card-meta">
+              <el-tag :type="row.kind === 'offline' ? 'warning' : (row.priority > 0 ? 'danger' : 'primary')" size="small">
+                {{ row.kind === 'offline' ? '云下载' : (row.priority > 0 ? '补全' : (row.increment ? '追更' : '分享')) }}
+              </el-tag>
+              <span v-if="row.category">{{ row.category }}</span>
+              <span v-if="row.channel">{{ row.channel }}</span>
+              <span v-if="row.size">{{ fmtSize(row.size) }}</span>
+              <span>{{ fmtTime(row.created_at) }}</span>
+            </div>
+            <div v-if="row.target_dir" class="m-card-sub">目录：{{ row.target_dir }}</div>
+            <div v-if="row.error" class="m-card-err">{{ row.error }}</div>
+            <div v-if="['failed', 'skipped', 'blocked', 'queued'].includes(row.status) || (row.status === 'success' && row.kind === 'share' && row.channel && row.message_id)"
+                 class="m-card-actions">
+              <el-button v-if="['failed', 'skipped', 'blocked'].includes(row.status)"
+                         type="primary" text size="small" @click="retry(row)">重试</el-button>
+              <el-button v-if="row.status === 'success' && row.kind === 'share' && row.channel && row.message_id"
+                         type="primary" text size="small" @click="openBackfill(row)">补全</el-button>
+              <el-button v-if="row.status === 'queued'"
+                         type="danger" text size="small" @click="cancelQueued(row)">取消排队</el-button>
+            </div>
+          </div>
+        </div>
 
         <BackfillDialog ref="backfillDialogRef" />
 
@@ -171,10 +211,10 @@
                        @current-change="load" @size-change="onSizeChange" />
       </el-tab-pane>
 
-      <!-- ============ Tab 2：整理记录（定时文件整理的移动账本） ============ -->
-      <el-tab-pane label="整理记录" name="ledger">
+      <!-- ============ Tab 2：分流记录（定时文件整理的移动账本） ============ -->
+      <el-tab-pane label="分流记录" name="ledger">
         <div class="toolbar">
-          <el-select v-model="ledgerFilter.undone" placeholder="状态" clearable style="width: 130px" fit-input-width
+          <el-select v-model="ledgerFilter.undone" placeholder="状态" clearable style="width: 130px"
                      @change="loadLedgerFromFirstPage">
             <el-option label="已归档" value="0" />
             <el-option label="已撤销" value="1" />
@@ -184,7 +224,7 @@
             <el-option v-for="r in ledgerRules" :key="r.id" :value="r.id"
                        :label="`${r.source_dir} ➔ ${r.target_dir}`" />
           </el-select>
-          <el-select v-model="ledgerFilter.batch_id" placeholder="批次" clearable style="width: 260px" fit-input-width
+          <el-select v-model="ledgerFilter.batch_id" placeholder="批次" clearable style="width: 260px"
                      @change="loadLedgerFromFirstPage">
             <el-option v-for="b in ledgerBatches" :key="b.batch_id" :value="b.batch_id"
                        :label="`${fmtTime(b.t0)} · ${b.c} 个文件`" />
@@ -241,29 +281,57 @@
           </p>
           <el-alert type="warning" :closable="false" show-icon style="margin-bottom: 10px"
                     title="规则未停用时，下次整理会再次移走该文件" />
-          <el-checkbox v-model="undoDialog.stopRules">
-            同时停用涉及的整理规则（{{ undoDialog.ruleLabels || '无' }}）
-          </el-checkbox>
+          <div class="feature-switch-pill" :class="{ 'is-active': undoDialog.stopRules }">
+            <div class="feature-meta">
+              <span class="feature-name">同时停用涉及的整理规则</span>
+              <span class="feature-hint">{{ undoDialog.ruleLabels || '无' }}</span>
+            </div>
+            <el-switch v-model="undoDialog.stopRules" />
+          </div>
           <template #footer>
             <el-button @click="undoDialog.visible = false">取消</el-button>
             <el-button type="danger" :loading="undoDialog.loading" @click="doUndo">撤销并移回</el-button>
           </template>
         </el-dialog>
       </el-tab-pane>
+
+      <!-- ============ Tab 3：整理记录（整理刮削 → 目录整理） ============ -->
+      <el-tab-pane label="整理记录" name="organize">
+        <OrganizeLedgerTab ref="organizeTabRef" />
+      </el-tab-pane>
+
+      <!-- ============ Tab 4：刮削记录（整理刮削 → 媒体刮削） ============ -->
+      <el-tab-pane label="刮削记录" name="scrape">
+        <ScrapeRecordsTab ref="scrapeTabRef" />
+      </el-tab-pane>
+
+      <!-- ============ Tab 5：STRM 记录（.strm 生成与 1:1 清理审计） ============ -->
+      <el-tab-pane label="STRM 记录" name="strm">
+        <StrmLogsTab ref="strmTabRef" />
+      </el-tab-pane>
+
+      <!-- ============ Tab 6：清理记录（整理刮削 → 重复清理） ============ -->
+      <el-tab-pane label="清理记录" name="dedupe">
+        <DedupeRecordsTab ref="dedupeTabRef" />
+      </el-tab-pane>
     </el-tabs>
   </el-card>
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Search } from '@element-plus/icons-vue'
 import { api, errMsg, fmtSize, fmtTime, saveOk, statusLabel, statusTagType } from '../api'
-import { confirmAction } from '../composables/confirmDialog'
+import { alertWarning, confirmAction } from '../composables/confirmDialog'
 import { usePersistedTab } from '../composables/usePersistedTab'
 import BackfillDialog from '../components/BackfillDialog.vue'
 import DirPicker from '../components/DirPicker.vue'
+import OrganizeLedgerTab from '../components/transfers/OrganizeLedgerTab.vue'
+import ScrapeRecordsTab from '../components/transfers/ScrapeRecordsTab.vue'
+import StrmLogsTab from '../components/transfers/StrmLogsTab.vue'
+import DedupeRecordsTab from '../components/transfers/DedupeRecordsTab.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -289,7 +357,7 @@ const loadRoutes = async () => {
 
 const onPickManualDir = (path) => {
   if (!path || path === '/') {
-    ElMessage.warning('不能选择网盘根目录 /，请选择具体子目录')
+    alertWarning({ title: '目录选择无效', message: '不能选择网盘根目录 /，请选择具体子目录' })
     return
   }
   manualDialog.target_dir = path
@@ -303,11 +371,11 @@ const openManualDialog = () => {
 const submitManualTransfer = async () => {
   const text = manualDialog.text.trim()
   if (!text) {
-    ElMessage.warning('请输入转存链接或包含链接的文本')
+    alertWarning({ title: '请输入链接', message: '请输入转存链接或包含链接的文本' })
     return
   }
   if (manualDialog.mode === 'dir' && !manualDialog.target_dir) {
-    ElMessage.warning('请先选择 115 目标目录')
+    alertWarning({ title: '未选择目录', message: '请先选择 115 目标目录' })
     return
   }
   manualDialog.submitting = true
@@ -328,11 +396,13 @@ const submitManualTransfer = async () => {
       manualDialog.open = false
       loadFromFirstPage()
     } else if (res.blocked) {
-      ElMessage.error('链接命中黑名单规则被拦截')
+      alertWarning({ title: '链接已被拦截', message: '该链接命中黑名单规则，无法加入转存队列' })
+    } else if (res.disabled > 0) {
+      alertWarning({ title: '转存功能已关闭', message: '对应的「分享转存」或「云下载」功能开关已关闭，请先在「系统设置 → 转存控制」开启后再试' })
     } else if (res.skipped > 0) {
-      ElMessage.warning('未匹配到有效目标目录（未命中分类或该分类设为「跳过」），请指定分类或切换到「指定 115 目录」后重试')
+      alertWarning({ title: '未匹配到目标目录', message: '未匹配到有效目标目录（未命中分类或该分类设为「跳过」），请指定分类或切换到「指定 115 目录」后重试' })
     } else {
-      ElMessage.warning('未能识别到有效的 115 分享链接或云下载链接')
+      alertWarning({ title: '未识别到有效链接', message: '未能识别到有效的 115 分享链接或云下载链接' })
     }
   } catch (e) {
     ElMessage.error(errMsg(e))
@@ -346,12 +416,23 @@ const onRz = () => { isMobile.value = window.innerWidth <= 768 }
 onMounted(() => window.addEventListener('resize', onRz))
 onUnmounted(() => window.removeEventListener('resize', onRz))
 
-const activeTab = usePersistedTab('transfers', ['records', 'ledger'], 'records', route)
+const organizeTabRef = ref(null)
+const scrapeTabRef = ref(null)
+const strmTabRef = ref(null)
+const dedupeTabRef = ref(null)
+const activeTab = usePersistedTab('transfers', ['records', 'ledger', 'organize', 'scrape', 'strm', 'dedupe'], 'records', route)
 const onTabChange = (tab) => {
-  // 整理记录懒加载：首次切到该 Tab 时才请求账本与规则列表
   if (tab === 'ledger' && !ledgerLoaded.value) {
     loadLedger()
     loadLedgerRules()
+  } else if (tab === 'organize') {
+    organizeTabRef.value?.load()
+  } else if (tab === 'scrape') {
+    scrapeTabRef.value?.load()
+  } else if (tab === 'strm') {
+    strmTabRef.value?.load()
+  } else if (tab === 'dedupe') {
+    dedupeTabRef.value?.load()
   }
 }
 
@@ -372,10 +453,6 @@ const QUICK_STATUS_CHIPS = [
   { key: 'duplicate', value: 'duplicate', label: '重复' },
   { key: 'success', value: 'success', label: '成功' },
 ]
-const tableRef = ref(null)
-const selected = ref([])
-const canDelete = (row) => !['running', 'success'].includes(row.status)
-
 const statusTag = statusTagType
 
 const loadError = ref('')
@@ -428,46 +505,6 @@ const retryAll = async () => {
     load()
   } catch (e) { ElMessage.error(errMsg(e)) } finally { retrying.value = false }
 }
-const clearStale = async () => {
-  if (!await confirmAction({
-    title: '清理已跳过与重复记录？',
-    message: '将清空所有状态为「已跳过」和「重复」的记录（不影响排队、转存中、云下载中与已成功记录，115 网盘文件不受影响）。',
-    confirmText: '确认清理',
-    danger: true,
-  })) return
-  try {
-    const { data } = await api.post('/api/transfers/clear-stale', { statuses: ['skipped', 'duplicate'] })
-    ElMessage.success(`已清理 ${data.deleted || 0} 条无效记录`)
-    loadFromFirstPage()
-  } catch (e) { ElMessage.error(errMsg(e)) }
-}
-
-const onSelect = (rows) => { selected.value = rows }
-const delSelected = async () => {
-  const n = selected.value.length
-  if (!n) return
-  const ok = await confirmAction({
-    title: `删除选中的 ${n} 条转存记录？`,
-    message: '仅删除这里的转存记录，115 网盘中的文件不受影响；仪表盘的最近转存记录也会同步移除。',
-    confirmText: '删除',
-    danger: true,
-  })
-  if (!ok) return
-  try {
-    const { data } = await api.post('/api/transfers/batch-delete',
-      { ids: selected.value.map(r => r.id) })
-    if (data.skipped) {
-      ElMessage.warning(`已删除 ${data.deleted} 条；${data.skipped} 条因正在转存/已成功被跳过`)
-    } else {
-      ElMessage.success(`已删除 ${data.deleted} 条任务记录`)
-    }
-    tableRef.value?.clearSelection()
-    selected.value = []
-    // 当前页被删空时回到上一页，避免停在空白页
-    if (items.value.length <= n && page.value > 1) page.value -= 1
-    load()
-  } catch (e) { ElMessage.error(errMsg(e)) }
-}
 const retry = async (row) => {
   if (!await confirmAction({
     title: '确认重试这条任务？',
@@ -484,18 +521,16 @@ const retry = async (row) => {
 const backfillDialogRef = ref(null)
 const openBackfill = (row) => backfillDialogRef.value?.openForTransfer(row)
 
-const del = async (row) => {
+const cancelQueued = async (row) => {
   if (!await confirmAction({
-    title: '删除这条任务记录？',
-    message: '仅移除本地记录，115 中的文件不受影响。',
-    confirmText: '删除',
+    title: '取消这条排队转存任务？',
+    message: `将从等待队列移除「${row.title || row.share_code}」，不再执行转存。`,
+    confirmText: '确认取消',
     danger: true,
   })) return
   try {
     await api.delete(`/api/transfers/${row.id}`)
-    ElMessage.success('任务记录已删除')
-    tableRef.value?.clearSelection()
-    selected.value = []
+    ElMessage.success('已取消排队任务')
     if (items.value.length <= 1 && page.value > 1) page.value -= 1
     load()
   } catch (e) { ElMessage.error(errMsg(e)) }
@@ -537,15 +572,22 @@ const loadLedger = async () => {
       },
     })
     if (seq !== ledgerSeq) return
-    ledgerItems.value = data.items
-    ledgerTotal.value = data.total
+    const nextItems = data.items || []
+    const nextTotal = data.total || 0
+    if (ledgerPage.value > 1 && nextItems.length === 0 && nextTotal > 0) {
+      ledgerPage.value = Math.max(1, Math.ceil(nextTotal / ledgerSize.value))
+      loadLedger()
+      return
+    }
+    ledgerItems.value = nextItems
+    ledgerTotal.value = nextTotal
     ledgerBatches.value = data.batches || []
+    ledgerLoaded.value = true
   } catch (e) {
     if (seq === ledgerSeq) ElMessage.error(errMsg(e))
   } finally {
     if (seq === ledgerSeq) ledgerLoading.value = false
   }
-  ledgerLoaded.value = true
 }
 const loadLedgerFromFirstPage = () => { ledgerPage.value = 1; loadLedger() }
 const onLedgerSizeChange = () => { ledgerPage.value = 1; loadLedger() }
@@ -606,11 +648,16 @@ const currentStopRuleIds = () => {
   return String(b?.rule_ids || '').split(',').filter((x) => x && x !== '0').map(Number)
 }
 
+watch(activeTab, (tab) => {
+  onTabChange(tab)
+})
+
 onMounted(() => {
-  load()
   loadRoutes()
-  if (activeTab.value === 'ledger') {
-    onTabChange('ledger')
+  if (activeTab.value === 'records') {
+    load()
+  } else {
+    onTabChange(activeTab.value)
   }
   const q = route.query
   const st = String(q.share_text || q.text || '').trim()

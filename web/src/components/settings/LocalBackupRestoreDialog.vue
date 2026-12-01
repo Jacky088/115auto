@@ -101,7 +101,7 @@ watch(() => props.modelValue, (val) => {
 const fmtBackupCounts = (s) => (
   `频道 ${s.channels || 0}、规则 ${s.rules || 0}、路由 ${s.routes || 0}、` +
   `黑名单 ${s.blacklist || 0}、订阅 ${s.subscriptions || 0}、转存 ${s.transfers || 0}、` +
-  `自动整理 ${s.auto_move_rules || 0}、整理刮削 ${s.media_rules || 0}、操作账本 ${s.organized_records || 0}` +
+  `自动整理 ${s.auto_move_rules || 0}、媒体规则 ${s.media_rules || 0}、操作账本 ${s.organized_records || 0}` +
   (s.media_tasks != null ? `、待刮削任务 ${s.media_tasks}` : '')
 )
 

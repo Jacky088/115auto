@@ -6,21 +6,27 @@
   </div>
   <el-form
     :model="cfg"
-    :label-position="isMobile ? 'top' : 'left'"
-    :label-width="isMobile ? 'auto' : '175px'"
-    class="cfg-form-full"
+    label-position="top"
+    class="cfg-form-full cfg-settings-form"
   >
-    <!-- 板块 1：规范命名与路径模板卡片 -->
-    <div class="step-card mb16">
-      <div class="step-header">
-        <div class="step-title-wrap">
-          <span class="step-badge">板块 1</span>
-          <div>
-            <div class="step-title">规范命名与路径模板</div>
-            <div class="step-desc">自定义电影与剧集的文件重命名规则、季集目录层级结构与 Emby / Jellyfin / Infuse 识别标签。</div>
-          </div>
-        </div>
-      </div>
+    <div class="cfg-cards-grid">
+    <!-- 四大模块功能总开关与自动化调度 -->
+    <MediaModuleScheduleCard
+      :cfg="cfg"
+      :status="status"
+      :next-runs="nextRuns"
+      :can-org-schedule="canOrgSchedule"
+      :org-schedule-hint="orgScheduleHint"
+      :can-scrape-auto="canScrapeAuto"
+      :scrape-auto-hint="scrapeAutoHint"
+      :can-strm-auto="canStrmAuto"
+      :strm-auto-hint="strmAutoHint"
+      :switch-tab="switchTab"
+    />
+
+    <!-- 规范命名与路径模板 -->
+    <div class="section-card">
+      <div class="section-title">规范命名与路径模板</div>
 
       <div class="cfg-card-body">
         <el-form-item label="目录拼接 [tmdbid=xxx]">
@@ -31,15 +37,42 @@
         </el-form-item>
 
         <el-form-item label="电影目标路径模板">
-          <el-input v-model="cfg.media_organize_template_movie" />
+          <div style="display: flex; align-items: center; gap: 8px; width: 100%">
+            <el-input v-model="cfg.media_organize_template_movie" style="flex: 1; min-width: 0" />
+            <el-button
+              size="small"
+              plain
+              :disabled="cfg.media_organize_template_movie === DEFAULT_MOVIE_TPL"
+              @click="resetTemplate('movie')"
+            >
+              恢复默认
+            </el-button>
+          </div>
           <div class="tip-block">可用变量：<code>{title} {year} {tmdb_id} {tmdb_tag} {part_tag} {res_tag} {ext}</code></div>
         </el-form-item>
 
         <el-form-item label="剧集目标路径模板">
-          <el-input v-model="cfg.media_organize_template_tv" />
+          <div style="display: flex; align-items: center; gap: 8px; width: 100%">
+            <el-input v-model="cfg.media_organize_template_tv" style="flex: 1; min-width: 0" />
+            <el-button
+              size="small"
+              plain
+              :disabled="cfg.media_organize_template_tv === DEFAULT_TV_TPL"
+              @click="resetTemplate('tv')"
+            >
+              恢复默认
+            </el-button>
+          </div>
           <div class="tip-block">可用变量：<code>{title} {year} {tmdb_tag} {season} {season_00} {episode} {episode_00} {part_tag} {ext}</code></div>
         </el-form-item>
+      </div>
+    </div>
 
+    <!-- 洗版冲突与附件净化 -->
+    <div class="section-card">
+      <div class="section-title">洗版冲突与附件净化</div>
+
+      <div class="cfg-card-body">
         <el-form-item label="重名冲突策略">
           <el-radio-group v-model="cfg.media_conflict_policy">
             <el-radio-button value="skip">安全跳过</el-radio-button>
@@ -48,11 +81,16 @@
           </el-radio-group>
         </el-form-item>
 
-        <el-form-item v-if="cfg.media_conflict_policy === 'replace_if_better'" label="BDMV 蓝光原盘优先">
-          <el-switch v-model="cfg.media_bdmv_prefer_best" />
-          <span class="tip-inline" style="margin-left: 8px">
-            {{ cfg.media_bdmv_prefer_best ? '开启：默认以 BDMV 原盘为最优版本，自动替换普通视频且不被普通视频覆盖' : '关闭：不特殊优待原盘，统一按分辨率与文件体积对比替换' }}
-          </span>
+        <el-form-item v-if="cfg.media_conflict_policy === 'replace_if_better'" label="原盘优先策略">
+          <div class="feature-switches-grid" style="width: 100%">
+            <div class="feature-switch-pill" :class="{ 'is-active': cfg.media_bdmv_prefer_best }">
+              <div class="feature-switch-meta">
+                <span class="feature-title">BDMV 蓝光原盘优先</span>
+                <span class="feature-hint">默认以 BDMV 原盘为最优版本，自动替换普通视频且不被普通视频覆盖</span>
+              </div>
+              <el-switch v-model="cfg.media_bdmv_prefer_best" />
+            </div>
+          </div>
         </el-form-item>
 
         <el-form-item v-if="cfg.media_conflict_policy === 'replace_if_better'" label="旧版归档目录">
@@ -76,48 +114,65 @@
         </el-form-item>
 
         <el-form-item label="附件与目录净化">
-          <div class="inline-switches">
-            <el-checkbox v-model="cfg.media_move_subtitles">配套字幕自动重命名随动</el-checkbox>
-            <el-checkbox v-model="cfg.media_skip_extras">过滤预告/样片/花絮</el-checkbox>
-            <el-checkbox v-model="cfg.media_clean_empty_dirs">批末清理已搬空的旧子目录</el-checkbox>
+          <div class="feature-switches-grid">
+            <div class="feature-switch-pill" :class="{ 'is-active': cfg.media_move_subtitles }">
+              <div class="feature-meta">
+                <span class="feature-name">配套字幕随动</span>
+                <span class="feature-hint">随主视频自动重命名并移动</span>
+              </div>
+              <el-switch v-model="cfg.media_move_subtitles" />
+            </div>
+            <div class="feature-switch-pill" :class="{ 'is-active': cfg.media_skip_extras }">
+              <div class="feature-meta">
+                <span class="feature-name">过滤非正片杂项</span>
+                <span class="feature-hint">自动跳过预告/样片/花絮</span>
+              </div>
+              <el-switch v-model="cfg.media_skip_extras" />
+            </div>
+            <div class="feature-switch-pill" :class="{ 'is-active': cfg.media_clean_empty_dirs }">
+              <div class="feature-meta">
+                <span class="feature-name">清理旧空子目录</span>
+                <span class="feature-hint">批末自动删除已搬空的旧目录</span>
+              </div>
+              <el-switch v-model="cfg.media_clean_empty_dirs" />
+            </div>
           </div>
         </el-form-item>
 
         <el-form-item v-if="cfg.media_skip_extras" label="电影最小正片体积">
-          <el-input-number v-model="cfg.media_extra_min_mb" :min="0" :max="2048" :step="10" :precision="0" />
+          <el-input-number v-model="cfg.media_extra_min_mb" :min="0" :max="2048" :step="10" :precision="0" :value-on-clear="0" />
           <span class="tip-inline">MB（小于该值的非 ISO 电影视作预告样片跳过；剧集不受此限）</span>
         </el-form-item>
       </div>
     </div>
 
-    <!-- 板块 2：刮削精准度与本地元数据卡片 -->
-    <div class="step-card mb16">
-      <div class="step-header">
-        <div class="step-title-wrap">
-          <span class="step-badge">板块 2</span>
-          <div>
-            <div class="step-title">刮削精准度与本地元数据</div>
-            <div class="step-desc">TMDB 匹配打分门禁与本地元数据存储说明。</div>
-          </div>
-        </div>
-      </div>
+    <!-- 刮削精准度与本地元数据 -->
+    <div class="section-card">
+      <div class="section-title">刮削精准度与本地元数据</div>
 
       <div class="cfg-card-body">
         <el-form-item label="自动锁定置信度阈值">
           <div class="slider-row">
-            <el-slider v-model="cfg.media_scrape_confidence_threshold" :min="60" :max="98" show-input />
+            <el-slider v-model="cfg.media_scrape_confidence_threshold" :min="50" :max="99" show-input />
           </div>
           <div class="tip-block">≥ 此分数且领先第 2 候选分差 ≥ {{ cfg.media_scrape_margin_threshold }} 分才全自动改名；否则先挂起该条并等待人工确认</div>
         </el-form-item>
 
-        <el-form-item label="一二名领先分差门禁">
+        <el-form-item label="一二名领先分差阈值">
           <el-input-number v-model="cfg.media_scrape_margin_threshold" :min="0" :max="40" :precision="0" :value-on-clear="0" />
           <span class="tip-inline">分（第 1 候选得分比第 2 候选高出此分差时才自动确认，防止同名翻拍影视误伤）</span>
         </el-form-item>
 
-        <el-form-item label="TG Bot 待确认快捷审批">
-          <el-switch v-model="cfg.media_scrape_tg_confirm" />
-          <span class="tip-inline" style="margin-left: 8px">开启后，低置信度待确认条目将附带候选按钮推送到 Telegram，点选即可确认并入队</span>
+        <el-form-item label="TG 交互审批">
+          <div class="feature-switches-grid" style="width: 100%">
+            <div class="feature-switch-pill" :class="{ 'is-active': cfg.media_scrape_tg_confirm }">
+              <div class="feature-switch-meta">
+                <span class="feature-title">TG Bot 待确认快捷审批</span>
+                <span class="feature-hint">低置信度待确认条目将附带候选按钮推送到 Telegram，点选即可确认并入队</span>
+              </div>
+              <el-switch v-model="cfg.media_scrape_tg_confirm" />
+            </div>
+          </div>
         </el-form-item>
 
         <el-form-item label="本地元数据与海报">
@@ -146,43 +201,35 @@
       </div>
     </div>
 
-    <!-- 板块 3：115 防风控节流与定时计划卡片 -->
-    <div class="step-card mb16">
-      <div class="step-header">
-        <div class="step-title-wrap">
-          <span class="step-badge">板块 3</span>
-          <div>
-            <div class="step-title">115 防风控节流与定时计划</div>
-            <div class="step-desc">操作延时平滑控制避免触发网盘频控；支持后台无人值守定期自动扫描整理。</div>
-          </div>
-        </div>
-      </div>
+    <!-- STRM 直链与 Emby 联动 -->
+    <MediaStrmCard :cfg="cfg" :dirty="dirty" />
+
+    <!-- 115 防风控节流 -->
+    <div class="section-card">
+      <div class="section-title">115 防风控节流</div>
 
       <div class="cfg-card-body">
         <!-- 单次写操作随机延时 -->
         <el-form-item label="单次写操作随机延时">
           <div class="delay-inputs">
-            <el-input-number v-model="cfg.media_op_delay_min" :min="0.3" :max="20" :step="0.2" :precision="1" :value-on-clear="0.8" />
+            <el-input-number v-model="cfg.media_op_delay_min" :min="0.3" :max="30" :step="0.2" :precision="1" :value-on-clear="0.8" />
             <span class="mx8">至</span>
-            <el-input-number v-model="cfg.media_op_delay_max" :min="0.5" :max="40" :step="0.2" :precision="1" :value-on-clear="2.0" />
+            <el-input-number v-model="cfg.media_op_delay_max" :min="0.5" :max="60" :step="0.2" :precision="1" :value-on-clear="2.0" />
             <span class="tip-inline">秒（如遇 115 限流提示会自动退避拉长间隔）</span>
           </div>
         </el-form-item>
 
-        <!-- 定时计划调度（参考转存定时计划样式重构） -->
-        <div class="schedule-schedule-card">
-          <div class="schedule-card-header">
-            <div class="schedule-card-title">
-              <el-icon><Timer /></el-icon>
-              <span>定时计划调度</span>
+        <el-form-item label="全局防风控时段联动">
+          <div class="tip-box is-warn" style="width: 100%">
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 6px">
+              <span class="schedule-risk-badge" style="margin-left: 0">
+                <el-icon><Lock /></el-icon> 受全局防风控时段保护
+              </span>
+              <el-button link type="primary" size="small" @click="$router.push('/settings?tab=schedule')">
+                前往风控管理调整 →
+              </el-button>
             </div>
-            <span class="schedule-risk-badge" title="受系统设置防风控定时计划保护">
-              <el-icon><Lock /></el-icon> 受防风控时段保护
-            </span>
-          </div>
-
-          <div class="schedule-risk-note" style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap">
-            <span>
+            <div>
               当前全局防风控：
               <template v-if="cfg.risk_schedule_enabled">
                 <b>允许时段 {{ cfg.risk_schedule_start }} ~ {{ cfg.risk_schedule_end }}</b>
@@ -190,152 +237,11 @@
               </template>
               <template v-else><b>全天候运行（未限制时段）</b></template>
               ｜连存小憩：{{ cfg.risk_batch_rest_enabled ? '已开启' : '未开启' }}
-            </span>
-            <el-button link type="primary" size="small" @click="$router.push('/settings?tab=schedule')">
-              前往风控管理调整 →
-            </el-button>
-          </div>
-
-          <!-- 总开关 -->
-          <div class="config-form-item sched-toggle-item mb12">
-            <span class="config-label">定时整理：</span>
-            <div class="config-control">
-              <el-switch v-model="cfg.media_organize_schedule_enabled" @change="saveScheduleQuick" />
-              <span class="tip-inline" style="margin-left: 8px">
-                {{ cfg.media_organize_schedule_enabled ? '已开启后台无人值守自动扫描并执行目录整理' : '已关闭，开启后自动定时整理' }}
-              </span>
             </div>
           </div>
-
-          <div class="config-form-item sched-toggle-item mb12">
-            <span class="config-label">定时刮削：</span>
-            <div class="config-control">
-              <el-switch v-model="cfg.media_scrape_schedule_enabled" @change="saveScheduleQuick" />
-              <span class="tip-inline" style="margin-left: 8px">
-                {{ cfg.media_scrape_schedule_enabled ? '已开启后台无人值守自动扫描影视并在线刮削' : '已关闭，开启后自动定时刮削' }}
-              </span>
-            </div>
-          </div>
-
-          <template v-if="cfg.media_organize_schedule_enabled || cfg.media_scrape_schedule_enabled">
-            <!-- 排队互斥安全说明条 -->
-            <div v-if="cfg.media_organize_schedule_enabled && cfg.media_scrape_schedule_enabled" class="schedule-mutex-note mb12">
-              💡 <b>排队互斥保护生效中</b>：同时开启时，到达执行时间点将严格按顺序<b>先执行目录整理</b>；待整理完成且前序转存/云下载队列完全消化后，再自动启动<b>媒体刮削</b>，绝不并发。
-            </div>
-            <!-- 调度方式选择 -->
-            <div class="config-form-item mb12">
-              <span class="config-label">调度方式：</span>
-              <div class="config-control">
-                <el-tooltip
-                  :content="cfg.media_organize_schedule_type === 'interval'
-                    ? '固定间隔：按设定间隔周期性整理'
-                    : '当前为【每天固定时间点】：在每天设定的指定时间点准时排队扫描并整理'"
-                  placement="top"
-                >
-                  <div class="seg-group" role="group" aria-label="调度方式">
-                    <button
-                      type="button"
-                      class="seg-btn"
-                      :class="{ active: cfg.media_organize_schedule_type === 'interval' }"
-                      @click="changeScheduleType('interval')"
-                    >
-                      固定间隔轮询
-                    </button>
-                    <button
-                      type="button"
-                      class="seg-btn"
-                      :class="{ active: cfg.media_organize_schedule_type === 'fixed_times' }"
-                      @click="changeScheduleType('fixed_times')"
-                    >
-                      每天固定时间点
-                    </button>
-                  </div>
-                </el-tooltip>
-              </div>
-            </div>
-
-            <!-- 间隔模式配置 -->
-            <div v-if="cfg.media_organize_schedule_type === 'interval'" class="config-form-item mb12">
-              <span class="config-label">间隔时长：</span>
-              <div class="config-control">
-                <el-select v-model="cfg.media_organize_schedule_hours" style="width: 170px" fit-input-width @change="saveScheduleQuick">
-                  <el-option label="每 2 小时" :value="2" />
-                  <el-option label="每 4 小时" :value="4" />
-                  <el-option label="每 6 小时" :value="6" />
-                  <el-option label="每 8 小时" :value="8" />
-                  <el-option label="每 12 小时" :value="12" />
-                  <el-option label="每 24 小时" :value="24" />
-                  <el-option label="每 48 小时" :value="48" />
-                </el-select>
-              </div>
-            </div>
-
-            <!-- 固定时间点配置 -->
-            <div v-else class="fixed-times-layout mb12">
-              <div class="config-form-item">
-                <span class="config-label">已设时段：</span>
-                <div class="fixed-tags-scroll">
-                  <el-tag
-                    v-for="t in (cfg.media_organize_fixed_times || [])"
-                    :key="t"
-                    closable
-                    :type="isOutsideRiskWindow(t) ? 'warning' : 'primary'"
-                    effect="light"
-                    class="fixed-time-tag"
-                    @close="removeFixedTime(t)"
-                  >
-                    {{ t }}{{ isOutsideRiskWindow(t) ? '（时段外顺延）' : '' }}
-                  </el-tag>
-                  <span v-if="!(cfg.media_organize_fixed_times || []).length" class="empty-tag-tip">
-                    暂未配置时间点，请在下方选择并添加
-                  </span>
-                </div>
-              </div>
-              <div v-if="hasOutsideRiskTimes" class="tip-box is-warn mb12">
-                ⚠️ 标为橙色的时间点位于系统「风控管理」允许时段（{{ cfg.risk_schedule_start }} ~ {{ cfg.risk_schedule_end }}）之外，到点后将自动等待至允许时段开启时顺延执行。
-              </div>
-
-              <div class="config-form-item">
-                <span class="config-label">添加时段：</span>
-                <div class="time-select-row">
-                  <el-time-select
-                    v-model="newFixedTime"
-                    start="00:00"
-                    step="01:00"
-                    end="23:00"
-                    placeholder="选择时间点"
-                    style="width: 140px"
-                  />
-                  <el-button type="primary" plain :disabled="!newFixedTime" @click="addFixedTime">
-                    <el-icon><Plus /></el-icon>
-                    <span>添加时段</span>
-                  </el-button>
-                </div>
-              </div>
-            </div>
-
-            <!-- 未来 48 小时执行时间预测嵌入 -->
-            <div v-if="nextRuns && nextRuns.length" class="prediction-box">
-              <div class="prediction-header">
-                <el-icon style="color: var(--el-color-primary)"><Calendar /></el-icon>
-                <span>接下来 2 天（48 小时）预计开启时间点：</span>
-              </div>
-              <div class="prediction-tags">
-                <el-tag
-                  v-for="(timeStr, idx) in nextRuns"
-                  :key="idx"
-                  size="small"
-                  :type="idx === 0 ? 'success' : 'info'"
-                  :effect="idx === 0 ? 'light' : 'plain'"
-                  class="prediction-chip"
-                >
-                  {{ timeStr }}
-                </el-tag>
-              </div>
-            </div>
-          </template>
-        </div>
+        </el-form-item>
       </div>
+    </div>
     </div>
 
     <!-- 保存控制台操作栏 -->
@@ -358,17 +264,79 @@
 
 <script setup>
 import { computed, inject, nextTick, ref, watch } from 'vue'
-import { Timer, Lock, Calendar, Plus } from '@element-plus/icons-vue'
+import { Lock } from '@element-plus/icons-vue'
 import { api, errMsg, toast } from '../../api'
+import { alertWarning } from '../../composables/confirmDialog'
 import { useUnsavedGuard } from '../../composables/unsavedGuard'
+import MediaStrmCard from './MediaStrmCard.vue'
+import MediaModuleScheduleCard from './MediaModuleScheduleCard.vue'
 
-const { isMobile } = inject('mediaCtx')
+const { status, activeOrganizeRules, activeScrapeRules, loadStatus, switchTab } = inject('mediaCtx', {})
+
+const canOrgSchedule = computed(() =>
+  !!cfg.value.media_organize_enabled && (activeOrganizeRules?.value?.length || 0) > 0,
+)
+const orgScheduleHint = computed(() => {
+  if (!cfg.value.media_organize_enabled) return '需先开启顶部「目录整理」总开关'
+  if ((activeOrganizeRules?.value?.length || 0) === 0) return '需先在「目录整理」添加并启用至少 1 条整理规则'
+  return ''
+})
+
+const canScrapeAuto = computed(() =>
+  !!cfg.value.media_scrape_enabled && !!status?.value?.tmdb_configured && (activeScrapeRules?.value?.length || 0) > 0,
+)
+const scrapeAutoHint = computed(() => {
+  if (!cfg.value.media_scrape_enabled) return '需先开启顶部「媒体刮削」总开关'
+  if (!status?.value?.tmdb_configured) return '需先在「订阅追剧」配置 TMDB API Key'
+  if ((activeScrapeRules?.value?.length || 0) === 0) return '需先在「媒体刮削」添加并启用至少 1 条刮削目录'
+  return ''
+})
+
+const strmFormReady = computed(() =>
+  /^https?:\/\/\S+/i.test(String(cfg.value.media_strm_openlist_url || '').trim())
+  && !!String(cfg.value.media_strm_openlist_mount || '').trim(),
+)
+const canStrmAuto = computed(() =>
+  !!cfg.value.media_strm_enabled
+  && strmFormReady.value
+  && !!cfg.value.media_scrape_enabled
+  && !!status?.value?.tmdb_configured
+  && (activeScrapeRules?.value?.length || 0) > 0,
+)
+const strmAutoHint = computed(() => {
+  if (!cfg.value.media_strm_enabled) return '需先开启顶部「STRM 生成」总开关'
+  if (!strmFormReady.value) return '需先在下方填写有效的 OpenList 地址与挂载路径'
+  if (!cfg.value.media_scrape_enabled) return '需先开启顶部「媒体刮削」总开关（增量 STRM 跟随刮削触发）'
+  if (!status?.value?.tmdb_configured) return '需先在「订阅追剧」配置 TMDB API Key'
+  if ((activeScrapeRules?.value?.length || 0) === 0) return '需先在「媒体刮削」添加并启用至少 1 条刮削目录'
+  return ''
+})
+
+const DEFAULT_MOVIE_TPL = '{title} ({year}){tmdb_tag}/{title} ({year}){part_tag}{res_tag}{ext}'
+const DEFAULT_TV_TPL = '{title} ({year}){tmdb_tag}/Season {season_00}/{title} - S{season_00}E{episode_00}{part_tag}{ext}'
+
+function resetTemplate(kind) {
+  if (kind === 'movie') {
+    cfg.value.media_organize_template_movie = DEFAULT_MOVIE_TPL
+    toast.info('已恢复电影默认路径模板（请点击「保存设置」生效）')
+  } else {
+    cfg.value.media_organize_template_tv = DEFAULT_TV_TPL
+    toast.info('已恢复剧集默认路径模板（请点击「保存设置」生效）')
+  }
+}
 
 const savingCfg = ref(false)
 const dirty = ref(false)
 let suppressWatch = false
 let baselineSnapshot = ''
 const cfg = ref({
+  media_organize_enabled: false,
+  media_scrape_enabled: false,
+  media_dedupe_enabled: false,
+  media_organize_notify: true,
+  media_scrape_notify: true,
+  media_strm_notify: true,
+  media_dedupe_notify: true,
   media_append_tmdb_tag: true,
   media_organize_template_movie: '{title} ({year}){tmdb_tag}/{title} ({year}){part_tag}{res_tag}{ext}',
   media_organize_template_tv: '{title} ({year}){tmdb_tag}/Season {season_00}/{title} - S{season_00}E{episode_00}{part_tag}{ext}',
@@ -383,12 +351,22 @@ const cfg = ref({
   media_scrape_margin_threshold: 12,
   media_scrape_write_local_nfo: true,
   media_scrape_download_poster: true,
+  media_strm_enabled: false,
+  media_strm_auto_on_scrape: false,
+  media_strm_openlist_url: '',
+  media_strm_openlist_mount: '',
+  media_strm_pan_root: '',
+  media_emby_url: '',
+  media_emby_api_key: '',
+  media_emby_api_key_configured: false,
+  media_emby_auto_refresh: false,
   media_scrape_tg_confirm: false,
   media_local_meta_dir: '',
   media_op_delay_min: 0.8,
   media_op_delay_max: 2.0,
   media_organize_schedule_enabled: false,
   media_scrape_schedule_enabled: false,
+  media_scrape_auto_on_new: false,
   media_organize_schedule_type: 'interval',
   media_organize_schedule_hours: 12,
   media_organize_fixed_times: ['06:00', '12:00', '18:00'],
@@ -399,39 +377,22 @@ const cfg = ref({
   risk_batch_rest_enabled: true,
 })
 
-const newFixedTime = ref('')
 const nextRuns = ref([])
 
-function isOutsideRiskWindow(hm) {
-  if (!cfg.value.risk_schedule_enabled) return false
-  const s = String(cfg.value.risk_schedule_start || '22:00').padStart(5, '0')
-  const e = String(cfg.value.risk_schedule_end || '08:00').padStart(5, '0')
-  const cur = String(hm || '').padStart(5, '0')
-  if (!s || !e || s === e) return false
-  return s <= e ? (cur < s || cur > e) : (cur < s && cur > e)
-}
-const hasOutsideRiskTimes = computed(() =>
-  (cfg.value.media_organize_fixed_times || []).some(isOutsideRiskWindow),
-)
-
-const SCHEDULE_KEYS = [
-  'media_organize_schedule_enabled',
-  'media_scrape_schedule_enabled',
-  'media_organize_schedule_type',
-  'media_organize_schedule_hours',
-  'media_organize_fixed_times',
+const READONLY_SNAPSHOT_KEYS = [
   'wash_archive_dir',
   'risk_schedule_enabled',
   'risk_schedule_start',
   'risk_schedule_end',
   'risk_jitter_min',
   'risk_batch_rest_enabled',
+  'media_emby_api_key_configured',
 ]
 
 function takePolicySnapshot() {
   const snap = {}
   for (const [k, v] of Object.entries(cfg.value)) {
-    if (!SCHEDULE_KEYS.includes(k)) snap[k] = v
+    if (!READONLY_SNAPSHOT_KEYS.includes(k)) snap[k] = v
   }
   return JSON.stringify(snap)
 }
@@ -450,69 +411,6 @@ useUnsavedGuard(dirty, () => {
   dirty.value = false
 })
 
-const savingSchedule = ref(false)
-async function saveScheduleQuick() {
-  if (savingSchedule.value) return
-  savingSchedule.value = true
-  try {
-    const { data } = await api.put('/api/media/settings', {
-      media_organize_schedule_enabled: cfg.value.media_organize_schedule_enabled,
-      media_scrape_schedule_enabled: cfg.value.media_scrape_schedule_enabled,
-      media_organize_schedule_type: cfg.value.media_organize_schedule_type,
-      media_organize_schedule_hours: cfg.value.media_organize_schedule_hours,
-      media_organize_fixed_times: cfg.value.media_organize_fixed_times,
-    })
-    if (data && data.next_runs) {
-      nextRuns.value = data.next_runs
-    }
-  } catch (e) {
-    toast.error(errMsg(e))
-    await loadSettings()
-  } finally {
-    savingSchedule.value = false
-  }
-}
-
-function changeScheduleType(type) {
-  if (cfg.value.media_organize_schedule_type === type) return
-  cfg.value.media_organize_schedule_type = type
-  if (type === 'fixed_times' && (!cfg.value.media_organize_fixed_times || !cfg.value.media_organize_fixed_times.length)) {
-    cfg.value.media_organize_fixed_times = ['06:00', '12:00', '18:00']
-    toast.info('已为您预置常用时间点 [06:00, 12:00, 18:00]，可自由增删')
-  }
-  saveScheduleQuick()
-}
-
-function addFixedTime() {
-  if (!newFixedTime.value) return
-  const t = newFixedTime.value.trim()
-  if (!/^([01]?\d|2[0-3]):([0-5]\d)$/.test(t)) {
-    toast.warning('时间格式须为 HH:MM（如 06:00）')
-    return
-  }
-  const cur = Array.isArray(cfg.value.media_organize_fixed_times) ? [...cfg.value.media_organize_fixed_times] : []
-  if (cur.includes(t)) {
-    toast.info('该时间点已存在')
-    return
-  }
-  cur.push(t)
-  cur.sort()
-  cfg.value.media_organize_fixed_times = cur
-  newFixedTime.value = ''
-  saveScheduleQuick()
-}
-
-function removeFixedTime(t) {
-  const cur = (cfg.value.media_organize_fixed_times || []).filter(x => x !== t)
-  const isScheduleActive = (cfg.value.media_organize_schedule_enabled || cfg.value.media_scrape_schedule_enabled) && cfg.value.media_organize_schedule_type === 'fixed_times'
-  if (isScheduleActive && cur.length === 0) {
-    toast.warning('定时整理或定时刮削处于开启状态，固定时间点至少需保留一个！若要清空，请先关闭开关')
-    return
-  }
-  cfg.value.media_organize_fixed_times = cur
-  saveScheduleQuick()
-}
-
 async function loadSettings() {
   suppressWatch = true
   try {
@@ -530,14 +428,148 @@ async function loadSettings() {
   }
 }
 
+const isValidHttpUrl = (val) => {
+  try {
+    const u = new URL(String(val || '').trim())
+    return (u.protocol === 'http:' || u.protocol === 'https:') && Boolean(u.hostname)
+  } catch {
+    return false
+  }
+}
+
+const isMetadataOrUnspecifiedHost = (val) => {
+  try {
+    const h = new URL(String(val || '').trim()).hostname.replace(/^\[|\]$/g, '').toLowerCase()
+    return h === '0.0.0.0' || h === '::' || /^169\.254\./.test(h)
+  } catch {
+    return false
+  }
+}
+
+const hasBadPathSegments = (val) => {
+  const s = String(val || '')
+  if (!s.trim()) return false
+  if (s.includes('\\') || s.includes('\0')) return true
+  return s.split('/').some((seg) => seg === '.' || seg === '..')
+}
+
 async function saveSettings() {
   if (cfg.value.media_conflict_policy === 'replace_if_better' && !String(cfg.value.wash_archive_dir || '').trim()) {
-    toast.warning('请先前往「系统设置 → 洗版升级」配置旧版归档目录')
+    cfg.value.media_conflict_policy = 'skip'
+    await alertWarning({ title: '无法保存设置', message: '开启洗版策略时，请先前往「系统设置 → 洗版升级」配置旧版归档目录。' })
     return
   }
   if (Number(cfg.value.media_op_delay_min) > Number(cfg.value.media_op_delay_max)) {
-    toast.warning('单次写操作随机延时的最小值不能大于最大值')
+    cfg.value.media_op_delay_max = cfg.value.media_op_delay_min
+    await alertWarning({ title: '延时参数不合规', message: '单次写操作随机延时的最小值不能大于最大值，已自动对齐，请确认后重试。' })
     return
+  }
+  if (cfg.value.media_organize_schedule_enabled && !canOrgSchedule.value) {
+    cfg.value.media_organize_schedule_enabled = false
+    await alertWarning({ title: '无法开启「定时整理」', message: orgScheduleHint.value })
+    return
+  }
+  if (cfg.value.media_organize_schedule_enabled && cfg.value.media_organize_schedule_type === 'fixed_times') {
+    const fixedTimes = Array.isArray(cfg.value.media_organize_fixed_times) ? cfg.value.media_organize_fixed_times.filter(Boolean) : []
+    if (!fixedTimes.length) {
+      cfg.value.media_organize_schedule_enabled = false
+      await alertWarning({ title: '缺少定时整理时间点', message: '已选择「每天固定时间点」，请至少保留或添加一个执行时间点（如 04:00）。' })
+      return
+    }
+  }
+  if (cfg.value.media_scrape_auto_on_new && !canScrapeAuto.value) {
+    cfg.value.media_scrape_auto_on_new = false
+  }
+  if (cfg.value.media_strm_auto_on_scrape && !canStrmAuto.value) {
+    cfg.value.media_strm_auto_on_scrape = false
+  }
+  const scrollToStrm = () => document.getElementById('media-strm-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  const olUrl = String(cfg.value.media_strm_openlist_url || '').trim()
+  const olMount = String(cfg.value.media_strm_openlist_mount || '').trim()
+  const panRoot = String(cfg.value.media_strm_pan_root || '').trim()
+  if (cfg.value.media_strm_enabled || olUrl) {
+    if (!isValidHttpUrl(olUrl)) {
+      cfg.value.media_strm_openlist_url = ''
+      cfg.value.media_strm_enabled = false
+      await alertWarning({
+        title: cfg.value.media_strm_enabled ? '无法开启「STRM 生成」' : 'OpenList 公网地址不合规',
+        message: '请填写有效的 OpenList 公网地址（以 http:// 或 https:// 开头，例如 https://ol.example.com）。',
+      })
+      scrollToStrm()
+      return
+    }
+    if (/^https?:\/\/(127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\])(?::|\/|$)/i.test(olUrl)) {
+      cfg.value.media_strm_openlist_url = ''
+      cfg.value.media_strm_enabled = false
+      await alertWarning({
+        title: 'OpenList 地址不合规',
+        message: 'OpenList 地址不能填写 127.0.0.1 或 localhost，否则手机/电视播放器 302 跳转后无法访问。',
+      })
+      scrollToStrm()
+      return
+    }
+    if (isMetadataOrUnspecifiedHost(olUrl)) {
+      cfg.value.media_strm_openlist_url = ''
+      cfg.value.media_strm_enabled = false
+      await alertWarning({
+        title: 'OpenList 地址不合规',
+        message: 'OpenList 公网地址不能填写内网元数据或未指定地址（如 169.254.169.254 / 0.0.0.0）。',
+      })
+      scrollToStrm()
+      return
+    }
+  }
+  if (hasBadPathSegments(olMount)) {
+    cfg.value.media_strm_openlist_mount = ''
+    cfg.value.media_strm_enabled = false
+    await alertWarning({
+      title: 'OpenList 挂载路径不合规',
+      message: '挂载路径前缀不能包含反斜杠、空字符或 . / .. 路径穿越段。',
+    })
+    scrollToStrm()
+    return
+  }
+  if (hasBadPathSegments(panRoot)) {
+    cfg.value.media_strm_pan_root = ''
+    cfg.value.media_strm_enabled = false
+    await alertWarning({
+      title: '115 根路径剥离不合规',
+      message: '根路径剥离不能包含反斜杠、空字符或 . / .. 路径穿越段。',
+    })
+    scrollToStrm()
+    return
+  }
+  if (cfg.value.media_strm_enabled && !olMount) {
+    cfg.value.media_strm_enabled = false
+    await alertWarning({
+      title: '无法开启「STRM 生成」',
+      message: '请先在下方「STRM 直链与 Emby 联动」填写 OpenList 挂载路径前缀（如 /d/115媒体库），再保存设置。',
+    })
+    scrollToStrm()
+    return
+  }
+  const embyUrl = String(cfg.value.media_emby_url || '').trim()
+  if (cfg.value.media_emby_auto_refresh || embyUrl) {
+    if (!isValidHttpUrl(embyUrl) || isMetadataOrUnspecifiedHost(embyUrl)) {
+      cfg.value.media_emby_url = ''
+      cfg.value.media_emby_auto_refresh = false
+      await alertWarning({
+        title: 'Emby 服务地址不合规',
+        message: '请填写有效的 Emby 服务地址（以 http:// 或 https:// 开头，不能为元数据或 0.0.0.0 地址）。',
+      })
+      scrollToStrm()
+      return
+    }
+    if (!cfg.value.media_emby_api_key_configured && !String(cfg.value.media_emby_api_key || '').trim()) {
+      cfg.value.media_emby_auto_refresh = false
+      cfg.value.media_emby_url = ''
+      await alertWarning({
+        title: '缺少 Emby API Key',
+        message: '填写 Emby 服务地址或开启自动刷新时，请先在下方填写 Emby API Key 并点击右侧「保存」。',
+      })
+      scrollToStrm()
+      return
+    }
   }
   savingCfg.value = true
   try {
@@ -545,19 +577,38 @@ async function saveSettings() {
     cfg.value.media_scrape_download_poster = true
     cfg.value.media_local_meta_dir = ''
     const { data } = await api.put('/api/media/settings', cfg.value)
+    suppressWatch = true
+    if (data && data.normalized && typeof data.normalized === 'object') {
+      Object.assign(cfg.value, data.normalized)
+    }
     if (data && data.next_runs) {
       nextRuns.value = data.next_runs
     }
-    suppressWatch = true
     await nextTick()
     lockBaseline()
     suppressWatch = false
+    await loadStatus?.()
     toast.success('策略与设置已保存')
-  } catch (e) { toast.error(errMsg(e)) }
+  } catch (e) {
+    toast.error(errMsg(e))
+    await loadSettings()
+  }
   finally { savingCfg.value = false }
 }
 
 defineExpose({
   loadSettings,
+  isDirty: () => dirty.value,
 })
 </script>
+
+<style scoped>
+.cfg-sub-divider {
+  margin: 16px 0 12px;
+  padding-top: 14px;
+  border-top: 1px dashed var(--saas-line, rgba(148, 163, 184, 0.35));
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--saas-text-main);
+}
+</style>

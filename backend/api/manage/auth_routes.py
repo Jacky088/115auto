@@ -115,6 +115,8 @@ def change_pwd(body: dict, request: Request, response: Response, _=Depends(requi
             raise HTTPException(400, "新密码最长 128 位")
         auth.change_password(new)
         changed.append("密码")
+    if not changed:
+        raise HTTPException(400, "未检测到用户名或密码变更")
     logstream.info("system", "管理员账号已在网页修改（" + "、".join(changed) + "）")
     # 轮换 JWT 签名密钥：所有旧 token（含可能被窃取的）立即失效，本会话换取新 token 无感续期
     auth.rotate_secret()

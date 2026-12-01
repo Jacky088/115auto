@@ -1,7 +1,7 @@
 import { ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api, errMsg, saveOk } from '../../api'
-import { confirmAction } from '../../composables/confirmDialog'
+import { alertWarning, confirmAction } from '../../composables/confirmDialog'
 
 export function useFileOperations({
   cid,
@@ -44,12 +44,12 @@ export function useFileOperations({
   }
 
   const onMoveTargetPicked = async (node) => {
-    if (!node || !moveTargets.value.length) return
+    if (busy.value || !node || !moveTargets.value.length) return
     const targetCid = String(node.cid ?? '0')
     const ids = moveTargets.value.map((i) => i.id).filter(Boolean)
     if (!ids.length) return
     if (moveTargets.value.some((i) => i.is_dir && String(i.id) === targetCid)) {
-      ElMessage.warning('不能将目录移动到其自身内部')
+      alertWarning({ title: '操作无效', message: '不能将目录移动到其自身内部' })
       return
     }
     if (!isSearching.value && targetCid === String(cid.value)) {
@@ -72,11 +72,11 @@ export function useFileOperations({
   }
 
   const paste = async () => {
-    if (!clipboard.value || isSearching.value) return
+    if (busy.value || !clipboard.value || isSearching.value) return
     const ids = clipboard.value.items.map((i) => i.id).filter(Boolean)
     if (!ids.length) return
     if (clipboard.value.items.some((i) => i.is_dir && String(i.id) === String(cid.value))) {
-      ElMessage.warning('不能将目录粘贴到其自身内部')
+      alertWarning({ title: '操作无效', message: '不能将目录粘贴到其自身内部' })
       return
     }
     busy.value = true
@@ -102,7 +102,7 @@ export function useFileOperations({
   }
 
   const deleteRows = async (rows) => {
-    if (!rows.length) return
+    if (busy.value || !rows.length) return
     const ok = await confirmAction({
       title: `删除选中的 ${rows.length} 项内容？`,
       message: '删除后可在 115 回收站中找回。',

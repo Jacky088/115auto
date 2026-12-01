@@ -1,11 +1,11 @@
 <template>
   <div class="schedule-settings-group">
     <div class="section-card">
-      <div class="section-title">115防风控</div>
+      <div class="section-title">运行时段与节流保护</div>
       <el-form-item id="setting-schedule-item" label="定时计划">
         <div class="switch-row">
           <el-switch v-model="f.schedule_enabled" />
-          <span class="tip">开启后仅在允许时段内执行转存、云下载、自动归档及整理刮削（时段外自动等待，规避深夜异常特征）</span>
+          <span class="tip">开启后仅在允许时段内执行转存、云下载、分流归档及媒体中心任务（时段外自动等待，规避深夜异常特征）</span>
         </div>
         <div v-if="f.schedule_enabled" class="range-row" style="margin-top: 8px">
           <el-time-select
@@ -55,51 +55,51 @@
       <el-form-item label="拟人化连存小憩">
         <div class="switch-row">
           <el-switch v-model="f.batch_rest_enabled" />
-          <span class="tip">连续完成多笔转存或整理刮削写入后自动插入小憩，打破固定匀速特征</span>
+          <span class="tip">连续完成多笔转存或媒体中心写入后自动插入小憩，打破固定匀速特征</span>
         </div>
-        <template v-if="f.batch_rest_enabled">
-          <div class="range-row" style="margin-top: 8px">
-            <span class="tip">每连续完成</span>
-            <el-input-number
-              v-model="f.batch_rest_count"
-              :min="2"
-              :max="20"
-              :step="1"
-              :step-strictly="true"
-              :precision="0"
-              style="width: 126px"
-            />
-            <span class="tip">笔转存，</span>
-          </div>
-          <div class="range-row" style="margin-top: 8px">
-            <span class="tip">随机小憩</span>
-            <el-input-number
-              v-model="f.batch_rest_min_min"
-              :min="1"
-              :max="60"
-              :step="1"
-              :step-strictly="true"
-              :precision="0"
-              style="width: 126px"
-            />
-            <span class="sep">~</span>
-            <el-input-number
-              v-model="f.batch_rest_max_min"
-              :min="1"
-              :max="60"
-              :step="1"
-              :step-strictly="true"
-              :precision="0"
-              style="width: 126px"
-            />
-            <span class="tip row-hint">分钟（区间：最短不能大于最长）</span>
-          </div>
-        </template>
       </el-form-item>
+      <el-form-item v-if="f.batch_rest_enabled" label="小憩参数">
+        <div class="range-row">
+          <span class="tip">每连续完成</span>
+          <el-input-number
+            v-model="f.batch_rest_count"
+            :min="2"
+            :max="20"
+            :step="1"
+            :step-strictly="true"
+            :precision="0"
+            style="width: 126px"
+          />
+          <span class="tip">笔，随机小憩</span>
+          <el-input-number
+            v-model="f.batch_rest_min_min"
+            :min="1"
+            :max="60"
+            :step="1"
+            :step-strictly="true"
+            :precision="0"
+            style="width: 126px"
+          />
+          <span class="sep">~</span>
+          <el-input-number
+            v-model="f.batch_rest_max_min"
+            :min="1"
+            :max="60"
+            :step="1"
+            :step-strictly="true"
+            :precision="0"
+            style="width: 126px"
+          />
+          <span class="tip">分钟</span>
+        </div>
+      </el-form-item>
+    </div>
 
+    <div class="section-card">
+      <div class="section-title">后台频控与缓存</div>
       <el-form-item label="后台巡检周期">
         <div class="range-row">
-          <el-select v-model="f.health_check_interval_min" style="width: 220px" fit-input-width>
+          <el-select v-model="f.health_check_interval_min" style="width: 220px">
             <el-option label="每 5 分钟" :value="5" />
             <el-option label="每 10 分钟（推荐）" :value="10" />
             <el-option label="每 15 分钟" :value="15" />
@@ -111,7 +111,7 @@
 
       <el-form-item label="查重缓存">
         <div class="range-row">
-          <el-select v-model="f.dedup_cache_ttl_sec" style="width: 220px" fit-input-width>
+          <el-select v-model="f.dedup_cache_ttl_sec" style="width: 220px">
             <el-option label="不缓存（每次穿透查）" :value="0" />
             <el-option label="30 秒" :value="30" />
             <el-option label="60 秒" :value="60" />

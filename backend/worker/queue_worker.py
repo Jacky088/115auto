@@ -341,6 +341,11 @@ def _process_one(job: dict):
     jobs.check_space_alert(f"转存「{title[:40]}」后（本次 {snap['total_size'] / (1 << 40):.2f} TB）")
     if job.get("wash") and job.get("wash_from"):
         _archive_washed_version(job)
+    try:
+        from . import media_worker
+        media_worker.notify_new_media_for_scrape(target)
+    except Exception:
+        pass
     # 说明：转存后统一通过「整理刮削」队列互斥执行整理重命名，此处不再直接并发调 organize_seasons。
 
 
@@ -354,6 +359,8 @@ def _fail(job: dict, err: str):
                    (attempts, f"SPACE_FULL: {err}"[:500], job["id"]))
         db.set_setting("space_blocked", True)
         db.set_setting("space_blocked_reason", str(err)[:200])
+        from . import queue_guard
+        queue_guard.invalidate_space_probe(blocked=True, reason=str(err)[:200])
         logstream.warn("transfer",
                        f"分享 {job['share_code']} 因 115 空间不足跳过（不重试），"
                        "转存队列已暂停，等待空间恢复")
@@ -592,6 +599,9 @@ async def queue_worker():
                 await asyncio.to_thread(db.set_setting, "space_blocked", False)
                 await asyncio.to_thread(db.set_setting, "space_blocked_reason", "")
                 await run_ext_thread(jobs.notify, "✅ 115 空间已恢复，转存队列自动继续。")
+            elif await asyncio.to_thread(lambda: bool(db.get_setting("space_blocked", False))):
+                await asyncio.to_thread(db.set_setting, "space_blocked", False)
+                await asyncio.to_thread(db.set_setting, "space_blocked_reason", "")
 
             # 定时计划窗口检查
             if not in_win:

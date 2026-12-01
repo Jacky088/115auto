@@ -25,7 +25,7 @@
         </div>
         <span class="tip">命中频道消息后自动转存并追更；在下方 TMDB 海报墙点选「订阅」即可添加</span>
       </div>
-      <el-table :data="pagedSubs">
+      <el-table :data="pagedSubs" class="pc-only-table">
         <template #empty>
           <el-empty :image-size="60" description="还没有订阅，可在下方浏览或搜索后点击「订阅」添加" />
         </template>
@@ -80,6 +80,33 @@
           </template>
         </el-table-column>
       </el-table>
+      <div class="mobile-card-list">
+        <el-empty v-if="!pagedSubs.length" :image-size="56" description="还没有订阅，可在下方浏览或搜索后点击「订阅」添加" />
+        <div v-for="row in pagedSubs" :key="row.id || row.keyword" class="m-card-item">
+          <div class="m-card-head">
+            <div class="m-card-title">{{ row.keyword }}</div>
+            <el-switch :model-value="!!row.enabled" @change="(v) => toggle(row, v)" />
+          </div>
+          <div v-if="row.aliases && row.aliases.length" class="m-card-sub">别名：{{ row.aliases.join('、') }}</div>
+          <div v-if="row.exclude_keywords && row.exclude_keywords.length" class="m-card-sub">排除：{{ row.exclude_keywords.join('、') }}</div>
+          <div class="m-card-meta">
+            <span>最近集数：{{ row.last_ep || '-' }}</span>
+            <span v-if="row.last_match_at">命中：{{ fmtTime(row.last_match_at) }}</span>
+            <span v-if="row.note">备注：{{ row.note }}</span>
+          </div>
+          <div v-if="row.last_title" class="m-card-sub">{{ row.last_title }}</div>
+          <div class="m-card-actions">
+            <el-select v-if="qualityPolicyOn" :model-value="row.min_quality || ''" size="small" style="width: 112px"
+                       @change="(v) => setMinQuality(row, v)">
+              <el-option v-for="o in QUALITY_OPTS" :key="o.value" :label="o.label" :value="o.value" />
+            </el-select>
+            <el-button type="primary" text size="small" @click="openEdit(row)">编辑</el-button>
+            <el-button type="primary" text size="small" @click="openBackfill(row)">向前补全</el-button>
+            <el-button type="warning" text size="small" @click="resetProgress(row)">重置进度</el-button>
+            <el-button type="danger" text size="small" @click="del(row)">删除</el-button>
+          </div>
+        </div>
+      </div>
       <div v-if="items.length > subPageSize" class="sub-pager">
         <el-pagination v-model:current-page="subPage" :page-size="subPageSize"
                        :total="items.length" layout="total, prev, pager, next" size="small" />
@@ -92,7 +119,6 @@
       :tmdb-key="tmdbKey"
       :subscriptions="items"
       @key-updated="(k) => { tmdbKey = k }"
-      @subscribed="loadSubsOnly"
       @edit-sub="openEdit"
       @configure-sub="openEdit"
       @backfill-sub="openBackfill"

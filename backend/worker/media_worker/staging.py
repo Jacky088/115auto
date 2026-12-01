@@ -122,8 +122,15 @@ def commit_staged_tasks(
         return {"ok": False, "code": "system_stopped", "msg": "系统顶部运行开关处于「已停止」，禁止提交执行！已为您保留已选条目。"}
 
     active_mode = transfer_gate.get_active_mode()
-    if active_mode in ("organize", "auto_move"):
-        mode_zh = "目录整理" if active_mode == "organize" else "定时文件整理"
+    if active_mode in ("organize", "auto_move", "strm", "dedupe") or (
+        transfer_gate.is_exclusive_busy() and active_mode != "scrape"
+    ):
+        mode_zh = {
+            "organize": "目录整理",
+            "auto_move": "定时文件整理",
+            "strm": "STRM 生成",
+            "dedupe": "重复清理",
+        }.get(active_mode, active_mode or "独占任务")
         return {"ok": False, "code": "mutex_busy", "msg": f"当前正在执行【{mode_zh}】，互斥保护下无法同时启动媒体刮削，请待结束后再提交"}
 
     now = time.time()
@@ -179,3 +186,69 @@ def schedule_commit_runner_if_idle() -> bool:
     from .scrape import execute_scrape_queue
     _mw()._ACTIVE_TASK_REF["scrape"] = loop.create_task(execute_scrape_queue(mode="commit_only"))
     return True
+
+
+async def retry_recall_failed_task(task_row: dict) -> dict:
+    """无候选的失败项点重试时，直接重跑 TMDB 召回（含订阅 tmdb_id 联动）并推进队列或退回待确认。"""
+    from ...core.executors import run_ext_thread
+    from ...core.media_parser import ParsedMedia, parse_media_filename
+    from ...core.tmdb_scraper import compact_candidates, decide_match
+    from .common import apply_subscription_tmdb, get_media_settings
+
+    if not is_system_running():
+        return {"ok": False, "code": 400, "msg": "系统处于停止状态，请先点击顶栏「开始运行」"}
+    if not await asyncio.to_thread(lambda: bool(db.get_setting("media_scrape_enabled", False))):
+        return {"ok": False, "code": 400, "msg": "「媒体刮削」功能总开关已关闭，请先在「策略与设置」中开启"}
+
+    tid = int(task_row["id"])
+    settings = await asyncio.to_thread(get_media_settings)
+    api_key = str(settings.get("tmdb_api_key") or "").strip()
+    if not api_key:
+        return {"ok": False, "code": 400, "msg": "未配置 TMDB API Key，请先在「系统设置」填写个人 API Key"}
+
+    raw_p = {}
+    try:
+        raw_p = json.loads(task_row.get("parsed_json") or "{}")
+    except Exception:
+        raw_p = {}
+    pm = parse_media_filename(str(task_row.get("orig_name") or ""))
+    for k in ("title", "alt_title", "year", "media_type", "season", "episode", "tmdb_id"):
+        if k in raw_p and raw_p[k] not in (None, ""):
+            setattr(pm, k, raw_p[k])
+    if not isinstance(pm, ParsedMedia):
+        pm = parse_media_filename(str(task_row.get("orig_name") or ""))
+
+    type_hint = str(task_row.get("media_type") or "auto")
+    await asyncio.to_thread(apply_subscription_tmdb, pm, type_hint)
+    scored = await run_ext_thread(_mw().recall_and_score, pm, api_key, type_hint, None)
+    conf_th = float(settings.get("media_scrape_confidence_threshold", 85) or 85)
+    margin_th = float(settings.get("media_scrape_margin_threshold", 12) or 12)
+    decision, scored = decide_match(scored, conf_th, margin_th)
+    compact = compact_candidates(scored)
+    top1 = compact[0] if compact else None
+    now = time.time()
+    cjson = json.dumps(compact, ensure_ascii=False)
+    conf = float(top1.get("score") or 0) if top1 else 0.0
+
+    if decision == "auto" and top1:
+        changed = await asyncio.to_thread(
+            db.execute,
+            "UPDATE media_tasks SET status='queued', selected_tmdb_id=?, selected_kind=?, "
+            "selected_title=?, selected_year=?, confidence=?, candidates_json=?, error='', updated_at=? "
+            "WHERE id=? AND status='failed'",
+            (int(top1["tmdb_id"]), top1["kind"], top1["title"], str(top1.get("year") or ""), conf, cjson, now, tid),
+        )
+        if not changed:
+            return {"ok": False, "code": 409, "msg": "任务状态已变化，请刷新后重试"}
+        schedule_commit_runner_if_idle()
+        return {"ok": True, "msg": f"任务 #{tid} 已重新匹配「{top1['title']}」并加入提交队列"}
+
+    changed = await asyncio.to_thread(
+        db.execute,
+        "UPDATE media_tasks SET status='need_confirm', confidence=?, candidates_json=?, error='', updated_at=? "
+        "WHERE id=? AND status='failed'",
+        (conf, cjson, now, tid),
+    )
+    if not changed:
+        return {"ok": False, "code": 409, "msg": "任务状态已变化，请刷新后重试"}
+    return {"ok": True, "msg": f"任务 #{tid} 已重新匹配 TMDB，请前往「待确认」选片"}

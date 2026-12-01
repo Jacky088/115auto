@@ -27,6 +27,7 @@
 import { ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api, errMsg } from '../api'
+import { alertWarning } from '../composables/confirmDialog'
 
 defineProps({ modelValue: Boolean })
 const emit = defineEmits(['update:modelValue', 'success'])
@@ -37,7 +38,7 @@ const busy = ref(false)
 const emitVisible = (v) => emit('update:modelValue', v)
 
 const submit = async () => {
-  if (!cookie.value.trim()) { ElMessage.warning('请先粘贴 Cookie'); return }
+  if (!cookie.value.trim()) { alertWarning({ title: '请完善输入', message: '请先粘贴 Cookie' }); return }
   busy.value = true
   try {
     const { data } = await api.post('/api/account/115/cookie', { cookie: cookie.value })

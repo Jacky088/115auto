@@ -58,7 +58,17 @@ def retry_transfer(t_id: int, _=Depends(require_user)):
     if db.query("SELECT 1 FROM transfers WHERE share_code=? AND status IN ('queued','running','submitted')"
                 " AND id!=?", (row["share_code"], t_id), one=True):
         raise HTTPException(400, "该分享已有排队/转存中的任务，无法重复入队")
-    db.execute("UPDATE transfers SET status='queued', attempts=0, error='', next_retry_at=NULL WHERE id=?", (t_id,))
+    import sqlite3
+    try:
+        changed = db.execute(
+            "UPDATE transfers SET status='queued', attempts=0, error='', next_retry_at=NULL"
+            " WHERE id=? AND status NOT IN ('success','submitted','running')",
+            (t_id,),
+        )
+    except sqlite3.IntegrityError:
+        raise HTTPException(400, "该分享已有排队/转存中的任务，无法重复入队")
+    if not changed:
+        raise HTTPException(409, "任务状态已变化，当前不可重试")
     logstream.info("transfer", f"手动重试任务 #{t_id}（原状态: {row['status']}）")
     return {"ok": True}
 
@@ -104,8 +114,10 @@ def batch_delete_transfers(body: dict, _=Depends(require_user)):
     n = 0
     if deletable:
         n = db.execute(
-            f"DELETE FROM transfers WHERE id IN ({','.join('?' * len(deletable))})",
+            f"DELETE FROM transfers WHERE id IN ({','.join('?' * len(deletable))})"
+            " AND status NOT IN ('running','success')",
             tuple(deletable))
+        skipped = len(ids) - n
         logstream.info("transfer", f"批量删除 {n} 条任务记录（跳过 {skipped} 条不可删除记录）")
     return {"ok": True, "deleted": n, "skipped": skipped}
 
@@ -146,7 +158,7 @@ def manual_transfer(body: dict, _=Depends(require_user)):
         if len(raw_target) > 200:
             raise HTTPException(400, "目标目录路径过长（最多 200 字符）")
         force_target = "/" + raw_target.strip("/")
-    mid = int(time.time() * 1000) % 1000000000
+    mid = (int(time.time() * 1000) % 1000000000) * 1000 + (time.monotonic_ns() % 1000)
     try:
         res = pipeline.process_message(channel="web", message_id=mid,
                                        text=text, bypass=True,
@@ -168,7 +180,9 @@ def cancel_transfer(t_id: int, _=Depends(require_user)):
     if row["status"] in ("running", "success"):
         label = {"running": "正在转存", "success": "已成功"}[row["status"]]
         raise HTTPException(400, f"{label}的任务不能删除")
-    db.execute("DELETE FROM transfers WHERE id=?", (t_id,))
+    changed = db.execute("DELETE FROM transfers WHERE id=? AND status NOT IN ('running','success')", (t_id,))
+    if not changed:
+        raise HTTPException(409, "任务正在转存或已成功，无法删除")
     logstream.info("transfer", f"已删除任务记录 #{t_id}（原状态：{row['status']}）")
     return {"ok": True}
 
@@ -205,11 +219,29 @@ async def backfill_episodes(body: dict, _=Depends(require_user)):
                 or not row["channel"] or not row["message_id"]:
             raise HTTPException(400, "只能以「已成功的分享转存记录」作为锚点（需包含来源频道与消息编号）")
     elif keyword:
-        row = await asyncio.to_thread(
-            db.query,
-            "SELECT id, title, channel, message_id, status, kind, category, target_dir FROM transfers"
-            " WHERE status='success' AND kind='share' AND message_id>0 AND title LIKE ? ESCAPE '\\'"
-            " ORDER BY id DESC LIMIT 1", (f"%{_like_escape(keyword)}%",), one=True)
+        def _find_anchor_by_keyword():
+            r = db.query(
+                "SELECT id, title, channel, message_id, status, kind, category, target_dir FROM transfers"
+                " WHERE status='success' AND kind='share' AND message_id>0 AND title LIKE ? ESCAPE '\\'"
+                " ORDER BY id DESC LIMIT 1", (f"%{_like_escape(keyword)}%",), one=True)
+            if r:
+                return r
+            # 别名匹配兜底：查订阅表 aliases 并匹配对应标题
+            sub = db.query(
+                "SELECT keyword, aliases FROM subscriptions WHERE keyword=? LIMIT 1",
+                (keyword,), one=True)
+            if sub and sub["aliases"]:
+                from ...core import subscribe as submod
+                for alias in submod.aliases_of(dict(sub)):
+                    r = db.query(
+                        "SELECT id, title, channel, message_id, status, kind, category, target_dir FROM transfers"
+                        " WHERE status='success' AND kind='share' AND message_id>0 AND title LIKE ? ESCAPE '\\'"
+                        " ORDER BY id DESC LIMIT 1", (f"%{_like_escape(alias)}%",), one=True)
+                    if r:
+                        return r
+            return None
+
+        row = await asyncio.to_thread(_find_anchor_by_keyword)
         if not row:
             raise HTTPException(404, f"没有找到标题包含「{keyword}」的成功转存记录")
     else:

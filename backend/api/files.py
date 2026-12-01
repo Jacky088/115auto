@@ -1,5 +1,6 @@
 """115 文件浏览器 API：查阅/按需统计目录大小/排序筛选/新建目录/重命名/删除/移动/复制。"""
 import html
+import re
 import threading
 import time
 
@@ -24,8 +25,6 @@ _STAT_MAX_ENTRIES = 500
 _STAT_MIN_GAP = 0.5
 _LIST_TTL = 15.0
 _LIST_MAX_ENTRIES = 200
-_MIN_READ_GAP = 0.2
-_MAX_READ_GAP = 1.6
 _stat_cache_lock = threading.Lock()
 _stat_cache: dict[int, tuple[float, dict]] = {}
 _name_cache: dict[int, tuple[float, str]] = {}
@@ -33,8 +32,6 @@ _counts_cache: dict[int, tuple[float, int, int, int]] = {}  # cid -> (expire_at,
 _list_cache: dict[tuple, tuple[float, dict]] = {}
 _stat_call_lock = threading.Lock()
 _last_stat_at = 0.0
-_read_call_lock = threading.Lock()
-_last_read_at = -1000.0
 
 
 def _clear_stat_cache():
@@ -62,6 +59,8 @@ def _set_counts_cache(cid: int, f_count: int, n_count: int, total: int):
 
 
 def _int(v, default: int = 0) -> int:
+    if isinstance(v, bool):
+        return default
     try:
         return int(v)
     except (TypeError, ValueError):
@@ -69,7 +68,7 @@ def _int(v, default: int = 0) -> int:
 
 
 def _opt_int(v) -> int | None:
-    if v is None or v == "":
+    if v is None or v == "" or isinstance(v, bool):
         return None
     try:
         return int(v)
@@ -93,7 +92,8 @@ def _numeric_id(f: dict, pick_code: str) -> int:
 
 def _item(f: dict) -> dict:
     """统一列表项结构（兼容 115 网页接口、open 接口与搜索接口的字段名）。"""
-    is_dir = (f.get("fc") in (0, "0") or f.get("fid") in (0, "0")
+    is_dir = (bool(f.get("is_dir")) or f.get("fc") in (0, "0")
+              or f.get("fid") in (0, "0")
               or f.get("file_category") in (0, "0"))
     pick_code = f.get("pick_code") or f.get("pc") or ""
     # 网页接口的目录项通常只有 cid（没有 fid/file_id），缺了它前端无法进入子目录
@@ -213,7 +213,7 @@ def _client():
         return pan._get_client()
     except Exception as e:
         # 截断异常文本：p115client 异常可能内嵌请求参数，完整堆栈只进服务端日志
-        raise HTTPException(400, f"115 客户端不可用: {str(e)[:150]}")
+        raise HTTPException(400, f"115 客户端不可用: {pan.Pan115Error._scrub(str(e))[:150]}")
 
 
 def _check_cooldown():
@@ -222,13 +222,21 @@ def _check_cooldown():
         raise HTTPException(429, f"115 风控冷却中，请 {rem} 秒后再试")
 
 
+def _resp_err_msg(resp: dict) -> tuple[str, str]:
+    errno = resp.get("errno") or resp.get("errNo") or resp.get("code") or ""
+    raw_msg = str(resp.get("error") or resp.get("message") or resp.get("msg") or str(resp)[:200])
+    clean_msg = pan.Pan115Error._scrub(raw_msg)
+    full_err = f"{clean_msg} errno={errno}".strip() if errno else clean_msg
+    return clean_msg, full_err
+
+
 def _check(resp, action: str) -> dict:
     if not isinstance(resp, dict):
         pan.note_115_error(f"{action}返回异常")
         raise HTTPException(400, f"{action}失败: 115 返回数据异常")
     if not resp.get("state"):
-        msg = resp.get("error") or resp.get("message") or str(resp)[:200]
-        pan.note_115_error(str(msg))
+        msg, full_err = _resp_err_msg(resp)
+        pan.note_115_error(full_err)
         raise HTTPException(400, f"{action}失败: {msg}")
     pan.note_115_ok()
     return resp
@@ -240,8 +248,8 @@ def _check_category_resp(resp, action: str) -> dict:
         pan.note_115_error(f"{action}返回异常")
         raise HTTPException(400, f"{action}失败: 115 返回数据异常")
     if resp.get("state") is False or resp.get("state") == 0 or _int(resp.get("errno"), 0) != 0:
-        msg = resp.get("error") or resp.get("message") or str(resp)[:200]
-        pan.note_115_error(str(msg))
+        msg, full_err = _resp_err_msg(resp)
+        pan.note_115_error(full_err)
         raise HTTPException(400, f"{action}失败: {msg}")
     pan.note_115_ok()
     return resp
@@ -249,34 +257,37 @@ def _check_category_resp(resp, action: str) -> dict:
 
 def _call_impl(action: str, func, serialize: bool, *args, **kwargs) -> dict:
     """调用 115 接口并统一将网络/业务异常转成可读的 400 错误。
-    只读操作（serialize=False）具备独立轻量节流 + 风控感知，不阻塞后台长任务锁。
+    读写操作均受风控冷却门禁保护；只读操作经 pan.read_call 共享轻量节流，不阻塞后台长任务锁。
     """
-    global _last_read_at
+    _check_cooldown()
     max_retries = 1 if not serialize else 0
     for attempt in range(max_retries + 1):
         try:
             if serialize:
                 resp = pan.pan_call(func, *args, **kwargs)
             else:
-                _check_cooldown()
-                with _read_call_lock:
-                    gap = min(_MAX_READ_GAP, _MIN_READ_GAP * pan.pace_factor())
-                    wait = (_last_read_at + gap) - time.monotonic()
-                    if wait > 0:
-                        time.sleep(wait)
-                    try:
-                        resp = func(*args, **kwargs)
-                    finally:
-                        _last_read_at = time.monotonic()
+                resp = pan.read_call(func, *args, **kwargs)
             return _check(resp, action)
         except HTTPException:
             raise
         except Exception as e:
-            pan.note_115_error(str(e))
+            clean_err = pan.Pan115Error._scrub(str(e))
+            pan.note_115_error(clean_err)
             if attempt < max_retries and not serialize:
                 time.sleep(0.5)
                 continue
-            raise HTTPException(400, f"{action}失败: {str(e)[:150]}")
+            raise HTTPException(400, f"{action}失败: {clean_err[:150]}")
+
+
+def _call_chunked(action: str, func, ids: list[str], chunk_size: int = 30, **kwargs) -> dict:
+    """批量写操作按每批 30 项分片串行提交，批间加入风控自适应间隔。"""
+    last_resp: dict = {"state": True}
+    for i in range(0, len(ids), chunk_size):
+        chunk = ids[i:i + chunk_size]
+        if i > 0:
+            time.sleep(0.4 * pan.pace_factor())
+        last_resp = _call(action, func, chunk, **kwargs)
+    return last_resp
 
 
 def _call(action: str, func, *args, **kwargs) -> dict:
@@ -289,14 +300,37 @@ def _call_read(action: str, func, *args, **kwargs) -> dict:
     return _call_impl(action, func, False, *args, **kwargs)
 
 
+_VALID_ID_RE = re.compile(r"^[0-9A-Za-z]+$")
+
+
+def _validate_entry_id(raw_id, label: str = "文件 ID") -> str:
+    s = str(raw_id or "").strip()
+    if not s or isinstance(raw_id, bool) or not _VALID_ID_RE.fullmatch(s):
+        raise HTTPException(400, f"{label}格式不合法")
+    if s == "0":
+        raise HTTPException(400, "不允许直接操作根目录")
+    return s
+
+
+def _validate_entry_name(raw_name, label: str = "名称") -> str:
+    name = raw_name.strip() if isinstance(raw_name, str) else ""
+    if not name:
+        raise HTTPException(400, f"{label}不能为空")
+    if any(ch in name for ch in ("/", "\\", "\x00", "\r", "\n")):
+        raise HTTPException(400, f"{label}不能包含 /、\\ 或换行等非法字符")
+    if len(name.encode("utf-8")) > 255:
+        raise HTTPException(400, f"{label}过长（UTF-8 编码不能超过 255 字节）")
+    return name
+
+
 def _ids(body: dict, max_items: int = 200) -> list[str]:
     raw = body.get("ids")
     if not isinstance(raw, list) or not raw:
         raise HTTPException(400, "未选择文件")
     ids = []
     for x in raw:
-        s = str(x).strip()
-        if s and s not in ids:
+        s = _validate_entry_id(x)
+        if s not in ids:
             ids.append(s)
     if not ids:
         raise HTTPException(400, "未选择文件")
@@ -305,10 +339,14 @@ def _ids(body: dict, max_items: int = 200) -> list[str]:
     return ids
 
 
-def _target(body: dict) -> int:
-    raw = body.get("target_cid")
-    if raw is None or str(raw).strip() == "":
+def _target(body: dict, key: str = "target_cid", *, allow_missing: bool = False) -> int:
+    raw = body.get(key)
+    if raw is None or (isinstance(raw, str) and raw.strip() == ""):
+        if allow_missing:
+            return 0
         raise HTTPException(400, "未指定目标目录")
+    if isinstance(raw, bool):
+        raise HTTPException(400, "目标目录不合法")
     target = _int(raw, -1)
     if target < 0:
         raise HTTPException(400, "目标目录不合法")
@@ -332,7 +370,7 @@ def _set_list_cache(key: tuple, data: dict) -> None:
 
 
 @router.get("/list")
-def list_files(
+async def list_files(
     cid: int = Query(0, ge=0),
     search: str = Query("", max_length=200),
     search_scope: str = Query("all"),
@@ -348,6 +386,29 @@ def list_files(
     _=Depends(require_user),
 ):
     """列出目录内容（支持服务端排序、类型筛选、15 秒短缓存与当前目录/全盘搜索）。"""
+    return await pan.run_pan_thread(
+        _list_files_sync,
+        cid=cid, search=search, search_scope=search_scope,
+        sort=sort, order=order, file_type=file_type,
+        page=page, size=size, fc=fc, file_count=file_count,
+        total_count=total_count, refresh=refresh,
+    )
+
+
+def _list_files_sync(
+    cid: int = 0,
+    search: str = "",
+    search_scope: str = "all",
+    sort: str = "name",
+    order: str = "asc",
+    file_type: int = 0,
+    page: int = 1,
+    size: int = 100,
+    fc: int | None = None,
+    file_count: int | None = None,
+    total_count: int | None = None,
+    refresh: bool = False,
+):
     client = _client()
     order_col = _SORT_FIELD_MAP.get((sort or "").strip().lower(), "file_name")
     asc_flag = 0 if (order or "").strip().lower() == "desc" else 1
@@ -531,12 +592,16 @@ def _list_files_uncached(
 
 
 @router.get("/stat")
-def stat_dir(
+async def stat_dir(
     cid: int = Query(..., gt=0),
     refresh: bool = Query(False),
     _=Depends(require_user),
 ):
     """按需统计单个目录的总大小、文件数与子目录数（带 5 分钟缓存与轻量间隔节流）。"""
+    return await pan.run_pan_thread(_stat_dir_sync, cid=cid, refresh=refresh)
+
+
+def _stat_dir_sync(cid: int, refresh: bool = False):
     global _last_stat_at
     now = time.monotonic()
     if not refresh:
@@ -559,10 +624,11 @@ def stat_dir(
         if wait > 0:
             time.sleep(wait)
         try:
-            resp = client.fs_category_get({"cid": cid})
+            resp = pan.read_call(client.fs_category_get, {"cid": cid})
         except Exception as e:
-            pan.note_115_error(str(e))
-            raise HTTPException(400, f"统计目录失败: {str(e)[:150]}")
+            clean_err = pan.Pan115Error._scrub(str(e))
+            pan.note_115_error(clean_err)
+            raise HTTPException(400, f"统计目录失败: {clean_err[:150]}")
         finally:
             _last_stat_at = time.monotonic()
 
@@ -609,154 +675,17 @@ def stat_dir(
     return {**result, "cached": False}
 
 
-@router.get("/name")
-def get_item_name(
-    cid: int = Query(..., ge=0),
-    _=Depends(require_user),
-):
-    """按 ID 轻量查询单个目录/文件名称（走 fs_file_skim，不统计目录大小，带 5 分钟缓存）。"""
-    if cid == 0:
-        return {"cid": "0", "name": "根目录", "cached": True}
-    now = time.monotonic()
-    with _stat_cache_lock:
-        hit = _name_cache.get(cid)
-        if hit and hit[0] > now:
-            return {"cid": str(cid), "name": hit[1], "cached": True}
+from .files_ops import (  # noqa: E402, F401
+    _rb_item,
+    copy_files,
+    delete,
+    get_item_name,
+    list_recyclebin,
+    mkdir,
+    move,
+    rename,
+    revert_recyclebin,
+    router as _files_ops_router,
+)
 
-    client = _client()
-    resp = _call_read("查询名称", client.fs_file_skim, cid)
-    rows = resp.get("data")
-    name = ""
-    if isinstance(rows, list) and rows and isinstance(rows[0], dict):
-        name = html.unescape(str(rows[0].get("file_name") or rows[0].get("fn") or rows[0].get("n") or "")).strip()
-    elif isinstance(rows, dict):
-        name = html.unescape(str(rows.get("file_name") or rows.get("fn") or rows.get("n") or "")).strip()
-    with _stat_cache_lock:
-        if len(_name_cache) >= _STAT_MAX_ENTRIES:
-            oldest_cid = min(_name_cache, key=lambda k: _name_cache[k][0])
-            _name_cache.pop(oldest_cid, None)
-        if name:
-            _name_cache[cid] = (time.monotonic() + _STAT_TTL, name)
-    return {"cid": str(cid), "name": name, "cached": False}
-
-
-@router.post("/mkdir")
-def mkdir(body: dict, _=Depends(require_user)):
-    """新建目录。body: {pid, name}"""
-    client = _client()
-    name = (body.get("name") or "").strip()
-    if not name:
-        raise HTTPException(400, "目录名不能为空")
-    if len(name) > 255:
-        raise HTTPException(400, "目录名过长")
-    resp = _call("新建目录", client.fs_mkdir,
-                 {"cname": name, "pid": _int(body.get("pid"), 0)})
-    pan.clear_dir_cache()
-    _clear_stat_cache()
-    data = resp.get("data", {}) or {}
-    cid = data.get("file_id") or data.get("cid") or data.get("fid") or resp.get("cid")
-    return {"ok": True, "cid": cid, "name": name}
-
-
-@router.post("/rename")
-def rename(body: dict, _=Depends(require_user)):
-    """重命名。body: {id, name}"""
-    client = _client()
-    fid = str(body.get("id") or "").strip()
-    name = (body.get("name") or "").strip()
-    if not fid or not name:
-        raise HTTPException(400, "参数不完整")
-    if len(name) > 255:
-        raise HTTPException(400, "文件名过长")
-    _call("重命名", client.fs_rename, (fid, name))
-    pan.clear_dir_cache()
-    _clear_stat_cache()
-    return {"ok": True}
-
-
-@router.post("/delete")
-def delete(body: dict, _=Depends(require_user)):
-    """删除（进回收站）。body: {ids: [...]}"""
-    client = _client()
-    ids = _ids(body)
-    _call("删除", client.fs_delete, ids)
-    pan.clear_dir_cache()
-    _clear_stat_cache()
-    return {"ok": True, "count": len(ids)}
-
-
-@router.post("/move")
-def move(body: dict, _=Depends(require_user)):
-    """移动到目录。body: {ids: [...], target_cid}"""
-    client = _client()
-    ids, target = _ids(body), _target(body)
-    if str(target) in ids:
-        raise HTTPException(400, "不能将目录移动到其自身内部")
-    _call("移动", client.fs_move, ids, pid=target)
-    pan.clear_dir_cache()
-    _clear_stat_cache()
-    return {"ok": True, "count": len(ids)}
-
-
-@router.post("/copy")
-def copy_files(body: dict, _=Depends(require_user)):
-    """复制到目录。body: {ids: [...], target_cid}"""
-    client = _client()
-    ids, target = _ids(body), _target(body)
-    if str(target) in ids:
-        raise HTTPException(400, "不能将目录复制到其自身内部")
-    _call("复制", client.fs_copy, ids, pid=target)
-    _clear_stat_cache()
-    return {"ok": True, "count": len(ids)}
-
-
-def _rb_item(it: dict) -> dict:
-    """统一回收站条目结构。"""
-    is_dir = (str(it.get("type") or "") == "2"
-              or str(it.get("ico") or "").lower() == "folder"
-              or it.get("fc") in (0, "0"))
-    return {
-        "id": str(it.get("id") or it.get("rid") or ""),
-        "name": html.unescape(str(it.get("file_name") or it.get("fn") or it.get("n") or "")).strip(),
-        "is_dir": is_dir,
-        "size": _int(it.get("file_size") or it.get("fs") or it.get("s"), 0),
-        "dtime": _int(it.get("dtime") or it.get("delete_time") or it.get("t"), 0),
-        "parent_name": html.unescape(str(it.get("parent_name") or "")).strip(),
-        "parent_id": str(it.get("cid") if it.get("cid") is not None else ""),
-    }
-
-
-@router.get("/recyclebin")
-def list_recyclebin(
-    page: int = Query(1, ge=1),
-    size: int = Query(50, ge=1, le=200),
-    _=Depends(require_user),
-):
-    """分页查看 115 回收站（按删除时间倒序，只读不触发清空）。"""
-    client = _client()
-    resp = _call_read(
-        "读取回收站",
-        client.recyclebin_list,
-        {"limit": size, "offset": (page - 1) * size, "o": "dtime", "asc": 0},
-    )
-    raw = resp.get("data")
-    if isinstance(raw, dict):
-        rows = list(raw.values())
-    elif isinstance(raw, list):
-        rows = raw
-    else:
-        rows = []
-    items = [_rb_item(x) for x in rows if isinstance(x, dict)]
-    items = [x for x in items if x["id"]][:size]
-    return {"items": items, "total": _int(resp.get("count"), len(items))}
-
-
-@router.post("/recyclebin/revert")
-def revert_recyclebin(body: dict, _=Depends(require_user)):
-    """从 115 回收站还原选中的条目回原目录。body: {ids: [...]}"""
-    client = _client()
-    ids = _ids(body, max_items=100)
-    _call("还原文件", client.recyclebin_revert, ids)
-    pan.clear_dir_cache()
-    _clear_stat_cache()
-    return {"ok": True, "count": len(ids)}
+router.include_router(_files_ops_router)

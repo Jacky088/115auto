@@ -3,53 +3,11 @@
     <!-- 移动端：侧边栏抽屉化 -->
     <el-drawer v-model="menuOpen" direction="ltr" size="216px" :with-header="false"
                class="menu-drawer">
-      <div class="aside" style="height: 100%">
-        <div class="logo">
-          <img src="/icon-192.png" alt="115" class="logo-mark" />
-          <div class="logo-text">115 自动转存助手</div>
-        </div>
-        <el-menu :default-active="$route.path" router class="aside-menu" @select="menuOpen = false">
-          <el-menu-item index="/dashboard"><el-icon><Odometer /></el-icon>仪表盘</el-menu-item>
-          <el-menu-item index="/files"><el-icon><FolderOpened /></el-icon>网盘文件</el-menu-item>
-          <el-menu-item index="/dirs"><el-icon><Collection /></el-icon>转存整理</el-menu-item>
-          <el-menu-item index="/transfers"><el-icon><List /></el-icon>记录查询</el-menu-item>
-          <el-menu-item index="/match"><el-icon><Sort /></el-icon>匹配规则</el-menu-item>
-          <el-menu-item index="/subscriptions"><el-icon><VideoPlay /></el-icon>订阅追剧</el-menu-item>
-          <el-menu-item index="/media"><el-icon><MagicStick /></el-icon>整理刮削</el-menu-item>
-          <el-menu-item index="/history"><el-icon><Tickets /></el-icon>系统日志</el-menu-item>
-          <el-menu-item index="/account"><el-icon><User /></el-icon>账号管理</el-menu-item>
-          <el-menu-item index="/settings"><el-icon><Setting /></el-icon>系统设置</el-menu-item>
-        </el-menu>
-        <a v-if="version" class="footer-ver aside-foot" :href="REPO_URL"
-           target="_blank" rel="noopener" title="GitHub 仓库">
-          <svg class="gh-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
-          <span>v{{ version }}</span>
-        </a>
-      </div>
+      <LayoutAsideMenu :version="version" :repo-url="REPO_URL" full-height @select="menuOpen = false" />
     </el-drawer>
     <!-- 桌面端侧边栏 -->
-    <el-aside width="216px" class="aside pc-only">
-      <div class="logo">
-        <img src="/icon-192.png" alt="115" class="logo-mark" />
-        <div class="logo-text">115 自动转存助手</div>
-      </div>
-      <el-menu :default-active="$route.path" router class="aside-menu">
-        <el-menu-item index="/dashboard"><el-icon><Odometer /></el-icon>仪表盘</el-menu-item>
-        <el-menu-item index="/files"><el-icon><FolderOpened /></el-icon>网盘文件</el-menu-item>
-        <el-menu-item index="/dirs"><el-icon><Collection /></el-icon>转存整理</el-menu-item>
-        <el-menu-item index="/transfers"><el-icon><List /></el-icon>记录查询</el-menu-item>
-        <el-menu-item index="/match"><el-icon><Sort /></el-icon>匹配规则</el-menu-item>
-        <el-menu-item index="/subscriptions"><el-icon><VideoPlay /></el-icon>订阅追剧</el-menu-item>
-        <el-menu-item index="/media"><el-icon><MagicStick /></el-icon>整理刮削</el-menu-item>
-        <el-menu-item index="/history"><el-icon><Tickets /></el-icon>系统日志</el-menu-item>
-        <el-menu-item index="/account"><el-icon><User /></el-icon>账号管理</el-menu-item>
-        <el-menu-item index="/settings"><el-icon><Setting /></el-icon>系统设置</el-menu-item>
-      </el-menu>
-      <a v-if="version" class="footer-ver aside-foot" :href="REPO_URL"
-         target="_blank" rel="noopener" title="GitHub 仓库">
-        <svg class="gh-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
-        <span>v{{ version }}</span>
-      </a>
+    <el-aside width="216px" class="pc-only">
+      <LayoutAsideMenu :version="version" :repo-url="REPO_URL" />
     </el-aside>
     <el-container>
       <el-header height="52px" class="header">
@@ -95,7 +53,7 @@
           <!-- 下拉与快捷刷新按钮（移动端与“安装为应用”PWA 独立窗口常驻） -->
           <el-tooltip content="刷新当前数据" placement="bottom">
             <button class="theme-btn refresh-btn" :class="{ 'is-refreshing': isRefreshing }"
-                    aria-label="刷新当前数据" title="刷新当前数据" @click="handlePageRefresh">
+                    aria-label="刷新当前数据" @click="handlePageRefresh">
               <svg class="topbar-svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
                 <path d="M21 3v5h-5" />
@@ -117,13 +75,15 @@
             <button class="theme-btn"
                     :aria-label="isDark ? '切换到浅色模式' : '切换到深色模式'"
                     @click="toggleTheme">
-              <svg v-if="isDark" class="topbar-svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision">
-                <circle cx="12" cy="12" r="4" />
-                <path d="M12 2v2.5M12 19.5V22M4.93 4.93l1.77 1.77M17.3 17.3l1.77 1.77M2 12h2.5M19.5 12H22M6.7 17.3l-1.77 1.77M19.07 4.93 17.3 6.7" />
-              </svg>
-              <svg v-else class="topbar-svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M20.354 15.354A9 9 0 0 1 8.646 3.646 9.003 9.003 0 0 0 12 21a9.003 9.003 0 0 0 8.354-5.646Z" />
-              </svg>
+              <transition name="theme-icon" mode="out-in">
+                <svg v-if="isDark" key="sun" class="topbar-svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision">
+                  <circle cx="12" cy="12" r="4" />
+                  <path d="M12 2v2.5M12 19.5V22M4.93 4.93l1.77 1.77M17.3 17.3l1.77 1.77M2 12h2.5M19.5 12H22M6.7 17.3l-1.77 1.77M19.07 4.93 17.3 6.7" />
+                </svg>
+                <svg v-else key="moon" class="topbar-svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M20.354 15.354A9 9 0 0 1 8.646 3.646 9.003 9.003 0 0 0 12 21a9.003 9.003 0 0 0 8.354-5.646Z" />
+                </svg>
+              </transition>
             </button>
           </el-tooltip>
           <el-dropdown @command="onCommand">
@@ -177,63 +137,36 @@
             <span class="pull-refresh-text">{{ pullText }}</span>
           </div>
         </div>
-        <router-view v-slot="{ Component }">
-          <transition name="page-fade" mode="out-in">
-            <component :is="Component" :key="routerKey" />
+        <router-view v-slot="{ Component, route: currentRoute }">
+          <transition name="page-fade" mode="out-in" @before-enter="onPageBeforeEnter">
+            <component :is="Component" :key="`${currentRoute.path}:${routerKey}`" />
           </transition>
         </router-view>
       </el-main>
     </el-container>
   </el-container>
 
-  <el-dialog v-model="pwdVisible" title="修改用户名 / 密码" :width="'min(440px, calc(100vw - 36px))'" align-center class="pc-dialog">
-    <el-form ref="pwdFormRef" :rules="pwdRules" :model="pwdForm" label-width="96px" autocomplete="off" @submit.prevent>
-      <el-form-item label="用户名" prop="username">
-        <el-input v-model="pwdForm.username" autocomplete="off" maxlength="32" placeholder="登录用户名" />
-      </el-form-item>
-      <el-form-item label="旧密码" prop="old">
-        <el-input v-model="pwdForm.old" type="password" autocomplete="new-password" show-password placeholder="验证身份，必填" />
-      </el-form-item>
-      <el-form-item label="新密码" prop="new">
-        <el-input v-model="pwdForm.new" type="password" autocomplete="new-password" show-password maxlength="128"
-                  placeholder="不修改密码请留空（8~128 位）" />
-      </el-form-item>
-      <el-form-item label="确认新密码" prop="confirm">
-        <el-input v-model="pwdForm.confirm" type="password" autocomplete="new-password" show-password
-                  placeholder="再次输入新密码" />
-      </el-form-item>
-    </el-form>
-    <div class="pwd-tips">
-      <p class="pwd-tips-title">修改说明</p>
-      <ul>
-        <li>用户名：2~32 位，仅限中英文、数字与 @ . _ -；留空表示不修改用户名</li>
-        <li>新密码：8~128 位，建议同时包含字母和数字；留空表示不修改密码</li>
-        <li>两次新密码必须完全一致；修改任何一项都需先验证旧密码</li>
-        <li>保存后立即生效，下次登录请使用新的用户名 / 密码</li>
-      </ul>
-    </div>
-    <template #footer>
-      <el-button @click="pwdVisible = false">取消</el-button>
-      <el-button type="primary" @click="changePwd">保存</el-button>
-    </template>
-  </el-dialog>
+  <ChangePasswordDialog ref="pwdDialogRef" :username="username" />
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, onUnmounted, provide, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, provide, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api, errMsg, saveOk, clearLoggedIn } from '../api'
 import { resetWizardCache } from '../router'
 import { usePolling } from '../composables/usePolling'
 import { usePwaInstall } from '../composables/usePwaInstall'
+import { useTheme } from '../composables/useTheme'
 import { confirmAction } from '../composables/confirmDialog'
+import LayoutAsideMenu from './LayoutAsideMenu.vue'
+import ChangePasswordDialog from './ChangePasswordDialog.vue'
 
 const route = useRoute()
 const router = useRouter()
 // 顶栏页面标题：与左侧导航菜单名保持一致，避免同一功能出现两套叫法
 const titles = { dashboard: '仪表盘', files: '网盘文件', channels: '账号管理', subscriptions: '订阅追剧',
-                 dirs: '转存整理', media: '整理刮削', match: '匹配规则',
+                 dirs: '转存整理', media: '媒体中心', match: '匹配规则',
                  transfers: '记录查询', history: '系统日志',
                  account: '账号管理', settings: '系统设置', setup: '初始化向导' }
 const title = computed(() => titles[route.path.slice(1)] || '')
@@ -414,14 +347,14 @@ const check = async () => {
   } catch { /* ignore */ }
 }
 
-// ---- 深色模式：偏好存 localStorage('theme')，初始类已在 main.js 挂载前应用 ----
-const isDark = ref(localStorage.getItem('theme') === 'dark')
-const toggleTheme = () => {
-  isDark.value = !isDark.value
-  document.documentElement.classList.toggle('dark', isDark.value)
-  localStorage.setItem('theme', isDark.value ? 'dark' : 'light')
-  try { window.AndroidBridge?.setDarkMode(isDark.value) } catch { /* ignore */ }
+// 页面切换进入前将主滚动区归位到顶部（与 out-in 退场衔接，避免旧页面跳闪）
+const onPageBeforeEnter = () => {
+  const container = mainContainerRef.value?.$el || mainContainerRef.value
+  if (container && container.scrollTop > 0) container.scrollTop = 0
 }
+
+// ---- 深色模式：偏好存 localStorage('theme')，初始类已在 main.js 挂载前应用 ----
+const { isDark, toggleTheme } = useTheme()
 
 // ---- 版本号：取免登录的 /api/health，失败静默不显示 ----
 const REPO_URL = 'https://github.com/Jacky088/115auto'  // 仓库地址统一常量（改名/转移只改这里）
@@ -443,38 +376,7 @@ onMounted(() => {
   cookiePoll.start()
 })
 
-const pwdVisible = ref(false)
-const pwdForm = reactive({ username: '', old: '', new: '', confirm: '' })
-const pwdFormRef = ref()
-// 与后端 /api/auth/password 的校验规则保持一致
-const _USERNAME_RE = /^[\w@.\-一-龥]{2,32}$/
-const pwdRules = {
-  username: [{
-    validator: (_r, v, cb) => {
-      if (!v) return cb()  // 留空 = 不修改用户名
-      if (!_USERNAME_RE.test(v)) return cb(new Error('2~32 位，仅限中英文、数字与 @ . _ -'))
-      cb()
-    }, trigger: 'blur',
-  }],
-  old: [{ required: true, message: '请输入旧密码验证身份', trigger: 'blur' }],
-  new: [{
-    validator: (_r, v, cb) => {
-      if (!v) return cb()  // 留空 = 不修改密码
-      if (v.length < 8) return cb(new Error('新密码至少 8 位'))
-      if (v.length > 128) return cb(new Error('新密码最长 128 位'))
-      if (pwdForm.confirm && v !== pwdForm.confirm) return cb(new Error('两次输入的新密码不一致'))
-      cb()
-    }, trigger: 'blur',
-  }],
-  confirm: [{
-    validator: (_r, v, cb) => {
-      if (!pwdForm.new) return cb()  // 未填写新密码时忽略
-      if (!v) return cb(new Error('请再次输入新密码'))
-      if (v !== pwdForm.new) return cb(new Error('两次输入的新密码不一致'))
-      cb()
-    }, trigger: 'blur',
-  }],
-}
+const pwdDialogRef = ref(null)
 const username = ref('')
 const loadUsername = async () => {
   try { username.value = (await api.get('/api/auth/me')).data.username || 'admin' } catch { /* ignore */ }
@@ -500,10 +402,7 @@ const handleInstall = () => {
 
 const onCommand = async (cmd) => {
   if (cmd === 'pwd') {
-    pwdForm.username = username.value
-    pwdForm.old = ''; pwdForm.new = ''; pwdForm.confirm = ''
-    pwdVisible.value = true
-    nextTick(() => pwdFormRef.value?.clearValidate())
+    pwdDialogRef.value?.open()
   }
   if (cmd === 'logout') {
     if (!await confirmAction({
@@ -519,61 +418,10 @@ const onCommand = async (cmd) => {
     router.push('/login')
   }
 }
-const changePwd = async () => {
-  try {
-    await pwdFormRef.value.validate()
-  } catch { return }  // 校验不通过：字段下方已显示红字原因，阻止修改
-  const uname = pwdForm.username.trim()
-  if (!uname && !pwdForm.new) { ElMessage.warning('新用户名与新密码至少填写一项'); return }
-  if (uname === username.value && !pwdForm.new) { ElMessage.warning('请填写不同的新用户名或新密码'); return }
-  if (pwdForm.confirm && !pwdForm.new) { ElMessage.warning('已填写确认新密码，请同时填写新密码'); return }
-  try {
-    await api.post('/api/auth/password', pwdForm)
-    // 服务端已轮换 JWT 签名密钥：所有旧 token（含本会话）立即失效
-    // 强制退出到登录页，必须用新用户名/新密码重新登录（安全要求，不做无感续期）
-    clearLoggedIn()
-    resetWizardCache()
-    ElMessage.success('账号已更新，请使用新的用户名 / 密码重新登录')
-    setTimeout(() => router.push('/login'), 800)
-  } catch (e) { ElMessage.error(errMsg(e)) }
-}
 </script>
 
 <style scoped>
 .auto-stop-body { font-size: var(--fs-caption); line-height: 1.7; color: var(--el-text-color-regular); margin-top: 2px; }
-.pwd-tips {
-  margin-top: 4px; padding: 10px 12px; border-radius: 8px;
-  background: var(--subcard-bg); border: 1px solid var(--saas-line);
-}
-.pwd-tips-title { margin: 0 0 6px; font-size: var(--fs-caption); font-weight: 600; color: var(--saas-text-main); }
-.pwd-tips ul { margin: 0; padding-left: 16px; }
-.pwd-tips li { font-size: var(--fs-caption); line-height: 1.8; color: var(--saas-text-sub); list-style: disc; }
-.aside {
-  height: 100%;
-  display: flex; flex-direction: column;
-  background: var(--saas-sidebar-1);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
-  border-right: 1px solid var(--glass-border);
-}
-.logo { display: flex; align-items: center; gap: 10px; padding: 20px 18px 16px; }
-.logo-mark {
-  width: 32px; height: 32px; border-radius: var(--r-md); flex: none;
-  display: block; object-fit: contain;
-  box-shadow: 0 4px 12px rgba(34, 120, 248, .28);
-}
-.logo-text { color: var(--saas-text-main); font-weight: 600; font-size: var(--fs-title); letter-spacing: .5px; }
-/* 菜单撑满剩余空间，把版本号压到侧栏最底部；菜单过长时自身滚动 */
-.aside-menu { flex: 1; min-height: 0; overflow-y: auto; }
-/* 版本号 + GitHub 链接：固定在侧边栏最下方，水平居中 */
-.aside-foot { flex: none; display: flex; justify-content: center; padding: 12px 0 14px; }
-.footer-ver {
-  display: inline-flex; align-items: center; gap: 6px;
-  color: var(--saas-text-sub); font-size: var(--fs-caption);
-  text-decoration: none; opacity: .75; transition: opacity .2s;
-}
-.footer-ver:hover { opacity: 1; color: var(--saas-text-main); }
-.gh-icon { width: 14px; height: 14px; fill: currentColor; flex: none; }
 
 .theme-btn {
   width: 32px;

@@ -102,10 +102,11 @@ def _term_hit(term: str, text_norm: str, low: str) -> bool:
     kw_norm = normalize(term)
     if not kw_norm or kw_norm not in text_norm:
         return False
-    # 短英文词的误报保护：归一化域太宽，退回原文按完整单词匹配
-    #（右侧同时排除撇号：订阅 IT 不应命中 it's / it's）
+    # 短英文词的误报保护：归一化域太宽，退回原文按完整单词匹配（兼容 E.T. 这类带点缩写）
+    #（右侧同时排除撇号：订阅 IT 不应命中 it's）
     if len(kw_norm) < 4 and kw_norm.isascii() and kw_norm.isalpha():
-        return bool(re.search(rf"(?<![0-9a-z]){re.escape(kw_norm)}(?![0-9a-z'’])", low))
+        dotted = r"\.?".join(re.escape(ch) for ch in kw_norm)
+        return bool(re.search(rf"(?<![0-9a-z]){dotted}(?![0-9a-z'’])", low))
     return True
 
 
@@ -192,11 +193,9 @@ def record_progress(sub: dict, title: str, season: int | None = None,
         (sub["id"],), one=True)
     if row is not None:
         cas_display, cas_season, cas_episode = row["last_ep"], row["last_season"], row["last_episode"]
-        old_display = str(row["last_ep"] or "") or old_display
-        if row["last_season"] is not None:
-            old_season = int(row["last_season"])
-        if row["last_episode"] is not None:
-            old_ep = int(row["last_episode"])
+        old_display = str(row["last_ep"] or "")
+        old_season = int(row["last_season"]) if row["last_season"] is not None else None
+        old_ep = int(row["last_episode"]) if row["last_episode"] is not None else None
 
     if ep is None:
         is_new = old_ep is None and not old_display
@@ -219,11 +218,12 @@ def record_progress(sub: dict, title: str, season: int | None = None,
             "UPDATE subscriptions SET last_title=?, last_match_at=? WHERE id=?",
             ((title or "")[:200], time.time(), sub["id"]))
         return False
+    next_season = (season if season is not None else old_season) if ep is not None else old_season
     changed = db.execute(
         "UPDATE subscriptions SET last_ep=?, last_season=?, last_episode=?, last_title=?,"
         " last_match_at=? WHERE id=? AND last_ep IS ? AND last_season IS ? AND last_episode IS ?",
         (display,
-         season if ep is not None else old_season,
+         next_season,
          ep if ep is not None else old_ep,
          (title or "")[:200], time.time(), sub["id"],
          cas_display, cas_season, cas_episode))

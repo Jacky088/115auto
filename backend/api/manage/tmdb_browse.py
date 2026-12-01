@@ -416,7 +416,7 @@ def tmdb_poster(
         raise HTTPException(401, "登录已过期，请重新登录")
 
     clean_path = path if path.startswith("/") else f"/{path}"
-    if not re.match(r"^/[A-Za-z0-9._-]+(\.jpg|\.png|\.jpeg|\.webp)$", clean_path):
+    if not re.fullmatch(r"/[A-Za-z0-9._-]+(\.jpg|\.png|\.jpeg|\.webp)", clean_path):
         raise HTTPException(400, "海报路径不合法")
 
     with _POSTER_CACHE_LOCK:

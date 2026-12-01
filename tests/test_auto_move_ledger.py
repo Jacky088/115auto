@@ -97,6 +97,7 @@ def test_dry_run_returns_plan_without_move():
 
     with patch.object(pan, "_get_client", return_value=mock_client), \
          patch.object(pan, "mkdirs", side_effect=lambda p: 100 if "接收" in p else 200), \
+         patch.object(pan, "resolve_dir_cid", side_effect=lambda p: 100 if "接收" in p else 200), \
          patch.object(pan, "list_file_names", return_value=set()), \
          patch("time.sleep", return_value=None), \
          patch.object(pan, "list_entries", side_effect=lambda cid, limit=2000: (
@@ -126,6 +127,7 @@ def test_normal_mode_collects_moved_out():
 
     with patch.object(pan, "_get_client", return_value=mock_client), \
          patch.object(pan, "mkdirs", side_effect=lambda p: 100 if "接收" in p else 200), \
+         patch.object(pan, "resolve_dir_cid", side_effect=lambda p: 100 if "接收" in p else 200), \
          patch.object(pan, "list_file_names", return_value=set()), \
          patch("time.sleep", return_value=None), \
          patch.object(pan, "list_entries", side_effect=lambda cid, limit=2000: (
@@ -378,6 +380,7 @@ def test_dry_run_reports_movie_and_ambiguous_skips():
 
     with patch.object(pan, "_get_client", return_value=mock_client), \
          patch.object(pan, "mkdirs", side_effect=lambda p: 100 if "接收" in p else 200), \
+         patch.object(pan, "resolve_dir_cid", side_effect=lambda p: 100 if "接收" in p else 200), \
          patch.object(pan, "list_file_names", return_value=set()), \
          patch("time.sleep", return_value=None), \
          patch.object(pan, "list_entries", side_effect=lambda cid, limit=2000: (
@@ -506,6 +509,7 @@ def test_dir_match_movie_via_parent_name():
 
     with patch.object(pan, "_get_client", return_value=mock_client), \
          patch.object(pan, "mkdirs", side_effect=lambda p: {"/云下载": 100, "/电影": 300}.get(p, 0)), \
+         patch.object(pan, "resolve_dir_cid", side_effect=lambda p: {"/云下载": 100, "/电影": 300}.get(p, 0)), \
          patch.object(pan, "list_file_names", return_value=set()), \
          patch("time.sleep", return_value=None), \
          patch.object(pan, "list_entries", side_effect=fake_list_entries):
@@ -573,6 +577,7 @@ def test_dir_match_movie_guard_skips_marked_dir():
 
     with patch.object(pan, "_get_client", return_value=mock_client), \
          patch.object(pan, "mkdirs", side_effect=lambda p: {"/云下载": 100, "/电影": 300}.get(p, 0)), \
+         patch.object(pan, "resolve_dir_cid", side_effect=lambda p: {"/云下载": 100, "/电影": 300}.get(p, 0)), \
          patch.object(pan, "list_file_names", return_value=set()), \
          patch("time.sleep", return_value=None), \
          patch.object(pan, "list_entries", side_effect=fake_list_entries):
@@ -604,6 +609,7 @@ def test_dir_match_skips_root_files_and_ambiguous():
 
     with patch.object(pan, "_get_client", return_value=mock_client), \
          patch.object(pan, "mkdirs", side_effect=lambda p: {"/云下载": 100, "/电影": 300}.get(p, 0)), \
+         patch.object(pan, "resolve_dir_cid", side_effect=lambda p: {"/云下载": 100, "/电影": 300}.get(p, 0)), \
          patch.object(pan, "list_file_names", return_value=set()), \
          patch("time.sleep", return_value=None), \
          patch.object(pan, "list_entries", side_effect=fake_list_entries):
@@ -747,7 +753,7 @@ def test_dry_run_stats_always_dict_including_dedup():
             return {"The.Odyssey.2026.2160p.mkv"}
         return set()
 
-    with patch.object(pan, "_get_client", return_value=mock_client),          patch.object(pan, "mkdirs", side_effect=lambda p: {"/云下载": 100, "/电影": 300}.get(p, 0)),          patch.object(pan, "list_file_names", side_effect=fake_lfn),          patch("time.sleep", return_value=None),          patch.object(pan, "list_entries", side_effect=fake_list_entries):
+    with patch.object(pan, "_get_client", return_value=mock_client), patch.object(pan, "mkdirs", side_effect=lambda p: {"/云下载": 100, "/电影": 300}.get(p, 0)), patch.object(pan, "resolve_dir_cid", side_effect=lambda p: {"/云下载": 100, "/电影": 300}.get(p, 0)), patch.object(pan, "list_file_names", side_effect=fake_lfn), patch("time.sleep", return_value=None), patch.object(pan, "list_entries", side_effect=fake_list_entries):
         cnt, plan = pan.move_matched_files_for_rule(
             "/云下载", "/电影", mode="library", scan_subdirs=True,
             dedup_by_episode=False, dry_run=True, match_by_dir=True,
@@ -756,7 +762,7 @@ def test_dry_run_stats_always_dict_including_dedup():
     check("查重跳过计数 correct", plan.get("skip_dedup") == 2, str(plan))
 
     # 场景 2：早退路径（总库无任何中文子目录）→ 仍返回统计 dict 且全 0
-    with patch.object(pan, "_get_client", return_value=mock_client),          patch.object(pan, "mkdirs", side_effect=lambda p: {"/云下载": 100, "/电影": 300}.get(p, 0)),          patch("time.sleep", return_value=None),          patch.object(pan, "list_entries", side_effect=lambda cid, limit=2000: (
+    with patch.object(pan, "_get_client", return_value=mock_client), patch.object(pan, "mkdirs", side_effect=lambda p: {"/云下载": 100, "/电影": 300}.get(p, 0)), patch.object(pan, "resolve_dir_cid", side_effect=lambda p: {"/云下载": 100, "/电影": 300}.get(p, 0)), patch("time.sleep", return_value=None), patch.object(pan, "list_entries", side_effect=lambda cid, limit=2000: (
              [{"id": "150", "name": "【广告www..】 奥德赛.2026", "is_dir": True}] if cid == 100 else
              [{"id": "301", "name": "English.Only.2026", "is_dir": True}] if cid == 300 else [])):
         cnt2, plan2 = pan.move_matched_files_for_rule(

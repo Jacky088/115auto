@@ -41,7 +41,7 @@ from ...pan115 import client  # noqa: F401
 from ...pan115.client import normalize_title, strip_duplicate_suffix  # noqa: F401
 
 _TASK_LOCKS: dict[str, asyncio.Lock] = {}
-_ACTIVE_TASK_REF: dict[str, asyncio.Task | None] = {"organize": None, "scrape": None}
+_ACTIVE_TASK_REF: dict[str, asyncio.Task | None] = {"organize": None, "scrape": None, "strm": None}
 _COMMIT_WAKEUP_REQUESTED: bool = False
 
 from .common import (  # noqa: E402, F401
@@ -56,6 +56,7 @@ from .common import (  # noqa: E402, F401
     _pacing_sleep,
     _should_skip_extra,
     _split_rel_and_name,
+    apply_subscription_tmdb,
     get_media_settings,
     is_system_running,
 )
@@ -65,11 +66,17 @@ from .organize import (  # noqa: E402, F401
     preview_organize,
     undo_organized,
 )
+from .rebind import (  # noqa: E402, F401
+    rebind_scraped_task,
+)
 from .reports import (  # noqa: E402, F401
+    _build_dedupe_tg_report,
     _build_organize_tg_report,
     _build_scrape_tg_report,
+    _build_strm_tg_report,
     _format_media_detail_lines,
     _format_organize_detail_lines,
+    clamp_notify_text,
 )
 from .scanner import (  # noqa: E402, F401
     _apply_media_placement_sync,
@@ -84,6 +91,7 @@ from .scheduler import (  # noqa: E402, F401
     _pending_scheduled_scrape,
     compute_media_organize_next_runs,
     media_organize_loop,
+    notify_new_media_for_scrape,
 )
 from .scrape import (  # noqa: E402, F401
     STATUS_ZH,
@@ -95,4 +103,8 @@ from .scrape import (  # noqa: E402, F401
     schedule_commit_runner_if_idle,
     stage_task_selection,
     unstage_task_selection,
+)
+from .staging import retry_recall_failed_task  # noqa: E402, F401
+from .strm import (  # noqa: E402, F401
+    execute_strm_rebuild_queue,
 )

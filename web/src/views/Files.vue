@@ -18,7 +18,7 @@
           @open-bookmark="openBookmark"
           @search="handleSearch"
           @clear-search="clearSearch"
-          @refresh="load"
+          @refresh="load(true)"
         />
       </template>
       <FilesToolbar
@@ -28,6 +28,7 @@
         :current-name="currentName"
         :is-searching="isSearching"
         :busy="busy"
+        :loading="loading"
         v-model:file-type="fileType"
         v-model:sort-by="sortBy"
         :sort-order="sortOrder"
@@ -68,6 +69,7 @@
         ref="tableRef"
         :items="items"
         :loading="loading"
+        :busy="busy"
         :empty-desc="emptyDesc"
         :dir-stats="dirStats"
         :dir-stat-loading="dirStatLoading"
@@ -184,12 +186,23 @@ const selectedSizeText = computed(() => {
   if (counted === 0) return ''
   return uncountedDirs > 0 ? `共 ${fmtSize(bytes)}+` : `共 ${fmtSize(bytes)}`
 })
+let ignoreNextPageChange = false
 const onSizeChange = (val) => {
+  if (val === size.value) return
+  const nextMaxPage = Math.max(1, Math.ceil((total.value || 0) / val))
+  if (page.value > nextMaxPage) {
+    ignoreNextPageChange = true
+    nextTick(() => { ignoreNextPageChange = false })
+  }
   size.value = val
   page.value = 1
   load()
 }
 const onPageChange = (val) => {
+  if (ignoreNextPageChange) {
+    ignoreNextPageChange = false
+    return
+  }
   page.value = val
   load()
 }
@@ -233,16 +246,17 @@ const syncTableSortArrow = () => {
 
 const onTableSortChange = ({ prop, order }) => {
   if (syncingSort) return
-  if (!order) {
-    sortBy.value = 'name'
-    sortOrder.value = 'asc'
-  } else {
-    sortBy.value = prop
-    sortOrder.value = order === 'descending' ? 'desc' : 'asc'
+  const nextSortBy = !order ? 'name' : prop
+  const nextSortOrder = !order ? 'asc' : (order === 'descending' ? 'desc' : 'asc')
+  const sortByChanged = sortBy.value !== nextSortBy
+  sortBy.value = nextSortBy
+  sortOrder.value = nextSortOrder
+  if (!sortByChanged) {
+    persistSort()
+    page.value = 1
+    nextTick(syncTableSortArrow)
+    load()
   }
-  persistSort()
-  page.value = 1
-  load()
 }
 watch(sortBy, () => {
   persistSort()
@@ -272,6 +286,10 @@ const calcDirStat = async (row, refresh = false) => {
   if (!row || !row.is_dir || !row.id || String(row.id) === '0') return
   const key = String(row.id)
   if (dirStatLoading[key]) return
+  if (Object.values(dirStatLoading).some(Boolean)) {
+    ElMessage.info('已有目录正在统计大小，请稍候…')
+    return
+  }
   dirStatLoading[key] = true
   try {
     const { data } = await api.get('/api/files/stat', {
@@ -318,7 +336,7 @@ const normalizePath = (raw, fallbackName = '') => {
   return list
 }
 let loadSeq = 0
-const load = async () => {
+const load = async (forceRefresh = false) => {
   const seq = ++loadSeq
   loading.value = true
   loadError.value = ''
@@ -336,21 +354,26 @@ const load = async () => {
         fc: folderCount.value !== null ? folderCount.value : undefined,
         file_count: fileCount.value !== null ? fileCount.value : undefined,
         total_count: total.value || undefined,
+        refresh: forceRefresh === true ? true : undefined,
       },
     })
     if (seq !== loadSeq) return
     const nextItems = data.items || []
     const nextTotal = data.total || 0
     if (page.value > 1 && nextItems.length === 0 && nextTotal > 0) {
-      page.value = Math.max(1, Math.ceil(nextTotal / size.value))
-      load()
-      return
+      const targetPage = Math.max(1, Math.ceil(nextTotal / size.value))
+      if (targetPage < page.value) {
+        page.value = targetPage
+        load(forceRefresh)
+        return
+      }
     }
     items.value = nextItems
     total.value = nextTotal
     folderCount.value = data.folder_count ?? null
     fileCount.value = data.file_count ?? null
     selected.value = []
+    tableRef.value?.clearSelection?.()
     if (seq !== loadSeq) return
     if (!isSearching.value) {
       const cur = path.value[path.value.length - 1]
@@ -368,6 +391,8 @@ const load = async () => {
     total.value = 0
     folderCount.value = null
     fileCount.value = null
+    selected.value = []
+    tableRef.value?.clearSelection?.()
     loadError.value = errMsg(e)
   } finally {
     if (seq === loadSeq) loading.value = false
@@ -404,10 +429,16 @@ const {
   load: reloadFresh,
   clearLocalDirStats,
 })
+const resetDirCounts = () => {
+  folderCount.value = null
+  fileCount.value = null
+  total.value = 0
+}
 const goRoot = () => {
   searchTerm.value = ''
   searchScope.value = 'all'
   page.value = 1
+  resetDirCounts()
   cid.value = '0'
   path.value = [{ id: '0', name: '根目录' }]
   pathFromSearch.value = false
@@ -429,6 +460,7 @@ const goPath = (index) => {
   if (!node || !node.id) return
   searchTerm.value = ''
   page.value = 1
+  resetDirCounts()
   cid.value = String(node.id)
   if (cid.value === '0') searchScope.value = 'all'
   path.value = path.value.slice(0, index + 1)
@@ -441,6 +473,7 @@ const openBookmark = (bm) => {
   if (!bm || !bm.id) return
   searchTerm.value = ''
   page.value = 1
+  resetDirCounts()
   cid.value = String(bm.id)
   path.value = [{ id: '0', name: '根目录' }, { id: String(bm.id), name: bm.name }]
   pathFromSearch.value = true
@@ -450,18 +483,21 @@ const openBookmark = (bm) => {
 }
 const openDir = (row) => {
   if (!row || !row.is_dir) return
+  const targetId = String(row.id)
+  if (loading.value && targetId === String(cid.value)) return
   const wasSearching = isSearching.value
   searchTerm.value = ''
   page.value = 1
-  cid.value = String(row.id)
-  const existing = path.value.findIndex((p) => String(p.id) === String(row.id))
+  resetDirCounts()
+  cid.value = targetId
+  const existing = path.value.findIndex((p) => String(p.id) === targetId)
   if (existing >= 0) {
     path.value = path.value.slice(0, existing + 1)
   } else if (wasSearching) {
-    path.value = [{ id: '0', name: '根目录' }, { id: String(row.id), name: row.name }]
+    path.value = [{ id: '0', name: '根目录' }, { id: targetId, name: row.name }]
     pathFromSearch.value = true
   } else {
-    path.value = [...path.value, { id: String(row.id), name: row.name }]
+    path.value = [...path.value, { id: targetId, name: row.name }]
   }
   headerRef.value?.resetSearchInput('')
   headerRef.value?.collapseCrumbs()
@@ -477,6 +513,7 @@ const locateParentDir = (row) => {
   }
   searchTerm.value = ''
   page.value = 1
+  resetDirCounts()
   cid.value = pid
   const pName = dirNameCache[pid] || dirStats[String(row.id)]?.parent_name || pid
   path.value = [{ id: '0', name: '根目录' }, { id: pid, name: pName }]
@@ -490,7 +527,8 @@ const onNameClick = (row) => {
   else showDetail(row)
 }
 const onRowDblclick = (row) => {
-  if (row.is_dir) openDir(row)
+  // 文件夹已由名称单击与操作栏「打开」进入，双击不再重复触发列表请求
+  if (row && !row.is_dir) showDetail(row)
 }
 
 const handleSearch = ({ term, scope }) => {
@@ -498,15 +536,19 @@ const handleSearch = ({ term, scope }) => {
     clearSearch()
     return
   }
+  if (loading.value && term === searchTerm.value && (!scope || scope === searchScope.value)) return
   searchTerm.value = term
   if (scope) searchScope.value = scope
   page.value = 1
+  resetDirCounts()
   selected.value = []
+  tableRef.value?.clearSelection?.()
   load()
 }
 const clearSearch = () => {
   searchTerm.value = ''
   page.value = 1
+  resetDirCounts()
   headerRef.value?.resetSearchInput('')
   load()
 }

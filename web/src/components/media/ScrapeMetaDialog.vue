@@ -1,0 +1,41 @@
+<template>
+  <el-dialog
+    :model-value="modelValue"
+    title="本地持久化元数据与 STRM 详情（零 115 上传）"
+    width="min(760px, calc(100vw - 36px))"
+    align-center
+    @update:model-value="$emit('update:modelValue', $event)"
+  >
+    <div v-if="data" class="meta-view">
+      <div class="mb12" style="font-size:12px;color:var(--text-muted)">
+        存储位置：<code>{{ data.meta_dir }}</code>
+      </div>
+      <div v-if="data.has_poster || data.has_fanart" class="meta-imgs mb12">
+        <img v-if="data.has_poster" :src="`/api/media/poster/local?task_id=${taskId}&file=poster.jpg`" class="meta-poster" />
+        <img v-if="data.has_fanart" :src="`/api/media/poster/local?task_id=${taskId}&file=fanart.jpg`" class="meta-fanart" />
+      </div>
+      <el-collapse v-if="data.strms && data.strms.length" class="mb12">
+        <el-collapse-item :title="`STRM 直链文件（${data.strms.length} 个）`">
+          <div v-for="s in data.strms" :key="s.path" style="font-size:12px;margin-bottom:6px;word-break:break-all">
+            <div><b>{{ s.path }}</b></div>
+            <code>{{ s.url }}</code>
+          </div>
+        </el-collapse-item>
+      </el-collapse>
+      <el-collapse v-if="data.nfos && data.nfos.length">
+        <el-collapse-item v-for="n in data.nfos" :key="n.path" :title="n.path">
+          <pre class="nfo-code">{{ n.content }}</pre>
+        </el-collapse-item>
+      </el-collapse>
+    </div>
+  </el-dialog>
+</template>
+
+<script setup>
+defineProps({
+  modelValue: Boolean,
+  taskId: { type: Number, default: 0 },
+  data: { type: Object, default: null },
+})
+defineEmits(['update:modelValue'])
+</script>

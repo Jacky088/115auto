@@ -20,7 +20,6 @@ import math
 import threading
 import time
 import uuid
-from collections import deque
 
 from .. import database as db
 from ..core import logstream, transfer_gate
@@ -96,6 +95,9 @@ class ScanContext:
                 self.truncated = True
                 return False
             self.set_phase("scanning", "已恢复扫描")
+        if client.risk_cooldown_remaining() > 0:
+            self.truncated = True
+            return False
         with self._lock:
             if (self.requests >= self.max_requests or self.dirs >= self.max_dirs
                     or self.elapsed() >= self.max_seconds):
@@ -109,11 +111,12 @@ class ScanContext:
         with self._lock:
             now = time.monotonic()
             wait = 0.0
+            gap = SCAN_MIN_INTERVAL * min(4, max(1, int(client.pace_factor())))
             if self._last_request_at > 0:
-                wait = self._last_request_at + SCAN_MIN_INTERVAL - now
+                wait = self._last_request_at + gap - now
             self._last_request_at = now + max(0.0, wait)
         if wait > 0:
-            time.sleep(min(wait, 3.0))
+            time.sleep(min(wait, 6.0))
         with self._lock:
             self.requests += 1
             if self.requests > self.max_requests or self.elapsed() >= self.max_seconds:
@@ -173,6 +176,9 @@ _ACTIVE_JOB_ID: str | None = None
 def start_job(kind: str, runner) -> dict:
     """启动一个后台扫描任务。runner 为 async callable(ctx) -> dict。"""
     global _ACTIVE_JOB_ID
+    cd = client.risk_cooldown_remaining()
+    if cd > 0:
+        return {"ok": False, "msg": f"115 风控冷却中，请 {cd} 秒后再试"}
     if transfer_gate.is_exclusive_busy():
         mode = transfer_gate.get_active_mode()
         return {"ok": False, "msg": f"当前有互斥写任务（{mode}）正在执行，写任务优先，"
@@ -404,11 +410,13 @@ def list_dir_cached(cid: int, path: str, ctx: ScanContext | None = None,
         except ScanCancelled:
             raise
         except Exception as e:
-            risky = client._hits_risk_keyword(str(e)) if hasattr(client, "_hits_risk_keyword") else False
+            risky = client._hits_risk_keyword(str(e).lower()) if hasattr(client, "_hits_risk_keyword") else False
             if not risky or attempt >= 2:
                 raise
-            client.note_115_error(str(e))
-            delay = 10 * (attempt + 1)
+            cd = client.risk_cooldown_remaining()
+            if cd > 60:
+                raise
+            delay = max(10 * (attempt + 1), cd)
             if ctx is not None:
                 ctx.set_phase("waiting", f"115 提示访问频繁，暂停 {delay} 秒后重试……")
             time.sleep(delay)
@@ -555,7 +563,7 @@ def exclude_organized(items: list[dict], include_organized: bool = False) -> tup
     for i in range(0, len(ids), 500):
         chunk = ids[i:i + 500]
         rows = db.query(
-            "SELECT DISTINCT file_id FROM organized_records WHERE undone=0 AND file_id IN ("
+            "SELECT DISTINCT file_id FROM organized_records WHERE undone=0 AND COALESCE(status,'done')='done' AND file_id IN ("
             + ",".join("?" for _ in chunk) + ")", tuple(chunk))
         done.update(str(r["file_id"]) for r in rows)
     if not done:
@@ -564,210 +572,10 @@ def exclude_organized(items: list[dict], include_organized: bool = False) -> tup
     return kept, len(items) - len(kept)
 
 
-# ---------------- 目录树遍历 ----------------
-
-def walk_files(root_cid: int, root_path: str, include_subdirs: bool = True,
-               max_depth: int = 8, ctx: ScanContext | None = None,
-               collect: bool = True) -> tuple[list[dict], int]:
-    """遍历目录下的文件条目，返回 (文件清单, 是否因预算截断)。
-
-    文件项：{file_id, file_name, file_path, sha1, size, uptime}。
-    """
-    root = "/" + str(root_path or "").strip("/")
-    files: list[dict] = []
-    queue: deque[tuple[int, str, int]] = deque([(int(root_cid), root, 0)])
-    truncated = 0
-    while queue:
-        if ctx is not None:
-            if not ctx.can_continue():
-                truncated = 1
-                break
-            if not ctx.begin_dir():
-                truncated = 1
-                break
-            ctx.set_phase("scanning", f"正在扫描 {queue[0][1]}")
-        cid, cur_path, depth = queue.popleft()
-        try:
-            entries = list_dir_cached(cid, cur_path, ctx)
-        except ScanCancelled:
-            raise
-        except Exception as e:
-            logstream.warn("scan", f"扫描目录 {cur_path} 失败: {e}")
-            truncated = 1  # 有目录失败：按部分结果返回，提示用户可续扫
-            continue
-        for e in entries:
-            name = str(e.get("name") or "").strip()
-            if not name:
-                continue
-            if e.get("is_dir"):
-                if not include_subdirs or depth >= max_depth:
-                    continue
-                if name.lower() in _SKIP_DIR_NAMES:
-                    continue
-                try:
-                    sub_cid = int(str(e["id"]))
-                except (TypeError, ValueError):
-                    continue
-                queue.append((sub_cid, f"{cur_path.rstrip('/')}/{name}", depth + 1))
-                continue
-            if collect:
-                files.append({
-                    "file_id": str(e.get("id") or ""),
-                    "file_name": name,
-                    "file_path": f"{cur_path.rstrip('/')}/{name}",
-                    "sha1": str(e.get("sha1") or "").strip(),
-                    "size": int(e.get("size") or 0),
-                    "uptime": float(e.get("uptime") or 0),
-                })
-    return files, truncated
-
-
-def walk_media_tree(root_cid: int, root_path: str, max_depth: int = 4,
-                    ctx: ScanContext | None = None) -> dict:
-    """与 client.walk_media_tree 同结构，但目录列表走扫描索引（BDMV 原盘整体保护不变）。"""
-    norm_root = "/" + str(root_path or "").strip("/")
-    queue_dirs: deque[tuple[int, str, list[str], int]] = deque(
-        [(int(root_cid), norm_root, [], 0)])
-    files_out: list[dict] = []
-    bdmv_out: list[dict] = []
-    dirs_out: list[dict] = []
-    truncated = False
-
-    while queue_dirs:
-        if ctx is not None:
-            if not ctx.can_continue() or not ctx.begin_dir():
-                truncated = True
-                break
-            ctx.set_phase("scanning", f"正在扫描 {queue_dirs[0][1]}")
-        cur_cid, cur_path, rel_parents, depth = queue_dirs.popleft()
-        if depth > max_depth:
-            continue
-        try:
-            entries = list_dir_cached(cur_cid, cur_path, ctx)
-        except ScanCancelled:
-            raise
-        except Exception as e:
-            logstream.warn("scan", f"扫描媒体目录 {cur_path} 失败: {e}")
-            truncated = True
-            continue
-        dir_names_lower = {str(e.get("name") or "").lower() for e in entries if e.get("is_dir")}
-        if depth > 0 and ("bdmv" in dir_names_lower or "certificate" in dir_names_lower
-                          or "video_ts" in dir_names_lower):
-            bdmv_out.append({
-                "id": str(cur_cid),
-                "name": rel_parents[-1],
-                "path": cur_path,
-                "parent_dirs": rel_parents[:-1],
-                "parent_cid": "",
-                "is_bdmv": True,
-            })
-            continue
-
-        sibling_names = [e["name"] for e in entries if not e.get("is_dir")]
-        sibling_file_entries = [x for x in entries if not x.get("is_dir")]
-        for e in entries:
-            if e.get("is_dir"):
-                if str(e["name"]).lower() in _SKIP_DIR_NAMES:
-                    continue
-                sub_path = f"{cur_path.rstrip('/')}/{e['name']}"
-                dirs_out.append({
-                    "id": str(e["id"]),
-                    "name": e["name"],
-                    "path": sub_path,
-                    "parent_cid": str(cur_cid),
-                    "depth": depth + 1,
-                })
-                if depth + 1 <= max_depth:
-                    try:
-                        sub_cid = int(str(e["id"]))
-                    except (TypeError, ValueError):
-                        sub_cid = 0
-                    if sub_cid:
-                        queue_dirs.append((sub_cid, sub_path,
-                                           rel_parents + [e["name"]], depth + 1))
-            else:
-                files_out.append({
-                    "id": str(e["id"]),
-                    "name": e["name"],
-                    "size": int(e.get("size") or 0),
-                    "sha1": e.get("sha1") or "",
-                    "uptime": float(e.get("uptime") or 0),
-                    "parent_cid": str(cur_cid),
-                    "dir_path": cur_path,
-                    "parent_dirs": list(rel_parents),
-                    "sibling_names": sibling_names,
-                    "sibling_entries": sibling_file_entries,
-                })
-        if ctx is not None:
-            ctx.add_files(len(sibling_file_entries))
-
-    dir_parent_map = {d["path"]: d["parent_cid"] for d in dirs_out}
-    for b in bdmv_out:
-        b["parent_cid"] = dir_parent_map.get(b["path"], "")
-
-    return {"files": files_out, "bdmv_dirs": bdmv_out, "dirs": dirs_out, "truncated": truncated}
-
-
-# ---------------- 重复清理：基于索引的 SQL 分组 ----------------
-
-def _path_clause(prefix: str, include_subdirs: bool = True) -> tuple[str, tuple]:
-    prefix = "/" + str(prefix or "").strip("/")
-    if prefix == "/":
-        return "1=1", ()
-    if include_subdirs:
-        return "(path=? OR path LIKE ?)", (prefix, prefix + "/%")
-    # 仅当前层：/媒体库/a.mkv 命中，/媒体库/子目录/a.mkv 不命中
-    return "(path=? OR (path LIKE ? AND path NOT LIKE ?))", \
-        (prefix, prefix + "/%", prefix + "/%/%")
-
-
-def dedupe_groups(root_path: str, min_bytes: int = 0, include_subdirs: bool = True,
-                  max_groups: int = 2000, max_items: int = 500) -> list[dict]:
-    """在索引里按 sha1 分组找重复（仅同 sha1 且非空参与），不把全盘文件读进内存。"""
-    clause, params = _path_clause(root_path, include_subdirs)
-    rows = db.query(
-        f"SELECT sha1, COUNT(*) c, MIN(size) msize FROM scan_entries "
-        f"WHERE is_dir=0 AND gone_at IS NULL AND sha1!='' AND size>=? AND {clause} "
-        f"GROUP BY sha1 HAVING c>1 ORDER BY (msize*(c-1)) DESC LIMIT ?",
-        (int(min_bytes), *params, int(max_groups)))
-    groups: list[dict] = []
-    for r in rows:
-        items = db.query(
-            f"SELECT file_id,name,path,size,sha1 FROM scan_entries "
-            f"WHERE is_dir=0 AND gone_at IS NULL AND sha1=? AND size>=? AND {clause} "
-            f"ORDER BY path ASC, file_id ASC LIMIT ?",
-            (r["sha1"], int(min_bytes), *params, int(max_items)))
-        if len(items) < 2:
-            continue
-        group_items = [{
-            "file_id": it["file_id"],
-            "file_name": it["name"],
-            "file_path": it["path"],
-            "sha1": it["sha1"] or "",
-            "size": int(it["size"] or 0),
-        } for it in items]
-        size = int(r["msize"] or 0)
-        groups.append({
-            "sha1": r["sha1"],
-            "size": size,
-            "freeable": size * (int(r["c"]) - 1),
-            "keep_id": group_items[0]["file_id"],
-            "items": group_items,
-        })
-    return groups
-
-
-def dedupe_subtree_stats(root_path: str, min_bytes: int = 0,
-                         include_subdirs: bool = True) -> dict:
-    clause, params = _path_clause(root_path, include_subdirs)
-    row = db.query(
-        f"SELECT COUNT(*) c, "
-        f"SUM(CASE WHEN sha1='' THEN 1 ELSE 0 END) no_sha1, "
-        f"SUM(CASE WHEN sha1!='' AND size<? THEN 1 ELSE 0 END) small "
-        f"FROM scan_entries WHERE is_dir=0 AND gone_at IS NULL AND {clause}",
-        (int(min_bytes), *params), one=True)
-    return {
-        "scanned": int(row["c"] or 0),
-        "no_sha1": int(row["no_sha1"] or 0),
-        "small_skipped": int(row["small"] or 0),
-    }
+from .scan_tree import (  # noqa: E402, F401
+    _path_clause,
+    dedupe_groups,
+    dedupe_subtree_stats,
+    walk_files,
+    walk_media_tree,
+)

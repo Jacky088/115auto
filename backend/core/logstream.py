@@ -4,12 +4,15 @@ import itertools
 import re
 import threading
 import time
+import uuid
 from collections import deque
 from queue import Full, Queue
 
 from .. import database as db
 
+BOOT_ID = uuid.uuid4().hex[:8]
 _buf: deque = deque(maxlen=500)
+_buf_lock = threading.Lock()
 _seq = itertools.count(1)  # 全局递增序号：前端据此对「重连补发」去重，避免日志重复显示
 _subscribers: set[asyncio.Queue] = set()
 _loop: asyncio.AbstractEventLoop | None = None  # WebSocket 所在事件循环（日志可能来自工作线程）
@@ -62,23 +65,29 @@ def _push(q: asyncio.Queue, entry: dict):
 # 但异常串可能内嵌带凭据的请求上下文（p115client/httpx 的错误 repr）——在唯一出口
 # 统一抹掉，任何未来调用点泄露凭据都会被这里兜住（WS 日志流 + SQLite logs 表同源）。
 _SECRET_RE = re.compile(
-    r"((?:UID|CID|SEID|KID|api_hash|access_token|refresh_token)\s*[=:]\s*)[^;\"'\s&,]+",
+    r"((?:UID|CID|SEID|KID|api_hash|api_key|X-Emby-Token|access_token|refresh_token|token|password|passwd|secret|cookie|sa_auth|webdav_pass)['\"]?\s*[=:]\s*['\"]?)[^;\"'\s&,]+",
     re.IGNORECASE,
 )
-_BEARER_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9._\-]+")
+_URL_CREDS_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.\-]*://[^:/@\s]+:)[^@\s]+(@)")
+_BEARER_RE = re.compile(r"((?:Bearer|Basic)\s+)[A-Za-z0-9._\-+/=]+", re.IGNORECASE)
+_TG_BOT_PATH_RE = re.compile(r"(/bot\d+:)[^/\s\"']+")
 
 
 def _redact(message: str) -> str:
     s = str(message or "")
     s = _SECRET_RE.sub(r"\1***", s)
+    s = _URL_CREDS_RE.sub(r"\1***\2", s)
+    s = _TG_BOT_PATH_RE.sub(r"\1***", s)
     return _BEARER_RE.sub(r"\1***", s)
 
 
 def log(level: str, module: str, message: str):
     message = _redact(message)
-    entry = {"seq": next(_seq), "level": level, "module": module,
-             "message": message, "ts": time.time()}
-    _buf.append(entry)
+    with _buf_lock:
+        entry = {"boot_id": BOOT_ID, "seq": next(_seq), "level": level, "module": module,
+                 "message": message, "ts": time.time()}
+        _buf.append(entry)
+        subs = list(_subscribers)
     try:
         on_loop = False
         try:
@@ -93,7 +102,7 @@ def log(level: str, module: str, message: str):
     except Exception:
         pass
     target = _loop
-    for q in list(_subscribers):
+    for q in subs:
         if target is not None and on_loop and current_is_loop(target):
             # 来自事件循环且目标即本循环：直接投递（asyncio.Queue 非线程安全）
             _push(q, entry)
@@ -136,7 +145,8 @@ def exc(e: BaseException, tail: int = 2) -> str:
 
 
 def recent(n: int = 200) -> list[dict]:
-    return list(_buf)[-n:]
+    with _buf_lock:
+        return list(_buf)[-n:]
 
 
 def subscribe() -> asyncio.Queue:

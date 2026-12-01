@@ -100,10 +100,38 @@ def _norm_setting(k: str, v):
         return []
     if k == "bundle_meta_mode":
         s = str(v or "nfo").strip()
-        return s if s in ("nfo", "all", "none") else "nfo"
+        if s not in ("nfo", "all", "none"):
+            raise HTTPException(400, "bundle_meta_mode 仅支持 nfo / all / none")
+        return s
     if k in ("bundle_export_dest", "bundle_restore_source"):
         s = str(v or "local").strip()
-        return s if s in ("local", "webdav") else "local"
+        if s not in ("local", "webdav"):
+            raise HTTPException(400, f"{k} 仅支持 local 或 webdav")
+        return s
+    if k == "notify_token":
+        s = str(v or "").strip()
+        if s and not re.fullmatch(r"[0-9A-Za-z_:\-]+", s):
+            raise HTTPException(400, "Telegram Bot Token 格式不正确")
+        return s
+    if k == "webhook_preset":
+        s = str(v or "wecom").strip().lower()
+        if s not in ("wecom", "feishu", "dingtalk", "custom"):
+            raise HTTPException(400, "webhook_preset 仅支持 wecom / feishu / dingtalk / custom")
+        return s
+    if k == "webhook_template":
+        s = str(v or "").strip()
+        if len(s) > 4000:
+            raise HTTPException(400, "Webhook 自定义模板不能超过 4000 字符")
+        if s:
+            import json
+            sample = s
+            for ph in ("{{title}}", "{{text}}", "{{event}}", "{{time}}"):
+                sample = sample.replace(ph, "test")
+            try:
+                json.loads(sample)
+            except Exception as e:
+                raise HTTPException(400, f"Webhook 自定义模板不是合法 JSON：{e}") from e
+        return s
     if k == "tg_mode":
         s = str(v).strip()
         if s not in ("polling", "userbot", "both"):
@@ -118,10 +146,25 @@ def _norm_setting(k: str, v):
         if s and not re.match(r"^(https?|socks5h?|socks4)://[^\s]+$", s, re.IGNORECASE):
             raise HTTPException(400, "代理地址需以 http(s):// 或 socks5:// 开头")
         return s
-    if k in ("bark_url", "ntfy_url", "webhook_url"):  # 推送地址必须是 http(s)：拦截手滑填错的协议（如 file:）
+    if k in ("bark_url", "ntfy_url", "webhook_url"):  # 推送地址必须是 http(s)：拦截回环与云元数据 SSRF
         s = str(v or "").strip()
-        if s and not re.match(r"^https?://[^\s]+$", s, re.IGNORECASE):
-            raise HTTPException(400, f"{k} 需为 http(s):// 开头的完整 URL")
+        if s:
+            from urllib.parse import urlparse
+            import ipaddress
+            p = urlparse(s)
+            if p.scheme.lower() not in ("http", "https") or not p.hostname:
+                raise HTTPException(400, f"{k} 需为有效的 http(s):// 完整 URL")
+            host = p.hostname.strip().lower()
+            if host in ("localhost", "0.0.0.0"):
+                raise HTTPException(400, f"{k} 不允许指向本机回环地址")
+            try:
+                ip = ipaddress.ip_address(host)
+                if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+                    ip = ip.ipv4_mapped
+                if ip.is_loopback or ip.is_link_local or ip.is_unspecified:
+                    raise HTTPException(400, f"{k} 不允许指向回环或链路本地元数据地址")
+            except ValueError:
+                pass
         return s.rstrip("/")
     if k == "schedule_jitter_min":
         try:
@@ -152,9 +195,12 @@ def _norm_setting(k: str, v):
         return n
     if k == "health_check_interval_min":
         try:
-            return max(1, min(60, int(float(v))))
+            n = int(v)
         except (TypeError, ValueError):
-            return 10
+            raise HTTPException(400, "健康检查间隔必须是整数（分钟）")
+        if not (1 <= n <= 60):
+            raise HTTPException(400, "健康检查间隔必须在 1 ~ 60 分钟之间")
+        return n
     if k == "auto_move_mode":
         return "exact" if str(v).strip().lower() == "exact" else "library"
     if k in ("auto_move_season_folder", "auto_move_fuzzy_t2s", "auto_move_enabled",
@@ -162,23 +208,34 @@ def _norm_setting(k: str, v):
         return bool(v)
     if k == "auto_move_interval_hours":
         try:
-            return max(1, min(168, int(float(v))))
-        except Exception:
-            return 6
+            n = int(v)
+        except (TypeError, ValueError):
+            raise HTTPException(400, "自动整理间隔必须是整数（小时）")
+        if not (1 <= n <= 168):
+            raise HTTPException(400, "自动整理间隔必须在 1 ~ 168 小时之间")
+        return n
     if k == "dedup_cache_ttl_sec":
         try:
-            return max(0, min(600, int(float(v))))
+            n = int(v)
         except (TypeError, ValueError):
-            return 90
+            raise HTTPException(400, "去重缓存 TTL 必须是整数（秒）")
+        if not (0 <= n <= 600):
+            raise HTTPException(400, "去重缓存 TTL 必须在 0 ~ 600 秒之间")
+        return n
     if k == "quality_min_resolution":
         s = str(v or "").strip().lower()
         if s not in ("", "720p", "1080p", "2160p"):
             raise HTTPException(400, "最低画质仅支持 不限 / 720p / 1080p / 2160p")
         return s
     if k == "wash_archive_dir":
-        # 115 网盘虚拟路径：必须以 / 开头；拒绝 .. 段，防止拼出意外目录
+        # 115 网盘虚拟路径：必须以 / 开头；拒绝 \x00、\、.、.. 段
         s = str(v or "").strip()
-        if s and (not s.startswith("/") or any(p == ".." for p in s.split("/"))):
+        if s and (
+            "\x00" in s
+            or "\\" in s
+            or not s.startswith("/")
+            or any(p in (".", "..") for p in s.split("/") if p)
+        ):
             raise HTTPException(400, "洗版归档目录需为以 / 开头的 115 网盘路径（如 /媒体库/云下载）")
         return s.rstrip("/") if s.strip("/") else ""
     if v is None:
@@ -217,6 +274,7 @@ def get_settings(_=Depends(require_user)):
     # 未配置过的键必须回代码默认值而非 null：前端会把 null 当「关」显示，
     # 且保存时 bool(null)=false 落库，把默认开启的功能（如每日摘要）悄悄关掉
     defaults = {"enable_share_transfer": True, "enable_offline_download": True,
+                "tg_mode": "poll",
                 "notify_transfer_success": True, "schedule_enabled": False,
                 "schedule_start": "22:00", "schedule_end": "08:00",
                 "schedule_jitter_min": 5, "batch_rest_enabled": True,
@@ -311,6 +369,8 @@ def put_settings(body: dict, _=Depends(require_user)):
             channels = db.get_setting("auto_backup_channels", [])
         if not isinstance(channels, (list, tuple)):
             channels = [x.strip() for x in str(channels).split(",") if x.strip()]
+        if not channels:
+            raise HTTPException(400, "开启定时自动备份时，请至少勾选一种备份途径")
         if "tgbot" in channels:
             tg_token = str(updates.get("notify_token", db.get_setting("notify_token", "")) or "").strip()
             tg_chat_id = str(updates.get("notify_chat_id", db.get_setting("notify_chat_id", "")) or "").strip()
@@ -321,10 +381,19 @@ def put_settings(body: dict, _=Depends(require_user)):
             if not webdav.is_configured():
                 raise HTTPException(400, "定时自动备份已勾选 WebDAV 云端途径，请先配置 WebDAV 云端备份并测试通过")
 
-    # 3. 洗版升级必须指定旧版归档目录：否则只能重复转存、无法安全替换旧版本
+    # 3. 洗版升级依赖质量策略总开关，且必须指定旧版归档目录
+    qual_on = updates.get("quality_policy_enabled")
+    if qual_on is None:
+        qual_on = bool(db.get_setting("quality_policy_enabled", False))
     wash_on = updates.get("wash_enabled")
     if wash_on is None:
         wash_on = bool(db.get_setting("wash_enabled", False))
+    if not qual_on:
+        if updates.get("wash_enabled") is True:
+            raise HTTPException(400, "开启「洗版升级」前，请先开启「质量策略」")
+        if wash_on:
+            updates["wash_enabled"] = False
+            wash_on = False
     if wash_on:
         archive = str(updates.get("wash_archive_dir", db.get_setting("wash_archive_dir", "")) or "").strip()
         # 根目录 "/" 归一化后为空：视为未配置，避免"归档到根目录"这种危险默认
@@ -334,6 +403,11 @@ def put_settings(body: dict, _=Depends(require_user)):
 
     for k, v in updates.items():
         db.set_setting(k, v)
+    # 若清空了旧版归档目录且媒体整理仍处于高画质替换，自动降级为安全跳过避免媒体设置页锁死
+    if "wash_archive_dir" in updates and not str(updates["wash_archive_dir"] or "").strip("/"):
+        if str(db.get_setting("media_conflict_policy", "skip") or "skip") == "replace_if_better":
+            db.set_setting("media_conflict_policy", "skip")
+            logstream.warn("system", "旧版归档目录已清空，媒体整理冲突策略已自动回退为「安全跳过」")
     logstream.info("system", f"系统设置已更新（共 {len(updates)} 项）" if updates else "系统设置已保存（无变更）")
     return {"ok": True}
 
@@ -445,7 +519,7 @@ def get_logs(date: str = "", level: str = "", module: str = "", search: str = ""
         where.append("level=?"); params.append(level)
     if module:
         where.append("module=?"); params.append(module)
-    if search:
+    if search and search.strip():
         where.append("message LIKE ? ESCAPE '\\'")
         params.append(f"%{_like_escape(search.strip()[:100])}%")
     w = " AND ".join(where)
@@ -457,23 +531,49 @@ def get_logs(date: str = "", level: str = "", module: str = "", search: str = ""
 
 @router.get("/logs/export")
 def export_logs(date: str = "", _=Depends(require_user)):
-    """导出某天（默认最近 7 天）日志为文本文件。"""
+    """导出某天（默认最近 7 天）日志为文本文件（分批流式输出，避免高并发/大日志 OOM）。"""
     from datetime import datetime, timedelta
-    from fastapi.responses import PlainTextResponse
+    from fastapi.responses import StreamingResponse
     if date:
         try:
             start = datetime.strptime(date, "%Y-%m-%d")
         except ValueError:
             raise HTTPException(400, "日期格式应为 YYYY-MM-DD")
-        rows = db.query("SELECT * FROM logs WHERE created_at>=? AND created_at<? ORDER BY id",
-                        (start.timestamp(), (start + timedelta(days=1)).timestamp()))
+        where_sql = "created_at>=? AND created_at<?"
+        base_params = (start.timestamp(), (start + timedelta(days=1)).timestamp())
         fname = f"logs_{date}.txt"
     else:
-        rows = db.query("SELECT * FROM logs WHERE created_at>=? ORDER BY id",
-                        (time.time() - 7 * 86400,))
+        where_sql = "created_at>=?"
+        base_params = (time.time() - 7 * 86400,)
         fname = "logs_7days.txt"
-    lines = [f"{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(r['created_at']))}"
-             f" [{r['level']}] {r['module']} {r['message']}" for r in rows]
-    return PlainTextResponse(
-        "\n".join(lines),
-        headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+
+    def _iter_lines():
+        last_id = 0
+        batch_size = 2000
+        first_line = True
+        while True:
+            rows = db.query(
+                f"SELECT id, created_at, level, module, message FROM logs "
+                f"WHERE {where_sql} AND id>? ORDER BY id LIMIT ?",
+                base_params + (last_id, batch_size),
+            )
+            if not rows:
+                break
+            chunk = []
+            for r in rows:
+                prefix = "" if first_line else "\n"
+                first_line = False
+                chunk.append(
+                    f"{prefix}{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(r['created_at']))}"
+                    f" [{r['level']}] {r['module']} {r['message']}"
+                )
+            last_id = int(rows[-1]["id"])
+            yield "".join(chunk)
+            if len(rows) < batch_size:
+                break
+
+    return StreamingResponse(
+        _iter_lines(),
+        media_type="text/plain; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )

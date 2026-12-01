@@ -1,0 +1,279 @@
+"""刮削任务列表、人工核对暂存、批量操作、提交与 TMDB 手动搜索路由。"""
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+
+from fastapi import APIRouter, HTTPException
+
+from ... import database as db
+from ...core import logstream, tmdb_scraper
+from ...core.executors import run_ext_thread
+from ...worker import media_worker
+from .models import BatchApplyTmdbIn, BatchStageIn, CommitIn, RebindTaskIn, SelectTaskIn
+
+router = APIRouter()
+
+
+@router.get("/tasks")
+def list_tasks(status: str = "all", task_kind: str = "all", limit: int = 120):
+    where = ["1=1"]
+    params: list = []
+    if task_kind in ("scrape", "organize"):
+        where.append("task_kind=?")
+        params.append(task_kind)
+    if status == "pending_group":
+        where.append("status IN ('need_confirm','staged','queued','running')")
+    elif status == "commit_group":
+        where.append("status IN ('staged','queued','running')")
+    elif status != "all" and status:
+        where.append("status=?")
+        params.append(status)
+
+    lim = max(1, min(500, int(limit or 120)))
+    sql = f"SELECT * FROM media_tasks WHERE {' AND '.join(where)} ORDER BY CASE status WHEN 'staged' THEN 0 WHEN 'need_confirm' THEN 1 WHEN 'queued' THEN 2 WHEN 'running' THEN 3 ELSE 4 END, id DESC LIMIT ?"
+    params.append(lim)
+    rows = db.query(sql, tuple(params))
+    out = []
+    for row in rows:
+        d = dict(row)
+        try:
+            d["parsed"] = json.loads(d.pop("parsed_json", "{}") or "{}")
+        except Exception:
+            d["parsed"] = {}
+        try:
+            d["candidates"] = json.loads(d.pop("candidates_json", "[]") or "[]")
+        except Exception:
+            d["candidates"] = []
+        out.append(d)
+    return out
+
+
+@router.post("/tasks/{task_id}/select")
+async def select_task_candidate(task_id: int, body: SelectTaskIn):
+    if body.cand_idx is not None:
+        res = await asyncio.to_thread(media_worker.stage_task_selection, task_id, body.cand_idx, None, "web")
+    elif body.tmdb_id:
+        api_key = str(await asyncio.to_thread(db.get_setting, "tmdb_api_key", "") or "").strip()
+        if not api_key:
+            raise HTTPException(400, "未配置 TMDB API Key")
+        kind = "tv" if body.kind == "tv" else "movie"
+        det = await run_ext_thread(tmdb_scraper.get_tmdb_detail, kind, int(body.tmdb_id), api_key)
+        if not det:
+            raise HTTPException(404, f"TMDB 未查询到 {kind}/{body.tmdb_id}")
+        title = str(det.get("name") or det.get("title") or "").strip()
+        dt = str(det.get("first_air_date") or det.get("release_date") or "").strip()
+        manual_cand = {
+            "tmdb_id": int(det["id"]),
+            "kind": kind,
+            "title": title,
+            "year": dt[:4] if len(dt) >= 4 else "",
+            "poster_path": str(det.get("poster_path") or ""),
+        }
+        res = await asyncio.to_thread(media_worker.stage_task_selection, task_id, None, manual_cand, "web")
+    else:
+        raise HTTPException(400, "请指定候选序号或 TMDB ID")
+
+    if not res["ok"]:
+        raise HTTPException(409 if res.get("code") == "locked_status" else 400, res["msg"])
+    return res
+
+
+@router.post("/tasks/{task_id}/unstage")
+async def unstage_task(task_id: int):
+    res = await asyncio.to_thread(media_worker.unstage_task_selection, task_id, "web")
+    if not res["ok"]:
+        raise HTTPException(409, res["msg"])
+    return res
+
+
+@router.post("/tasks/{task_id}/ignore")
+async def ignore_task(task_id: int):
+    res = await asyncio.to_thread(media_worker.ignore_task, task_id, "web")
+    if not res["ok"]:
+        raise HTTPException(409, res["msg"])
+    return res
+
+
+@router.post("/tasks/{task_id}/retry")
+async def retry_task(task_id: int):
+    """重试失败的刮削任务：已有选定 TMDB 则重新入队执行，否则退回待确认或清除。"""
+    if not await asyncio.to_thread(media_worker.is_system_running):
+        raise HTTPException(400, "系统处于停止状态，请先点击顶栏「开始运行」")
+    if not await asyncio.to_thread(lambda: bool(db.get_setting("media_scrape_enabled", False))):
+        raise HTTPException(400, "「媒体刮削」功能总开关已关闭，请先在「策略与设置」中开启")
+    row = await asyncio.to_thread(db.query, "SELECT * FROM media_tasks WHERE id=?", (task_id,), one=True)
+    if not row:
+        raise HTTPException(404, "任务不存在")
+    r = dict(row)
+    if r.get("status") != "failed":
+        raise HTTPException(409, f"当前状态（{r.get('status')}）不支持重试")
+    now = time.time()
+    if r.get("selected_tmdb_id"):
+        changed = await asyncio.to_thread(
+            db.execute,
+            "UPDATE media_tasks SET status='queued', error='', updated_at=? WHERE id=? AND status='failed'",
+            (now, task_id),
+        )
+        if not changed:
+            raise HTTPException(409, "任务状态已变化，请刷新后重试")
+        media_worker.schedule_commit_runner_if_idle()
+        return {"ok": True, "msg": f"任务 #{task_id} 已重新加入提交队列"}
+    cands = json.loads(r.get("candidates_json") or "[]")
+    if cands:
+        changed = await asyncio.to_thread(
+            db.execute,
+            "UPDATE media_tasks SET status='need_confirm', error='', updated_at=? WHERE id=? AND status='failed'",
+            (now, task_id),
+        )
+        if not changed:
+            raise HTTPException(409, "任务状态已变化，请刷新后重试")
+        return {"ok": True, "msg": f"任务 #{task_id} 已退回待确认列表"}
+    res = await media_worker.retry_recall_failed_task(r)
+    if not res.get("ok"):
+        raise HTTPException(int(res.get("code") or 400), res.get("msg") or "重试失败")
+    return res
+
+
+@router.post("/tasks/{task_id}/rebind")
+async def rebind_task(task_id: int, body: RebindTaskIn):
+    """对已完成或已跳过的刮削任务执行手动 TMDB 纠偏改绑（115 改名迁移 + 重建 NFO/海报/STRM + 清理旧元数据）。"""
+    res = await media_worker.rebind_scraped_task(task_id, body.tmdb_id, body.kind)
+    if not res.get("ok"):
+        code = res.get("code") or ""
+        status_code = 404 if code == "not_found" else (409 if code in ("busy", "bad_status") else 400)
+        raise HTTPException(status_code, res.get("msg") or "纠偏改绑失败")
+    return res
+
+
+@router.post("/tasks/batch-stage")
+async def batch_stage(body: BatchStageIn):
+    rows = [dict(r) for r in await asyncio.to_thread(
+        db.query, "SELECT * FROM media_tasks WHERE status='need_confirm' AND task_kind='scrape' ORDER BY id ASC"
+    )]
+    cnt = 0
+    for r in rows:
+        if body.mode == "ignore_all":
+            res = await asyncio.to_thread(media_worker.ignore_task, int(r["id"]), "web")
+            if res["ok"]:
+                cnt += 1
+        else:
+            cands = json.loads(r.get("candidates_json") or "[]")
+            if cands and float(cands[0].get("score") or 0) >= float(body.min_score or 0):
+                res = await asyncio.to_thread(media_worker.stage_task_selection, int(r["id"]), 0, None, "web")
+                if res["ok"]:
+                    cnt += 1
+    return {"ok": True, "count": cnt, "msg": f"已批量操作 {cnt} 条（未动 115，点「提交队列」后统一生效）"}
+
+
+@router.post("/tasks/batch-apply-tmdb")
+async def batch_apply_tmdb(body: BatchApplyTmdbIn):
+    """按解析剧名一键将同一 TMDB 条目批量套用到所有待确认的同名刮削任务。"""
+    from ...core.media_parser import normalize_title
+
+    kw = normalize_title(body.parsed_title or "", fuzzy_t2s=True)
+    if not kw or int(body.tmdb_id or 0) <= 0:
+        raise HTTPException(400, "请提供剧名与有效的 TMDB ID")
+    api_key = str(await asyncio.to_thread(db.get_setting, "tmdb_api_key", "") or "").strip()
+    if not api_key:
+        raise HTTPException(400, "未配置 TMDB API Key")
+    kind = "tv" if body.kind == "tv" else "movie"
+    det = await run_ext_thread(tmdb_scraper.get_tmdb_detail, kind, int(body.tmdb_id), api_key)
+    if not det:
+        raise HTTPException(404, f"TMDB 未查询到 {kind}/{body.tmdb_id}")
+    title = str(det.get("name") or det.get("title") or "").strip()
+    dt = str(det.get("first_air_date") or det.get("release_date") or "").strip()
+    manual_cand = {
+        "tmdb_id": int(det["id"]),
+        "kind": kind,
+        "title": title,
+        "year": dt[:4] if len(dt) >= 4 else "",
+        "poster_path": str(det.get("poster_path") or ""),
+    }
+    rows = [dict(r) for r in await asyncio.to_thread(
+        db.query, "SELECT id, parsed_json FROM media_tasks WHERE status='need_confirm' AND task_kind='scrape' ORDER BY id ASC"
+    )]
+    cnt = 0
+    for r in rows:
+        try:
+            parsed = json.loads(r.get("parsed_json") or "{}")
+        except Exception:
+            parsed = {}
+        if normalize_title(str(parsed.get("title") or ""), fuzzy_t2s=True) != kw:
+            continue
+        res = await asyncio.to_thread(media_worker.stage_task_selection, int(r["id"]), None, manual_cand, "web")
+        if res.get("ok"):
+            cnt += 1
+    return {"ok": True, "count": cnt, "title": title, "msg": f"已为同名「{body.parsed_title}」共 {cnt} 条任务批量套用《{title}》"}
+
+
+@router.post("/tasks/commit")
+async def commit_tasks(body: CommitIn | None = None):
+    if not await asyncio.to_thread(lambda: bool(db.get_setting("media_scrape_enabled", False))):
+        raise HTTPException(400, "「媒体刮削」功能总开关已关闭，请先在「策略与设置」中开启")
+    res = await asyncio.to_thread(
+        media_worker.commit_staged_tasks,
+        body.task_ids if body else None,
+        body.tg_batch_id if body else "",
+        "web",
+    )
+    if not res["ok"]:
+        code = 409 if res.get("code") == "mutex_busy" else 400
+        raise HTTPException(code, res["msg"])
+    media_worker.schedule_commit_runner_if_idle()
+    return res
+
+
+@router.delete("/tasks/clear")
+def clear_finished_tasks(scope: str = "finished"):
+    if scope == "failed":
+        n = db.execute("DELETE FROM media_tasks WHERE task_kind='scrape' AND status='failed'")
+    elif scope == "all_history":
+        n = db.execute("DELETE FROM media_tasks WHERE status IN ('done','skipped','failed','ignored')")
+    else:
+        n = db.execute("DELETE FROM media_tasks WHERE status IN ('done','skipped','ignored')")
+    return {"ok": True, "deleted": n}
+
+
+@router.get("/tmdb/search")
+async def search_tmdb_manual(q: str, kind: str = "multi", year: str = ""):
+    kw = (q or "").strip()
+    if not kw:
+        return []
+    api_key = str(await asyncio.to_thread(db.get_setting, "tmdb_api_key", "") or "").strip()
+    if not api_key:
+        raise HTTPException(400, "未配置 TMDB API Key")
+    k = kind if kind in ("multi", "tv", "movie") else "multi"
+    params = {"api_key": api_key, "query": kw, "language": "zh-CN", "include_adult": "false", "page": 1}
+    if year and k in ("tv", "movie"):
+        params["year" if k == "movie" else "first_air_date_year"] = year.strip()
+    try:
+        resp = await run_ext_thread(tmdb_scraper.tmdb_get, f"/search/{k}", params)
+    except Exception as e:
+        # 异常文本可能内嵌带 api_key 的完整 URL，不回显给前端；详情只进服务端日志
+        logstream.warn("scrape", f"TMDB 搜索网络异常（{kw[:40]}）: {logstream.exc(e)}")
+        raise HTTPException(502, "TMDB 网络请求失败，请稍后重试或检查网络/代理") from e
+    if resp.status_code != 200:
+        raise HTTPException(502, f"TMDB 查询失败: HTTP {resp.status_code}")
+    try:
+        results = resp.json().get("results") or []
+    except Exception as e:
+        raise HTTPException(502, "TMDB 返回内容解析失败，请检查网络或代理") from e
+    out = []
+    for item in results[:12]:
+        mt = item.get("media_type") or k
+        if mt not in ("tv", "movie"):
+            continue
+        dt = str(item.get("first_air_date") or item.get("release_date") or "")
+        out.append({
+            "tmdb_id": int(item["id"]),
+            "kind": mt,
+            "title": str(item.get("name") or item.get("title") or "").strip(),
+            "original_title": str(item.get("original_name") or item.get("original_title") or "").strip(),
+            "year": dt[:4] if len(dt) >= 4 else "",
+            "poster_path": str(item.get("poster_path") or ""),
+            "overview": str(item.get("overview") or "")[:180],
+            "rating": round(float(item.get("vote_average") or 0), 1),
+        })
+    return out

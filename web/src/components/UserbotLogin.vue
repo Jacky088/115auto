@@ -6,13 +6,16 @@
         {{ st.connected ? '已连接' : '未连接' }}
       </el-tag>
       <el-tag v-if="st.connected && who" type="success" effect="plain" size="small">账号：{{ who }}</el-tag>
-      <el-button v-if="st.connected" text type="primary" size="small" @click="openEdit">
+      <el-button v-if="st.connected && !editing" text type="primary" size="small" @click="openEdit">
         更换凭证
+      </el-button>
+      <el-button v-if="st.connected && editing" text size="small" @click="editing = false">
+        取消更换
       </el-button>
     </div>
 
     <!-- 登录流程：api_id/api_hash → 验证码 →（可选）两步验证密码 -->
-    <el-form v-if="!st.connected || flowStep > 0" label-width="96px" size="default" class="ub-form" autocomplete="off"
+    <el-form v-if="!st.connected || editing || flowStep > 0" label-width="96px" size="default" class="ub-form" autocomplete="off"
              @submit.prevent>
       <template v-if="flowStep === 0">
         <el-form-item label="API ID">
@@ -83,6 +86,7 @@ defineProps({ compact: Boolean })  // compact: 用于弹窗内（缩小留白）
 const emit = defineEmits(['update'])
 
 const st = reactive({ configured: false, connected: false, me: '' })
+const editing = ref(false)
 const flowStep = ref(0)  // 0 凭证 / 1 验证码 / 2 两步密码
 const flowErr = ref('')
 const busy = ref(false)
@@ -107,6 +111,7 @@ const phonePlaceholder = ref('+8613800138000（建议小号）')
 // 更换凭证：展开凭证表单（独立流程，不联动页面其他保存按钮），
 // 预填 API ID 与真实手机号（若后端返回脱敏掩码则留空避免提交掩码串），API Hash 需重新填写
 const openEdit = async () => {
+  editing.value = true
   resetFlow()
   phonePlaceholder.value = '+8613800138000（建议小号）'
   try {
@@ -127,6 +132,7 @@ const startLogin = async () => {
     return
   }
   if (!/^\d+$/.test(form.api_id.trim()) || Number(form.api_id.trim()) <= 0) {
+    form.api_id = ''
     flowErr.value = 'API ID 必须为正整数（可从 my.telegram.org 获取）'
     return
   }

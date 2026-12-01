@@ -270,6 +270,7 @@ async def login_submit(code: str) -> dict:
 
 async def login_password(pwd: str) -> dict:
     async with _lock:
+        await _expire_stale_flow()
         flow = _login_flow
         if not flow.get("needs_password"):
             raise RuntimeError("当前不需要两步验证密码")
@@ -533,7 +534,11 @@ async def start_if_configured():
         c = _make(int(api_id), api_hash)
         await c.connect()
         if await c.is_user_authorized():
-            client = c
+            async with _lock:
+                if client is not None:
+                    await c.disconnect()
+                    return
+                client = c
             await asyncio.to_thread(db.set_setting, "userbot_ok", True)
             _register_handlers(c)
             asyncio.create_task(_pump(c), name="userbot-pump")

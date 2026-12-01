@@ -6,6 +6,7 @@ from .. import auth
 # 登录态 HttpOnly Cookie：token 不再存 localStorage（脚本不可读），
 # 与 sa_poster 的机制对齐；SameSite=Strict 同源使用，天然免疫跨站 CSRF。
 AUTH_COOKIE = "sa_auth"
+POSTER_COOKIE = "sa_poster"
 
 
 def _is_https(request: Request | None) -> bool:
@@ -51,10 +52,16 @@ def require_user(request: Request = None, response: Response = None,
         renewed = auth.make_token(username)
         response.headers["X-Renewed-Token"] = renewed
         try:
+            secure_flag = _is_https(request)
             response.set_cookie(
                 AUTH_COOKIE, renewed, max_age=auth.TOKEN_TTL,
-                httponly=True, samesite="strict", path="/", secure=_is_https(request),
+                httponly=True, samesite="strict", path="/", secure=secure_flag,
             )
+            for p in ("/api/tmdb/poster", "/api/media/poster"):
+                response.set_cookie(
+                    POSTER_COOKIE, renewed, max_age=auth.TOKEN_TTL,
+                    httponly=True, samesite="lax", path=p, secure=secure_flag,
+                )
         except Exception:
             pass
     return username

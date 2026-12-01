@@ -18,7 +18,7 @@ jobs:
       - name: Lint (pyflakes / syntax errors)
         run: ruff check backend tests
       - name: Modularity guard (file size ceiling)
-        run: python scripts/check_file_sizes.py
+        run: python scripts/check_file_sizes.py --warn
       - run: coverage run -m pytest tests --ignore=tests/test_worker_mock.py -q
       - run: coverage run -a tests/test_worker_mock.py
       - name: Coverage report

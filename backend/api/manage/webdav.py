@@ -27,10 +27,55 @@ def _safe_backup_filename(filename: str) -> str:
     return fn
 
 
+def _validate_webdav_url(url: str) -> None:
+    """校验 WebDAV 地址协议并拦截回环与链路本地元数据地址（含 DNS 解析校验，允许局域网 NAS）。"""
+    import ipaddress
+    import socket
+    from urllib.parse import urlparse
+
+    p = urlparse(str(url or "").strip())
+    if p.scheme.lower() not in ("http", "https") or not p.hostname:
+        raise HTTPException(400, "WebDAV 服务地址须为有效的 http:// 或 https:// URL")
+    host = p.hostname.strip().lower()
+    if host in ("localhost", "0.0.0.0") or host.endswith(".localhost"):
+        raise HTTPException(400, "WebDAV 服务地址不允许指向本机回环地址")
+
+    def _check_ip(ip_str: str) -> None:
+        ip = ipaddress.ip_address(ip_str)
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+            ip = ip.ipv4_mapped
+        if ip.is_loopback or ip.is_link_local or ip.is_unspecified:
+            raise HTTPException(400, "WebDAV 服务地址不允许指向回环或链路本地元数据地址")
+
+    try:
+        _check_ip(host)
+    except ValueError:
+        try:
+            infos = socket.getaddrinfo(host, None)
+        except OSError:
+            return
+        for info in infos:
+            addr = info[4][0].split("%", 1)[0]
+            try:
+                _check_ip(addr)
+            except ValueError:
+                continue
+
+
 @router.get("/config")
 def get_config(_=Depends(require_user)):
     """获取当前 WebDAV 备份配置（密码脱敏）。"""
     return webdav.get_webdav_config()
+
+
+def _norm_webdav_root_dir(raw: str) -> str:
+    s = str(raw or "/115AutoSave_Backup").strip() or "/115AutoSave_Backup"
+    if "\x00" in s or "\\" in s:
+        raise HTTPException(400, "远端备份目录包含非法字符")
+    segs = [x for x in s.split("/") if x]
+    if any(x in (".", "..") for x in segs):
+        raise HTTPException(400, "远端备份目录不能包含 . 或 .. 路径段")
+    return "/" + "/".join(segs) if segs else "/115AutoSave_Backup"
 
 
 @router.post("/config")
@@ -39,17 +84,19 @@ def save_config(body: dict, _=Depends(require_user)):
     url = str(body.get("url") or "").strip()
     username = str(body.get("username") or "").strip()
     password = body.get("password")
-    root_dir = str(body.get("root_dir") or "/115AutoSave_Backup").strip()
-    if "\x00" in root_dir or ".." in root_dir.split("/"):
-        raise HTTPException(400, "远端备份目录包含非法路径段")
+    root_dir = _norm_webdav_root_dir(body.get("root_dir"))
+    raw_keep = body.get("keep_count")
     try:
-        keep_count = int(body.get("keep_count") or 10)
+        keep_count = 10 if (raw_keep is None or raw_keep == "") else int(raw_keep)
     except (TypeError, ValueError):
         raise HTTPException(400, "保留份数必须是整数")
+    if not (1 <= keep_count <= 100):
+        raise HTTPException(400, "保留份数必须在 1 ~ 100 之间")
     auto_backup = bool(body.get("auto_backup_enabled", False))
 
     if not url or not username:
         raise HTTPException(400, "WebDAV 服务地址与用户名不能为空")
+    _validate_webdav_url(url)
 
     last_ok = bool(db.get_setting("webdav_last_test_ok", False))
     tested_url = str(db.get_setting("webdav_tested_url", "") or "")
@@ -81,14 +128,19 @@ async def test_connection(body: dict, _=Depends(require_user)):
     url = str(body.get("url") or "").strip()
     username = str(body.get("username") or "").strip()
     raw_pwd = str(body.get("password") or "")
-    root_dir = str(body.get("root_dir") or "/115AutoSave_Backup").strip()
+    root_dir = _norm_webdav_root_dir(body.get("root_dir"))
 
     if not raw_pwd or raw_pwd == "******":
-        # 尝试使用已保存的原密码
-        raw_pwd = str(await asyncio.to_thread(db.get_setting, "webdav_password", "") or "")
+        # 仅当测试地址与已保存 WebDAV 地址一致时才复用已保存密码，防止向未验证的新地址泄露凭据
+        saved_url = str(await asyncio.to_thread(db.get_setting, "webdav_url", "") or "").strip()
+        if saved_url and url.rstrip("/") == saved_url.rstrip("/"):
+            raw_pwd = str(await asyncio.to_thread(db.get_setting, "webdav_password", "") or "")
+        else:
+            raw_pwd = ""
 
     if not url or not username or not raw_pwd:
         raise HTTPException(400, "请完整填写 WebDAV 地址、用户名与应用密码后再进行测试")
+    _validate_webdav_url(url)
 
     client = webdav.WebDAVClient(
         base_url=url,
@@ -106,9 +158,12 @@ async def test_connection(body: dict, _=Depends(require_user)):
         await asyncio.to_thread(db.set_setting, "webdav_last_test_at", now_ts)
         await asyncio.to_thread(db.set_setting, "webdav_last_test_ms", res.get("elapsed_ms") or 0)
     else:
-        await asyncio.to_thread(db.set_setting, "webdav_last_test_ok", False)
-        await asyncio.to_thread(db.set_setting, "webdav_tested_url", "")
-        await asyncio.to_thread(db.set_setting, "webdav_tested_user", "")
+        saved_url = str(await asyncio.to_thread(db.get_setting, "webdav_url", "") or "").strip().rstrip("/")
+        saved_user = str(await asyncio.to_thread(db.get_setting, "webdav_username", "") or "").strip()
+        if (not saved_url) or (url.rstrip("/") == saved_url and username == saved_user):
+            await asyncio.to_thread(db.set_setting, "webdav_last_test_ok", False)
+            await asyncio.to_thread(db.set_setting, "webdav_tested_url", "")
+            await asyncio.to_thread(db.set_setting, "webdav_tested_user", "")
     return res
 
 
@@ -202,7 +257,12 @@ async def restore_preview_from_webdav(
 
     try:
         info = await run_ext_thread(_download_and_inspect)
+        if isinstance(info, dict):
+            info.pop("staged_db", None)
+            info.pop("manifest", None)
         return {"ok": True, "filename": fn, "preview": info}
+    except ValueError as e:
+        raise HTTPException(400, f"解析迁移包失败：{e}") from e
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
 
@@ -222,6 +282,11 @@ async def restore_apply_from_webdav(
     if not client:
         raise HTTPException(400, "尚未配置有效的 WebDAV 服务器")
 
+    try:
+        await asyncio.to_thread(db.ensure_restore_idle_guard)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
     work_dir = Path(tempfile.mkdtemp(dir=migration_bundle.tmp_backup_root(), prefix="dav_rest_"))
     local_zip = work_dir / fn
 
@@ -239,6 +304,8 @@ async def restore_apply_from_webdav(
             _set_auth_cookie(response, request, new_token)
             out["token"] = new_token
         return out
+    except ValueError as e:
+        raise HTTPException(400, f"恢复迁移包失败：{e}") from e
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
 

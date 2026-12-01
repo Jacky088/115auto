@@ -4,7 +4,7 @@ import { ElMessage } from 'element-plus'
 export const api = axios.create({ timeout: 30000, withCredentials: true })
 
 /**
- * 长耗时只读扫描（自动整理预览 / 目录整理 Dry-Run）的统一超时。
+ * 长耗时只读扫描（自动整理预览 / 目录整理试运行预览）的统一超时。
  * 这类请求要逐目录遍历 115（每目录至少间隔 0.25s），30 秒必然超时；
  * 15 分钟可覆盖约 3000+ 个目录，日常待整理目录远小于该规模。
  * 所有扫描预览都应复用此常量，改一处即全局生效。
@@ -92,6 +92,15 @@ export const fmtTime = (ts) => {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
 }
 
+export const fmtDateTimeSec = (ts) => {
+  const base = fmtTime(ts)
+  if (base === '-') return '-'
+  const num = typeof ts === 'number' ? ts : Number(ts)
+  const d = !isNaN(num) && num > 0 ? new Date(num > 1e11 ? num : num * 1000) : new Date(ts)
+  const p = (n) => String(n).padStart(2, '0')
+  return `${base}:${p(d.getSeconds())}`
+}
+
 /** 仅展示时分秒，适合实时测试/刷新状态的时间戳证明（如 15:27:32） */
 export const fmtClock = (ts) => {
   if (!ts) return ''
@@ -144,6 +153,7 @@ export const toast = {
       ElMessage({ type: 'warning', message: msg, duration: 3000, grouping: false })
     }
   },
+  warning: (msg) => toast.warn(msg),
   info: (msg) => {
     ElMessage({ type: 'info', message: msg, duration: 2500, grouping: false })
   }

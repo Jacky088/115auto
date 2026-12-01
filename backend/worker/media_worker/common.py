@@ -65,6 +65,13 @@ def get_media_settings() -> dict:
     """读取整理刮削相关全部设置项。"""
     keys = (
         "tmdb_api_key",
+        "media_organize_enabled",
+        "media_scrape_enabled",
+        "media_dedupe_enabled",
+        "media_organize_notify",
+        "media_scrape_notify",
+        "media_strm_notify",
+        "media_dedupe_notify",
         "media_append_tmdb_tag",
         "media_organize_template_movie",
         "media_organize_template_tv",
@@ -78,6 +85,14 @@ def get_media_settings() -> dict:
         "media_scrape_margin_threshold",
         "media_scrape_write_local_nfo",
         "media_scrape_download_poster",
+        "media_strm_enabled",
+        "media_strm_auto_on_scrape",
+        "media_strm_openlist_url",
+        "media_strm_openlist_mount",
+        "media_strm_pan_root",
+        "media_emby_url",
+        "media_emby_api_key",
+        "media_emby_auto_refresh",
         "media_scrape_tg_confirm",
         "media_scrape_wait_seconds",
         "media_local_meta_dir",
@@ -85,6 +100,7 @@ def get_media_settings() -> dict:
         "media_op_delay_max",
         "media_organize_schedule_enabled",
         "media_scrape_schedule_enabled",
+        "media_scrape_auto_on_new",
         "media_organize_schedule_type",
         "media_organize_schedule_hours",
         "media_organize_fixed_times",
@@ -160,8 +176,10 @@ async def _interruptible_batch_rest(
     if cfg_max < 0.2:
         return
     try:
-        rmin = max(1, int(db.get_setting("batch_rest_min", int(rest_sec)) or int(rest_sec)))
-        rmax = max(rmin, int(db.get_setting("batch_rest_max", int(rest_sec)) or int(rest_sec)))
+        min_cfg = float(db.get_setting("batch_rest_min_min", 0) or 0)
+        max_cfg = float(db.get_setting("batch_rest_max_min", 0) or 0)
+        rmin = max(1, int(min_cfg * 60)) if min_cfg > 0 else int(rest_sec)
+        rmax = max(rmin, int(max_cfg * 60)) if max_cfg > 0 else max(rmin, int(rest_sec))
     except (TypeError, ValueError):
         rmin = rmax = int(rest_sec)
     actual_rest = random.uniform(rmin, rmax)
@@ -273,4 +291,52 @@ def _should_skip_extra(file_name: str, size_bytes: int, pm: ParsedMedia, setting
         and size_bytes < min_mb * 1024 * 1024
     ):
         return True
+    return False
+
+
+def apply_subscription_tmdb(pm: ParsedMedia, type_hint: str = "auto") -> bool:
+    """若文件名未显式携带 [tmdbid] 但命中订阅追剧绑定，则直接注入订阅的 tmdb_id。"""
+    if getattr(pm, "tmdb_id", None):
+        return False
+    cand_norms = {
+        normalize_title(t, fuzzy_t2s=True)
+        for t in (getattr(pm, "title", ""), getattr(pm, "alt_title", ""))
+        if t
+    }
+    cand_norms.discard("")
+    if not cand_norms:
+        return False
+    try:
+        rows = db.query(
+            "SELECT keyword, aliases, tmdb_id, kind FROM subscriptions "
+            "WHERE tmdb_id IS NOT NULL AND tmdb_id > 0 ORDER BY enabled DESC, id DESC"
+        )
+    except Exception:
+        return False
+    import re
+    for r in rows or ():
+        tid = int(r["tmdb_id"] or 0)
+        if tid <= 0:
+            continue
+        kind = str(r["kind"] or "").strip().lower()
+        if type_hint in ("tv", "movie") and kind in ("tv", "movie") and kind != type_hint:
+            continue
+        raw_names = [r["keyword"] or ""]
+        raw_al = str(r["aliases"] or "").strip()
+        if raw_al:
+            try:
+                parsed_al = json.loads(raw_al)
+                if isinstance(parsed_al, list):
+                    raw_names.extend(str(x) for x in parsed_al)
+                else:
+                    raw_names.extend(re.split(r"[,，/|;\n]+", raw_al))
+            except Exception:
+                raw_names.extend(re.split(r"[,，/|;\n]+", raw_al))
+        sub_norms = {normalize_title(x, fuzzy_t2s=True) for x in raw_names if (x or "").strip()}
+        sub_norms.discard("")
+        if cand_norms & sub_norms:
+            pm.tmdb_id = tid
+            if kind in ("tv", "movie"):
+                pm.media_type = kind
+            return True
     return False

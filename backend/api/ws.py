@@ -6,6 +6,8 @@
 2. 登录态 HttpOnly Cookie（sa_auth）：浏览器 WebSocket 握手天然携带同源 Cookie，
    前端无需再保存 token。
 """
+from urllib.parse import urlparse
+
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from .. import auth
@@ -25,21 +27,24 @@ def _token_from_protocol(ws: WebSocket) -> str:
 
 @router.websocket("/ws/logs")
 async def ws_logs(ws: WebSocket):
+    origin = str(ws.headers.get("origin") or "").strip()
+    host = str(ws.headers.get("host") or "").strip().lower()
+    if origin and host and urlparse(origin).netloc.lower() != host:
+        await ws.close(code=1008)
+        return
+    requested_protos = [p.strip() for p in
+                        ws.headers.get("sec-websocket-protocol", "").split(",") if p.strip()]
+    accept_proto = "bearer" if any(p.lower() == "bearer" for p in requested_protos) else None
     token = _token_from_protocol(ws)
     if not auth.check_token(token):
         # 子协议未携带有效 token 时回落到登录态 Cookie
         token = str(ws.cookies.get("sa_auth") or "")
         if not auth.check_token(token):
+            # 先完成握手再下发 4001 关闭码，确保浏览器收到 CloseEvent.code === 4001 停止重连
+            await ws.accept(subprotocol=accept_proto)
             await ws.close(code=4001)
             return
-    # 浏览器要求服务端从其请求的子协议列表中回应一个，否则握手失败：
-    # 仅当客户端确实请求了子协议时才回 'bearer'，纯 Cookie 连接直接 accept
-    requested_protos = [p.strip() for p in
-                        ws.headers.get("sec-websocket-protocol", "").split(",") if p.strip()]
-    if requested_protos:
-        await ws.accept(subprotocol="bearer")
-    else:
-        await ws.accept()
+    await ws.accept(subprotocol=accept_proto)
     queue = logstream.subscribe()
     try:
         # 先补发最近的日志（条目带递增 seq，前端对已显示过的 seq 去重，重连不会重复刷屏）

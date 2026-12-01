@@ -9,7 +9,7 @@
       </div>
     </template>
 
-    <el-tabs v-model="blTab" @tab-change="onTabChange">
+    <el-tabs v-model="blTab">
       <el-tab-pane label="关键词" name="keyword" />
       <el-tab-pane label="频道" name="channel" />
       <el-tab-pane label="文件名正则" name="file_pattern" />
@@ -34,9 +34,8 @@
       <div class="bl-filter-row">
         <el-input
           v-model="blSearch"
-          size="small"
           clearable
-          placeholder="搜索黑名单内容…"
+          :placeholder="blSearchPlaceholder"
           style="width: 240px; max-width: 100%"
         />
         <span class="bl-count">共 {{ filteredItems.length }} 条</span>
@@ -202,10 +201,10 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api, errMsg, fmtTime, highlightLinks, saveOk } from '../../api'
-import { confirmAction } from '../../composables/confirmDialog'
+import { alertWarning, confirmAction } from '../../composables/confirmDialog'
 import { usePersistedTab } from '../../composables/usePersistedTab'
 
 const PAGE_SIZE = 15
@@ -214,7 +213,13 @@ const blItems = ref([])
 const blHits = ref([])
 const blHitsLoading = ref(false)
 const blNewValue = ref('')
-const blSearch = ref('')
+const blSearchMap = reactive({ keyword: '', channel: '', file_pattern: '' })
+const blSearch = computed({
+  get: () => blSearchMap[blTab.value] || '',
+  set: (v) => {
+    if (blTab.value in blSearchMap) blSearchMap[blTab.value] = v
+  },
+})
 const blPage = ref(1)
 const hitStageFilter = ref('')
 const hitPage = ref(1)
@@ -228,6 +233,12 @@ const blPlaceholderMap = {
   file_pattern: '正则表达式，如：.*\\.txt$',
 }
 const blPlaceholder = computed(() => blPlaceholderMap[blTab.value] || blPlaceholderMap.keyword)
+const blSearchPlaceholderMap = {
+  keyword: '搜索关键词…',
+  channel: '搜索频道名…',
+  file_pattern: '搜索文件名正则…',
+}
+const blSearchPlaceholder = computed(() => blSearchPlaceholderMap[blTab.value] || '搜索黑名单内容…')
 const blHints = {
   keyword: '消息标题或正文命中关键词 → 整条消息丢弃（含所有链接）；内置已覆盖预告/花絮/枪版/抢先版/解说/广告/引流等，误拦可到「命中记录」放行',
   channel: '频道黑名单 → 该频道的所有消息直接忽略',
@@ -236,7 +247,7 @@ const blHints = {
 const blHint = computed(() => blHints[blTab.value] || blHints.keyword)
 const RULE_TYPE_LABEL = {
   keyword: '关键词', channel: '频道', file_pattern: '文件名正则',
-  size_limit: '分享体积下限', category: '分类',
+  min_size: '分享体积下限', size_limit: '分享体积下限', category: '分类',
 }
 const ruleTypeLabel = (t) => RULE_TYPE_LABEL[t] || t || '-'
 const stageLabel = (s) => ({ message: '消息级', share_info: '内容级' }[s] || s)
@@ -290,20 +301,42 @@ const loadBlacklist = async () => {
 }
 
 const onTabChange = () => {
-  blSearch.value = ''
   blPage.value = 1
   hitPage.value = 1
   loadBlacklist()
 }
+watch(blTab, onTabChange)
+
+watch(blSearch, () => { blPage.value = 1 })
 
 const addBlacklistItem = async () => {
-  if (!blNewValue.value.trim()) return
+  if (!blNewValue.value.trim()) {
+    alertWarning({ title: '请完善输入', message: '请输入要添加的黑名单内容' })
+    return
+  }
+  if (blTab.value === 'file_pattern') {
+    const lines = blNewValue.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
+    for (const line of lines) {
+      if (line.length > 200) {
+        blNewValue.value = ''
+        alertWarning({ title: '正则过长', message: `「${line.slice(0, 30)}…」超过 200 个字符限制` })
+        return
+      }
+      try {
+        new RegExp(line.replace(/\(\?[imsx]+\)/g, ''), 'i')
+      } catch (e) {
+        blNewValue.value = ''
+        alertWarning({ title: '正则语法错误', message: `「${line.slice(0, 30)}」语法无效：${e.message}` })
+        return
+      }
+    }
+  }
   try {
     await api.post(`/api/blacklist/${blTab.value}`, { value: blNewValue.value })
     blNewValue.value = ''
     ElMessage.success('已添加，立即生效')
     loadBlacklist()
-  } catch (e) { ElMessage.error(errMsg(e)) }
+  } catch (e) { alertWarning({ title: '添加失败', message: errMsg(e) }) }
 }
 
 const prefillKeyword = (rawText) => {

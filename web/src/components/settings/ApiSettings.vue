@@ -3,23 +3,38 @@
     <div class="section-card">
       <div class="section-title">对外 API</div>
       <el-form-item label="API Token">
-        <div class="range-row input-btn-row" style="width: 100%">
-          <el-input
-            v-model="f.api_token"
-            type="password"
-            autocomplete="new-password"
-            show-password
-            :placeholder="f.api_token === SECRET_MASK ? '已配置（保持不变即继续生效；清空并保存则关闭对外 API）' : '未设置时对外 API 关闭'"
-            clearable
-          />
-          <el-button @click="genToken">生成随机 Token</el-button>
-          <el-button
-            :disabled="!f.api_token || f.api_token === SECRET_MASK"
-            @click="copyToken"
-          >复制</el-button>
+        <SecretConfig
+          v-slot="{ save, saving, cancel, configured: isConfigured }"
+          :configured="!!f.api_token"
+          :save="saveToken"
+          inline-actions
+          @open="openToken"
+          @cancel="resetToken"
+        >
+          <div class="range-row input-btn-row" style="width: 100%">
+            <el-input
+              v-model="af.token"
+              type="password"
+              autocomplete="new-password"
+              show-password
+              placeholder="输入自定义 Token 或点击右侧生成（留空保存即关闭对外 API）"
+              clearable
+            />
+            <el-button @click="genToken">生成随机 Token</el-button>
+            <el-button :disabled="!af.token" @click="copyToken">复制</el-button>
+          </div>
+          <div class="range-row" style="width: 100%">
+            <el-button type="primary" size="small" :loading="saving" @click="save">保存</el-button>
+            <el-button v-if="isConfigured" size="small" @click="cancel">取消</el-button>
+          </div>
+        </SecretConfig>
+        <div v-if="f.api_token" class="mt8" style="width: 100%">
+          <el-button type="danger" plain size="small" :loading="disabling" @click="disableApi">
+            关闭对外 API
+          </el-button>
         </div>
-        <div class="tip" style="width: 100%">
-          留空关闭。开启后调用方携带请求头 <code>X-API-Token</code> 访问 <code>/api/ext/v1/*</code> 接口
+        <div class="tip-box mt8" style="width: 100%">
+          未配置时对外 API 处于关闭状态。开启后调用方需在请求头携带 <code>X-API-Token</code> 访问 <code>/api/ext/v1/*</code> 接口。
         </div>
       </el-form-item>
     </div>
@@ -27,9 +42,11 @@
 </template>
 
 <script setup>
+import { reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { SECRET_MASK } from '../../api'
+import { api, errMsg, SECRET_MASK } from '../../api'
 import { confirmAction } from '../../composables/confirmDialog'
+import SecretConfig from '../SecretConfig.vue'
 
 const props = defineProps({
   f: {
@@ -38,27 +55,73 @@ const props = defineProps({
   },
 })
 
+const emit = defineEmits(['syncF'])
+
+const af = reactive({ token: '' })
+const disabling = ref(false)
+
+const openToken = () => {
+  af.token = ''
+}
+
+const resetToken = () => {
+  af.token = ''
+}
+
 const genToken = async () => {
   if (props.f.api_token && !await confirmAction({
     title: '确认重新生成 API Token？',
-    message: '将覆盖当前已配置的 Token；保存设置后旧 Token 立即失效，外部调用方需同步更新。',
+    message: '保存后将覆盖当前已配置的 Token，旧 Token 立即失效，外部调用方需同步更新。',
     confirmText: '重新生成',
     danger: true,
   })) return
   const bytes = new Uint8Array(16)
   crypto.getRandomValues(bytes)
-  props.f.api_token = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
-  ElMessage.success('已生成随机 Token，点击「保存设置」后生效')
+  af.token = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+  ElMessage.success('已生成随机 Token，点击下方「保存」后生效')
 }
 
 const copyToken = async () => {
-  const val = String(props.f.api_token || '').trim()
-  if (!val || val === SECRET_MASK) return
+  const val = String(af.token || '').trim()
+  if (!val) return
   try {
     await navigator.clipboard.writeText(val)
     ElMessage.success('API Token 已复制')
   } catch {
     ElMessage.warning('复制失败，请手动复制')
+  }
+}
+
+const saveToken = async () => {
+  const val = String(af.token || '').trim()
+  try {
+    await api.put('/api/settings', { api_token: val })
+    emit('syncF', { api_token: val ? SECRET_MASK : '' })
+    af.token = ''
+    ElMessage.success(val ? 'API Token 已保存并加密隐藏' : '已关闭对外 API')
+  } catch (e) {
+    ElMessage.error(errMsg(e))
+    throw e
+  }
+}
+
+const disableApi = async () => {
+  if (!await confirmAction({
+    title: '关闭对外 API？',
+    message: '将清空当前 API Token，外部调用方将无法继续访问 /api/ext/v1/* 接口。',
+    confirmText: '确认关闭',
+    danger: true,
+  })) return
+  disabling.value = true
+  try {
+    await api.put('/api/settings', { api_token: '' })
+    emit('syncF', { api_token: '' })
+    af.token = ''
+    ElMessage.success('已关闭对外 API')
+  } catch (e) {
+    ElMessage.error(errMsg(e))
+  } finally {
+    disabling.value = false
   }
 }
 </script>

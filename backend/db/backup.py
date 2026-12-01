@@ -25,6 +25,7 @@ BACKUP_EXCLUDE_SETTINGS = {
     "bark_url",            # URL 内嵌推送 key
     "pushplus_token",
     "ntfy_token",
+    "webhook_url",         # Webhook URL 可能内嵌机器人签名/密钥
     "api_token",           # 对外 API Token
     "tmdb_api_key",
     "tg_admin_id",         # TG Bot 授权用户绑定（auth 类配置，随登录凭据一并保留）
@@ -283,6 +284,8 @@ def restore_payload(data: dict) -> dict:
                                 seen_active.add(sc)
                     elif t == "media_tasks":
                         r = _normalize_restored_media_task(r)
+                    if not r:
+                        continue
                     cols = ",".join(r.keys())
                     qs = ",".join("?" * len(r))
                     cur.execute(f"INSERT INTO {t}({cols}) VALUES({qs})", tuple(r.values()))
@@ -308,7 +311,15 @@ def restore_payload(data: dict) -> dict:
                 if k in BACKUP_KEEP_SETTINGS or is_runtime_setting_key(k):
                     continue
                 if k == "media_local_meta_dir":
-                    v = _validate_restored_meta_dir(v)
+                    raw_meta = v
+                    if isinstance(raw_meta, str):
+                        try:
+                            parsed_meta = json.loads(raw_meta)
+                            if isinstance(parsed_meta, str):
+                                raw_meta = parsed_meta
+                        except Exception:
+                            pass
+                    v = json.dumps(_validate_restored_meta_dir(raw_meta))
                 cur.execute("INSERT INTO settings VALUES(?,?)", (k, str(v)))
             for k, v in keep.items():
                 cur.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (k, v))

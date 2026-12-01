@@ -1,0 +1,427 @@
+"""媒体刮削 STRM / OpenList / Emby 联动路由与设置校验。"""
+
+import asyncio
+import time
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
+
+from backend import database as db
+from backend.api.manage._common import _like_escape
+from backend.core import transfer_gate
+from backend.worker import media_worker
+from backend.worker.media_worker import strm as media_strm
+
+router = APIRouter()
+
+
+def _valid_http_url(url: str) -> bool:
+    from urllib.parse import urlparse
+    try:
+        p = urlparse(str(url or "").strip())
+        return p.scheme.lower() in ("http", "https") and bool(p.hostname)
+    except Exception:
+        return False
+
+
+def _validate_safe_http_url(url: str, label: str, *, allow_loopback: bool = True) -> None:
+    """拦截非法协议、链路本地云元数据 IP 及未指定地址，防止 SSRF。"""
+    import ipaddress
+    from urllib.parse import urlparse
+
+    if not _valid_http_url(url):
+        raise HTTPException(400, f"{label} 须为有效的 http:// 或 https:// URL")
+    host = (urlparse(str(url or "").strip()).hostname or "").strip().lower()
+    if not allow_loopback and media_strm._is_loopback_host(url):
+        raise HTTPException(400, f"{label} 不允许指向本机回环地址")
+    if host == "0.0.0.0":
+        raise HTTPException(400, f"{label} 不允许指向未指定地址")
+    try:
+        ip = ipaddress.ip_address(host)
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+            ip = ip.ipv4_mapped
+        if ip.is_link_local or ip.is_unspecified:
+            raise HTTPException(400, f"{label} 不允许指向链路本地或元数据地址")
+        if not allow_loopback and ip.is_loopback:
+            raise HTTPException(400, f"{label} 不允许指向本机回环地址")
+    except ValueError:
+        pass
+
+
+class EmbyKeyIn(BaseModel):
+    media_emby_api_key: str
+    media_emby_url: str | None = None
+
+
+def _validate_rel_pan_path(raw: str, label: str) -> None:
+    s = str(raw or "")
+    if "\x00" in s or "\\" in s:
+        raise HTTPException(400, f"{label}不能包含空字符或反斜杠")
+    segs = [x for x in s.split("/") if x]
+    if any(x in (".", "..") for x in segs):
+        raise HTTPException(400, f"{label}不能包含 . 或 .. 路径段")
+
+
+def validate_and_normalize_strm_settings(data: dict) -> None:
+    """规范化并强校验 STRM / OpenList / Emby 联动参数。"""
+    if "media_strm_openlist_url" in data:
+        data["media_strm_openlist_url"] = media_strm.normalize_openlist_url(data["media_strm_openlist_url"] or "")
+    if "media_strm_openlist_mount" in data:
+        _validate_rel_pan_path(data["media_strm_openlist_mount"] or "", "OpenList 挂载路径")
+        data["media_strm_openlist_mount"] = media_strm.normalize_mount_prefix(data["media_strm_openlist_mount"] or "")
+    if "media_strm_pan_root" in data:
+        _validate_rel_pan_path(data["media_strm_pan_root"] or "", "115 根路径剥离")
+        data["media_strm_pan_root"] = media_strm.normalize_pan_root(data["media_strm_pan_root"] or "")
+    if "media_emby_url" in data:
+        data["media_emby_url"] = str(data["media_emby_url"] or "").strip().rstrip("/")
+    if "media_emby_api_key" in data:
+        cleaned_key = str(data["media_emby_api_key"] or "").strip()
+        if cleaned_key:
+            data["media_emby_api_key"] = cleaned_key
+        else:
+            data.pop("media_emby_api_key", None)
+
+    eff_strm_on = bool(data.get("media_strm_enabled", db.get_setting("media_strm_enabled", False)))
+    eff_ol_url = str(data.get("media_strm_openlist_url", db.get_setting("media_strm_openlist_url", "")) or "").strip()
+    eff_ol_mount = str(data.get("media_strm_openlist_mount", db.get_setting("media_strm_openlist_mount", "")) or "").strip()
+    if eff_strm_on or eff_ol_url:
+        if not _valid_http_url(eff_ol_url):
+            raise HTTPException(400, "OpenList 公网地址须为以 http:// 或 https:// 开头的有效 URL")
+        if media_strm._is_loopback_host(eff_ol_url):
+            raise HTTPException(400, "OpenList 地址不能填写 127.0.0.1 或 localhost，否则手机/电视播放器 302 后无法访问")
+        _validate_safe_http_url(eff_ol_url, "OpenList 地址", allow_loopback=False)
+    if eff_strm_on and not eff_ol_mount:
+        raise HTTPException(400, "开启本地 .strm 生成时，必须填写 OpenList 挂载路径前缀（如 /d/115媒体库）")
+
+    eff_emby_refresh = bool(data.get("media_emby_auto_refresh", db.get_setting("media_emby_auto_refresh", False)))
+    eff_emby_url = str(data.get("media_emby_url", db.get_setting("media_emby_url", "")) or "").strip()
+    eff_emby_key = str(data.get("media_emby_api_key", db.get_setting("media_emby_api_key", "")) or "").strip()
+    if eff_emby_refresh or eff_emby_url:
+        if not _valid_http_url(eff_emby_url):
+            raise HTTPException(400, "请填写有效的 Emby 服务地址（以 http:// 或 https:// 开头）")
+        _validate_safe_http_url(eff_emby_url, "Emby 服务地址", allow_loopback=True)
+        if not eff_emby_key:
+            raise HTTPException(400, "Emby API Key 为必填项，请先填写并保存 Emby API Key")
+
+
+def validate_media_schedule_settings(data: dict) -> None:
+    """严格门禁校验：开启定时整理/自动增量刮削前，校验对应总开关、TMDB 与启用规则是否就绪。"""
+    eff_org_on = bool(data.get("media_organize_enabled", db.get_setting("media_organize_enabled", False)))
+    if not eff_org_on and "media_organize_schedule_enabled" not in data:
+        data["media_organize_schedule_enabled"] = False
+    if bool(data.get("media_organize_schedule_enabled", db.get_setting("media_organize_schedule_enabled", False))):
+        if not eff_org_on:
+            raise HTTPException(400, "开启「定时整理」前，请先开启「目录整理」功能总开关")
+        org_row = db.query("SELECT count(*) c FROM media_rules WHERE enabled=1 AND organize_enabled=1", one=True)
+        if int((org_row["c"] if org_row else 0) or 0) <= 0:
+            raise HTTPException(400, "开启「定时整理」前，请先在「目录整理」中添加并启用至少 1 条整理规则")
+
+    eff_scr_on = bool(data.get("media_scrape_enabled", db.get_setting("media_scrape_enabled", False)))
+    if not eff_scr_on and "media_scrape_auto_on_new" not in data:
+        data["media_scrape_auto_on_new"] = False
+    if bool(data.get("media_scrape_auto_on_new", db.get_setting("media_scrape_auto_on_new", False))):
+        if not eff_scr_on:
+            raise HTTPException(400, "开启「新片/洗版自动增量刮削」前，请先开启「媒体刮削」功能总开关")
+        if not str(db.get_setting("tmdb_api_key", "") or "").strip():
+            raise HTTPException(400, "开启「新片/洗版自动增量刮削」前，请先在「系统设置」配置 TMDB API Key")
+        scr_row = db.query("SELECT count(*) c FROM media_rules WHERE enabled=1 AND scrape_enabled=1", one=True)
+        if int((scr_row["c"] if scr_row else 0) or 0) <= 0:
+            raise HTTPException(400, "开启「新片/洗版自动增量刮削」前，请先在「媒体刮削」中添加并启用至少 1 条刮削目录")
+
+    eff_strm_on = bool(data.get("media_strm_enabled", db.get_setting("media_strm_enabled", False)))
+    if (not eff_strm_on or not eff_scr_on) and "media_strm_auto_on_scrape" not in data:
+        data["media_strm_auto_on_scrape"] = False
+    if bool(data.get("media_strm_auto_on_scrape", db.get_setting("media_strm_auto_on_scrape", False))):
+        if not eff_strm_on:
+            raise HTTPException(400, "开启「刮削后自动增量生成 STRM」前，请先开启「STRM 生成」功能总开关")
+        if not eff_scr_on:
+            raise HTTPException(400, "开启「刮削后自动增量生成 STRM」前，请先开启「媒体刮削」功能总开关")
+        if not str(db.get_setting("tmdb_api_key", "") or "").strip():
+            raise HTTPException(400, "开启「刮削后自动增量生成 STRM」前，请先在「系统设置」配置 TMDB API Key")
+        scr_row = db.query("SELECT count(*) c FROM media_rules WHERE enabled=1 AND scrape_enabled=1", one=True)
+        if int((scr_row["c"] if scr_row else 0) or 0) <= 0:
+            raise HTTPException(400, "开启「刮削后自动增量生成 STRM」前，请先在「媒体刮削」中添加并启用至少 1 条刮削目录")
+
+
+@router.post("/emby/key")
+def save_emby_key(body: EmbyKeyIn):
+    key = str(body.media_emby_api_key or "").strip()
+    if not key:
+        raise HTTPException(400, "Emby API Key 为必填项，不能为空")
+    if body.media_emby_url is not None:
+        url = str(body.media_emby_url or "").strip().rstrip("/")
+        if url and not _valid_http_url(url):
+            raise HTTPException(400, "Emby 服务地址须为有效的 http:// 或 https:// 地址")
+        db.set_setting("media_emby_url", url)
+    db.set_setting("media_emby_api_key", key)
+    return {"ok": True, "media_emby_api_key_configured": True}
+
+
+@router.delete("/emby/key")
+def clear_emby_key():
+    db.set_setting("media_emby_api_key", "")
+    if bool(db.get_setting("media_emby_auto_refresh", False)):
+        db.set_setting("media_emby_auto_refresh", False)
+    return {"ok": True, "media_emby_api_key_configured": False}
+
+
+@router.post("/strm/rebuild")
+async def rebuild_strm_files():
+    if not await asyncio.to_thread(media_worker.is_system_running):
+        raise HTTPException(400, "系统顶部运行开关已停止，请先启动系统后再执行 STRM 生成")
+    settings = await asyncio.to_thread(media_worker.get_media_settings)
+    if not bool(settings.get("media_strm_enabled")):
+        raise HTTPException(400, "「STRM 生成」功能总开关已关闭，请先在「策略与设置」中开启")
+    base = media_strm.normalize_openlist_url(settings.get("media_strm_openlist_url") or "")
+    mount = media_strm.normalize_mount_prefix(settings.get("media_strm_openlist_mount") or "")
+    if not base or not mount:
+        raise HTTPException(400, "请先在「策略与设置」配置并保存 OpenList 公网地址与挂载路径前缀")
+    if transfer_gate.is_exclusive_busy():
+        mode = transfer_gate.get_active_mode()
+        raise HTTPException(409, f"当前有互斥任务（{mode}）正在排队或执行中，请等待结束后再执行 STRM 生成")
+    t = media_worker._ACTIVE_TASK_REF.get("strm")
+    if t and not t.done():
+        raise HTTPException(409, "STRM 生成已在执行队列中")
+    media_worker._ACTIVE_TASK_REF["strm"] = asyncio.create_task(
+        media_worker.execute_strm_rebuild_queue(trigger="manual")
+    )
+    return {"ok": True, "msg": "已发起 STRM 生成/重建：正在后台按序写入本地 .strm 文件"}
+
+
+@router.get("/strm/logs")
+def list_strm_logs(action: str = "", search: str = "", page: int = 1, page_size: int = 30):
+    where = ["1=1"]
+    params: list = []
+    if action:
+        where.append("action=?")
+        params.append(action)
+    if search.strip():
+        kw = f"%{_like_escape(search.strip()[:100])}%"
+        where.append("(title LIKE ? ESCAPE '\\' OR strm_path LIKE ? ESCAPE '\\' OR strm_url LIKE ? ESCAPE '\\' OR detail LIKE ? ESCAPE '\\')")
+        params.extend([kw, kw, kw, kw])
+    w = " AND ".join(where)
+    total = db.query(f"SELECT count(*) c FROM media_strm_logs WHERE {w}", tuple(params), one=True)["c"]
+    ps = max(10, min(100, int(page_size or 30)))
+    pg = max(1, int(page or 1))
+    rows = db.query(
+        f"SELECT * FROM media_strm_logs WHERE {w} ORDER BY id DESC LIMIT ? OFFSET ?",
+        (*params, ps, (pg - 1) * ps),
+    )
+    return {"total": total, "items": [dict(r) for r in rows]}
+
+
+@router.delete("/strm/logs")
+def clear_strm_logs():
+    db.execute("DELETE FROM media_strm_logs")
+    return {"ok": True}
+
+
+@router.get("/strm/latest-report")
+def get_latest_strm_report():
+    """返回最近一轮 STRM 生成战报（含 Emby 联动状态与按作品聚合的最多前 20 部摘要）。"""
+    rep = db.get_setting("media_strm_last_report", None)
+    if not isinstance(rep, dict) or not rep.get("batch_id"):
+        row = db.query(
+            "SELECT MAX(created_at) AS finished_at, COUNT(*) AS files_written "
+            "FROM media_strm_logs WHERE action IN ('generate','rebuild')",
+            one=True,
+        )
+        if not row or not row["finished_at"]:
+            return {"empty": True}
+        rep = {
+            "batch_id": "latest",
+            "trigger": "manual",
+            "outcome": "done",
+            "finished_at": float(row["finished_at"] or 0),
+            "elapsed_sec": 0,
+            "tasks_ok": 0,
+            "files_written": int(row["files_written"] or 0),
+            "emby_status": "disabled",
+            "total_groups": 0,
+            "groups": [],
+        }
+    return {"empty": False, **rep}
+
+
+@router.get("/organize/latest-report")
+def get_latest_organize_report():
+    """返回最近一轮目录整理战报（不论手动或定时，仅取最新一轮；附带该批次当前可撤销数）。"""
+    rep = db.get_setting("media_organize_last_report", None)
+    if not isinstance(rep, dict) or not rep.get("batch_id"):
+        row = db.query(
+            "SELECT batch_id, MAX(created_at) AS finished_at, COUNT(*) AS done "
+            "FROM organized_records WHERE (action IS NULL OR action != 'auto_move') AND batch_id != '' "
+            "GROUP BY batch_id ORDER BY MAX(id) DESC LIMIT 1",
+            one=True,
+        )
+        if not row:
+            return {"empty": True}
+        bid = str(row["batch_id"] or "")
+        rep = {
+            "batch_id": bid,
+            "trigger": "manual",
+            "outcome": "done",
+            "finished_at": float(row["finished_at"] or 0),
+            "elapsed_sec": 0,
+            "done": int(row["done"] or 0),
+            "unorganized": 0,
+            "skipped": 0,
+            "failed": 0,
+            "removed_dirs": 0,
+            "total_groups": 0,
+            "groups": [],
+        }
+    bid = str(rep.get("batch_id") or "")
+    active_cnt = 0
+    undone_cnt = 0
+    if bid:
+        st = db.query(
+            "SELECT SUM(CASE WHEN COALESCE(status,'done')='done' AND undone=0 THEN 1 ELSE 0 END) AS active_cnt, "
+            "SUM(CASE WHEN COALESCE(status,'done')='done' AND undone=1 THEN 1 ELSE 0 END) AS undone_cnt "
+            "FROM organized_records WHERE batch_id=? AND (action IS NULL OR action != 'auto_move')",
+            (bid,),
+            one=True,
+        )
+        if st:
+            active_cnt = int(st["active_cnt"] or 0)
+            undone_cnt = int(st["undone_cnt"] or 0)
+    return {
+        "empty": False,
+        **rep,
+        "active_count": active_cnt,
+        "undone_count": undone_cnt,
+    }
+
+
+@router.get("/records/paged")
+def list_organize_records_paged(
+    undone: str = "all",
+    status: str = "",
+    search: str = "",
+    page: int = 1,
+    page_size: int = 30,
+):
+    where = ["(action IS NULL OR action != 'auto_move')"]
+    params: list = []
+    st_val = str(status or "").strip()
+    if st_val == "done":
+        where.append("COALESCE(status,'done')='done' AND undone=0")
+    elif st_val == "skipped":
+        where.append("status='skipped'")
+    elif st_val == "failed":
+        where.append("status='failed'")
+    elif st_val == "undone":
+        where.append("undone=1")
+    elif undone in ("0", "1"):
+        where.append("undone=?")
+        params.append(int(undone))
+    if search.strip():
+        kw = f"%{_like_escape(search.strip()[:100])}%"
+        where.append("(orig_name LIKE ? ESCAPE '\\' OR orig_path LIKE ? ESCAPE '\\' OR dest_path LIKE ? ESCAPE '\\' OR dest_name LIKE ? ESCAPE '\\' OR note LIKE ? ESCAPE '\\')")
+        params.extend([kw, kw, kw, kw, kw])
+    w = " AND ".join(where)
+    total = db.query(f"SELECT count(*) c FROM organized_records WHERE {w}", tuple(params), one=True)["c"]
+    ps = max(10, min(100, int(page_size or 30)))
+    pg = max(1, int(page or 1))
+    rows = db.query(
+        f"SELECT * FROM organized_records WHERE {w} ORDER BY id DESC LIMIT ? OFFSET ?",
+        (*params, ps, (pg - 1) * ps),
+    )
+    return {"total": total, "items": [dict(r) for r in rows]}
+
+
+@router.get("/scrape/latest-report")
+def get_latest_scrape_report():
+    """返回最近一轮媒体刮削战报（不论手动、自动增量还是队列提交，仅取最新一轮）。"""
+    rep = db.get_setting("media_scrape_last_report", None)
+    if not isinstance(rep, dict) or not rep.get("batch_id"):
+        row = db.query(
+            "SELECT MAX(COALESCE(finished_at, updated_at, created_at)) AS finished_at, "
+            "SUM(CASE WHEN status='done' THEN 1 ELSE 0 END) AS done_cnt, "
+            "SUM(CASE WHEN status='need_confirm' THEN 1 ELSE 0 END) AS confirm_cnt, "
+            "SUM(CASE WHEN status='skipped' THEN 1 ELSE 0 END) AS skip_cnt, "
+            "SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END) AS fail_cnt "
+            "FROM media_tasks WHERE task_kind='scrape' AND status IN ('done','need_confirm','skipped','failed')",
+            one=True,
+        )
+        if not row or not row["finished_at"]:
+            return {"empty": True}
+        rep = {
+            "batch_id": "latest",
+            "trigger": "manual",
+            "mode": "scan_and_run",
+            "outcome": "done",
+            "finished_at": float(row["finished_at"] or 0),
+            "elapsed_sec": 0,
+            "done": int(row["done_cnt"] or 0),
+            "need_confirm": int(row["confirm_cnt"] or 0),
+            "skipped": int(row["skip_cnt"] or 0),
+            "failed": int(row["fail_cnt"] or 0),
+            "unscraped": int(row["skip_cnt"] or 0) + int(row["fail_cnt"] or 0),
+            "removed_dirs": 0,
+            "total_groups": 0,
+            "groups": [],
+        }
+    return {"empty": False, **rep}
+
+
+@router.get("/scrape/records")
+def list_scrape_records(status: str = "", search: str = "", page: int = 1, page_size: int = 30):
+    where = ["task_kind='scrape'"]
+    params: list = []
+    if status:
+        where.append("status=?")
+        params.append(status)
+    if search.strip():
+        kw = f"%{_like_escape(search.strip()[:100])}%"
+        where.append("(orig_name LIKE ? ESCAPE '\\' OR selected_title LIKE ? ESCAPE '\\' OR target_path LIKE ? ESCAPE '\\' OR target_name LIKE ? ESCAPE '\\')")
+        params.extend([kw, kw, kw, kw])
+    w = " AND ".join(where)
+    total = db.query(f"SELECT count(*) c FROM media_tasks WHERE {w}", tuple(params), one=True)["c"]
+    ps = max(10, min(100, int(page_size or 30)))
+    pg = max(1, int(page or 1))
+    rows = db.query(
+        f"SELECT id, status, media_type, orig_name, orig_path, target_path, target_name, "
+        f"selected_tmdb_id, selected_kind, selected_title, selected_year, select_source, "
+        f"local_meta_dir, error, created_at, updated_at, finished_at "
+        f"FROM media_tasks WHERE {w} ORDER BY id DESC LIMIT ? OFFSET ?",
+        (*params, ps, (pg - 1) * ps),
+    )
+    return {"total": total, "items": [dict(r) for r in rows]}
+
+
+_last_strm_check_at: float = 0.0
+
+
+@router.post("/strm/check")
+async def check_strm_pipeline(body: dict | None = None):
+    global _last_strm_check_at
+    now = time.monotonic()
+    if now - _last_strm_check_at < 3.0:
+        raise HTTPException(429, "自检操作过于频繁，请 3 秒后再试")
+    _last_strm_check_at = now
+    settings = await asyncio.to_thread(media_worker.get_media_settings)
+    if isinstance(body, dict):
+        saved_emby_url = str(settings.get("media_emby_url") or "").strip().rstrip("/")
+        override_emby_url = str(body.get("media_emby_url") or "").strip().rstrip("/")
+        override_emby_key = str(body.get("media_emby_api_key") or "").strip()
+        for k in ("media_strm_openlist_url", "media_emby_url"):
+            if k in body and str(body[k] or "").strip():
+                _validate_safe_http_url(
+                    str(body[k]),
+                    "OpenList 地址" if k == "media_strm_openlist_url" else "Emby 服务地址",
+                    allow_loopback=(k != "media_strm_openlist_url"),
+                )
+        # 防止覆盖 Emby 地址但未传 Key 时把已保存的 Emby Key 发送到任意目标
+        if override_emby_url and override_emby_url != saved_emby_url and not override_emby_key:
+            settings["media_emby_api_key"] = ""
+        for k in (
+            "media_strm_openlist_url",
+            "media_strm_openlist_mount",
+            "media_strm_pan_root",
+            "media_emby_url",
+            "media_emby_api_key",
+        ):
+            if k in body and str(body[k] or "").strip():
+                settings[k] = body[k]
+    return await asyncio.to_thread(media_strm.check_strm_pipeline, settings)

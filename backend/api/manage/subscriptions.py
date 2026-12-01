@@ -100,11 +100,19 @@ def list_subscriptions(_=Depends(require_user)):
             "subscription_only": bool(db.get_setting("subscription_only", False))}
 
 
+def _as_bool(v) -> bool:
+    if isinstance(v, str):
+        return v.strip().lower() not in ("", "0", "false", "no", "off")
+    return bool(v)
+
+
 @router.post("/subscriptions")
 def add_subscription(body: dict, _=Depends(require_user)):
     kw = str(body.get("keyword") or "").strip()
     if not kw:
         raise HTTPException(400, "关键词不能为空")
+    if not submod.normalize(kw):
+        raise HTTPException(400, "关键词需包含有效文字或数字")
     if len(kw) > submod.MAX_KEYWORD_LEN:
         raise HTTPException(400, f"关键词最长 {submod.MAX_KEYWORD_LEN} 字符")
     aliases = _clean_aliases(body.get("aliases"))
@@ -114,7 +122,7 @@ def add_subscription(body: dict, _=Depends(require_user)):
         raise HTTPException(400, f"订阅「{kw}」与现有订阅「{conflict['keyword']}」重复")
     tmdb_id, kind = _clean_tmdb_meta(body)
     min_quality = _clean_min_quality(body.get("min_quality"))
-    auto_dis = 1 if body.get("auto_disable_movie", True) else 0
+    auto_dis = 1 if _as_bool(body.get("auto_disable_movie", True)) else 0
     db.execute(
         "INSERT INTO subscriptions(keyword,note,aliases,exclude_keywords,tmdb_id,kind,min_quality,auto_disable_movie,created_at)"
         " VALUES(?,?,?,?,?,?,?,?,?)",
@@ -133,9 +141,12 @@ def update_subscription(sub_id: int, body: dict, _=Depends(require_user)):
     if not sub:
         raise HTTPException(404, "订阅不存在")
     row = dict(sub)
+    sets: list[str] = []
+    params: list = []
+
     if "enabled" in body:
-        db.execute("UPDATE subscriptions SET enabled=? WHERE id=?",
-                   (1 if body["enabled"] else 0, sub_id))
+        sets.append("enabled=?")
+        params.append(1 if _as_bool(body["enabled"]) else 0)
 
     new_kw = str(row.get("keyword") or "").strip()
     kw_changed = False
@@ -143,6 +154,8 @@ def update_subscription(sub_id: int, body: dict, _=Depends(require_user)):
         kw = str(body["keyword"] or "").strip()
         if not kw:
             raise HTTPException(400, "关键词不能为空")
+        if not submod.normalize(kw):
+            raise HTTPException(400, "关键词需包含有效文字或数字")
         if len(kw) > submod.MAX_KEYWORD_LEN:
             raise HTTPException(400, f"关键词最长 {submod.MAX_KEYWORD_LEN} 字符")
         kw_changed = kw != new_kw
@@ -157,28 +170,36 @@ def update_subscription(sub_id: int, body: dict, _=Depends(require_user)):
         if conflict:
             raise HTTPException(400, f"订阅「{new_kw}」与现有订阅「{conflict['keyword']}」重复")
     if kw_changed:
-        db.execute("UPDATE subscriptions SET keyword=? WHERE id=?", (new_kw, sub_id))
+        sets.append("keyword=?")
+        params.append(new_kw)
     if aliases_changed:
-        db.execute("UPDATE subscriptions SET aliases=? WHERE id=?",
-                   (json.dumps(new_aliases, ensure_ascii=False), sub_id))
+        sets.append("aliases=?")
+        params.append(json.dumps(new_aliases, ensure_ascii=False))
+
     tmdb_id, kind = _clean_tmdb_meta(body, row.get("tmdb_id"), row.get("kind") or "")
     if "tmdb_id" in body:
-        db.execute("UPDATE subscriptions SET tmdb_id=? WHERE id=?", (tmdb_id, sub_id))
+        sets.append("tmdb_id=?")
+        params.append(tmdb_id)
     if "kind" in body:
-        db.execute("UPDATE subscriptions SET kind=? WHERE id=?", (kind, sub_id))
+        sets.append("kind=?")
+        params.append(kind)
     if "min_quality" in body:
-        db.execute("UPDATE subscriptions SET min_quality=? WHERE id=?",
-                   (_clean_min_quality(body.get("min_quality")), sub_id))
+        sets.append("min_quality=?")
+        params.append(_clean_min_quality(body.get("min_quality")))
     if "exclude_keywords" in body:
         excludes = _clean_aliases(body.get("exclude_keywords"))
-        db.execute("UPDATE subscriptions SET exclude_keywords=? WHERE id=?",
-                   (json.dumps(excludes, ensure_ascii=False), sub_id))
+        sets.append("exclude_keywords=?")
+        params.append(json.dumps(excludes, ensure_ascii=False))
     if "note" in body:
-        db.execute("UPDATE subscriptions SET note=? WHERE id=?",
-                   (str(body.get("note") or "")[:200], sub_id))
+        sets.append("note=?")
+        params.append(str(body.get("note") or "")[:200])
     if "auto_disable_movie" in body:
-        db.execute("UPDATE subscriptions SET auto_disable_movie=? WHERE id=?",
-                   (1 if body.get("auto_disable_movie") else 0, sub_id))
+        sets.append("auto_disable_movie=?")
+        params.append(1 if _as_bool(body.get("auto_disable_movie")) else 0)
+
+    if sets:
+        params.append(sub_id)
+        db.execute(f"UPDATE subscriptions SET {', '.join(sets)} WHERE id=?", tuple(params))
     # 关键词变更后旧剧的进度不再适用；reset_progress 显式重置也可
     if body.get("reset_progress") or kw_changed:
         _reset_progress_sql(sub_id)

@@ -121,8 +121,10 @@ def process_message(channel: str, message_id: int, text: str,
     q_season, q_ep, q_kind = episode.parse(display_title)
     if q_ep is None:
         q_season, q_ep, q_kind = episode.parse((text or "")[:200])
-    q_ep_key = episode.canonical(q_season, q_ep, q_kind) if q_ep is not None else ""
-    # 仅在「唯一命中订阅」且识别出集标识时做同集比较：
+    q_ep_key = episode.canonical(q_season if q_season is not None else 1, q_ep, q_kind) if q_ep is not None else ""
+    if not q_ep_key and len(sub_hits) == 1 and str(sub_hits[0].get("kind") or "") == "movie":
+        q_ep_key = "MOVIE"
+    # 仅在「唯一命中订阅」且识别出集标识（或电影固定标识）时做同集/同片比较：
     # 同一部剧的不同集画质相同很常见，按订阅整体比较会把后续集数全部误判为「已有同画质」
     q_sub_id = int(sub_hits[0]["id"]) if len(sub_hits) == 1 else 0
     wash_on = bool(db.get_setting("wash_enabled", False)) and bool(
@@ -208,14 +210,31 @@ def process_message(channel: str, message_id: int, text: str,
                     elif old["status"] == "success":
                         skip_reason = (f"已有较低画质版本（{old_tag}），"
                                        "可在设置开启「洗版升级」后自动升级")
-                    elif old["status"] == "queued":
-                        db.execute(
-                            "UPDATE transfers SET status='skipped', error=?"
-                            " WHERE id=? AND status='queued'",
-                            (f"已被更高画质资源替代（{q_info['tag'] or '新版'}，"
-                             f"来源 @{channel.lstrip('@')}）", old["id"]))
-                        logstream.info("pipeline",
-                                       f"[{channel}] 队列任务 #{old['id']} 被更高画质资源替代")
+                    elif old["status"] in ("queued", "running", "submitted"):
+                        succ = db.query(
+                            "SELECT id, quality_score, quality_tag FROM transfers"
+                            " WHERE sub_id=? AND episode_key=? AND kind='share'"
+                            " AND status='success' AND quality_score>0"
+                            " ORDER BY quality_score DESC, id DESC LIMIT 1",
+                            (q_sub_id, q_ep_key), one=True)
+                        if not wash_on:
+                            if old["status"] in ("running", "submitted"):
+                                skip_reason = (f"已有在途较低画质版本（{old_tag}），"
+                                               "可在设置开启「洗版升级」后自动升级")
+                            elif succ:
+                                succ_tag = f"#{succ['id']} {succ['quality_tag'] or str(succ['quality_score']) + ' 分'}"
+                                skip_reason = (f"已有较低画质版本（{succ_tag}），"
+                                               "可在设置开启「洗版升级」后自动升级")
+                        elif succ and q_info["score"] > int(succ["quality_score"] or 0):
+                            wash_from = int(succ["id"])
+                        if not skip_reason and target and old["status"] == "queued":
+                            db.execute(
+                                "UPDATE transfers SET status='skipped', error=?"
+                                " WHERE id=? AND status='queued'",
+                                (f"已被更高画质资源替代（{q_info['tag'] or '新版'}，"
+                                 f"来源 @{channel.lstrip('@')}）", old["id"]))
+                            logstream.info("pipeline",
+                                           f"[{channel}] 队列任务 #{old['id']} 被更高画质资源替代")
 
         flag = 0 if wash_from else (1 if (increment or prev_done) else 0)
         status = "skipped" if skip_reason else ("queued" if target else "skipped")

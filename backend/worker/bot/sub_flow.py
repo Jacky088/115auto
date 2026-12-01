@@ -66,6 +66,7 @@ def _handle_sub(args: list[str]) -> str:
         for row in matched:
             db.execute("DELETE FROM subscriptions WHERE id=?", (row["id"],))
         if matched:
+            _sub.invalidate_cache()
             names = "、".join(f"「{r['keyword']}」" for r in matched[:3])
             logstream.info("subscribe", f"已通过 TG 指令删除订阅: {names}")
             return f"🗑 已删除订阅{names}"
@@ -161,9 +162,12 @@ async def sub_search_flow(client: httpx.AsyncClient, token: str,
     media, files, kept = [], {}, []  # files 必须是 dict（httpx multipart 字段名 → 内容）
     for it in cands:
         try:  # 海报经代理下载后以上传方式发给 TG（服务端通常也连不上 image.tmdb.org）
-            img = await run_ext_thread(
+            resp = await run_ext_thread(
                 lambda p=it["poster_path"]: httpx.get(
-                    f"https://image.tmdb.org/t/p/w200{p}", proxy=proxy, timeout=15).content)
+                    f"https://image.tmdb.org/t/p/w200{p}", proxy=proxy, timeout=15))
+            if resp.status_code != 200 or not resp.content:
+                continue
+            img = resp.content
         except Exception:
             continue
         i = len(kept)
@@ -181,10 +185,12 @@ async def sub_search_flow(client: httpx.AsyncClient, token: str,
     _SUB_SEARCH_CACHE[str(chat_id)] = (time.time(), kept)
 
     try:  # 相册消息：一次发齐全部海报
-        await client.post(
+        mg_resp = await client.post(
             f"https://api.telegram.org/bot{token}/sendMediaGroup",
             data={"chat_id": chat_id, "media": json.dumps(media, ensure_ascii=False)},
             files=files, timeout=60)
+        if mg_resp.status_code != 200 or not mg_resp.json().get("ok", True):
+            raise RuntimeError(f"sendMediaGroup HTTP {mg_resp.status_code}")
     except Exception:  # 相册失败退化为纯文本列表，按钮选择不受影响
         lines = [f"{_SUB_NUMS[i]} {it['name']}（{'电视剧' if it['kind'] == 'tv' else '电影'}"
                  f"{('·' + it['year']) if it['year'] else ''}）" for i, it in enumerate(kept)]

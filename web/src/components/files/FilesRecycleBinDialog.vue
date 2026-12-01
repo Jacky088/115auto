@@ -10,8 +10,8 @@
       <span class="rb-tip">支持单个或批量还原回原目录（防误删不提供彻底清空，如需清空请前往 115 网盘网页端）。</span>
       <div class="rb-actions">
         <el-button
-          v-if="rbSelected.length"
           type="primary"
+          :disabled="!rbSelected.length"
           :loading="rbReverting"
           @click="revertRecycleItems(rbSelected)"
         >
@@ -25,6 +25,7 @@
     <el-alert v-if="rbError" :title="rbError" type="error" show-icon :closable="false" class="load-alert" />
 
     <el-table
+      ref="rbTableRef"
       :data="rbItems"
       size="small"
       v-loading="rbLoading"
@@ -71,6 +72,7 @@
         layout="prev, pager, next"
         :total="rbTotal"
         :page-size="rbSize"
+        :disabled="rbLoading"
         v-model:current-page="rbPage"
         @current-change="loadRecycleBin"
       />
@@ -92,6 +94,7 @@ const props = defineProps({
 
 const emit = defineEmits(['update:modelValue', 'recovered'])
 
+const rbTableRef = ref(null)
 const rbLoading = ref(false)
 const rbReverting = ref(false)
 const rbError = ref('')
@@ -100,27 +103,44 @@ const rbTotal = ref(0)
 const rbPage = ref(1)
 const rbSize = ref(50)
 const rbSelected = ref([])
+let rbLoadSeq = 0
 
 const onSelectionChange = (rows) => {
   rbSelected.value = rows
 }
 
 const loadRecycleBin = async () => {
+  const seq = ++rbLoadSeq
   rbLoading.value = true
   rbError.value = ''
   try {
     const { data } = await api.get('/api/files/recyclebin', {
       params: { page: rbPage.value, size: rbSize.value },
     })
-    rbItems.value = data.items || []
-    rbTotal.value = data.total || 0
+    if (seq !== rbLoadSeq) return
+    const nextItems = data.items || []
+    const nextTotal = data.total || 0
+    if (rbPage.value > 1 && nextItems.length === 0 && nextTotal > 0) {
+      const targetPage = Math.max(1, Math.ceil(nextTotal / rbSize.value))
+      if (targetPage < rbPage.value) {
+        rbPage.value = targetPage
+        loadRecycleBin()
+        return
+      }
+    }
+    rbItems.value = nextItems
+    rbTotal.value = nextTotal
     rbSelected.value = []
+    rbTableRef.value?.clearSelection?.()
   } catch (e) {
+    if (seq !== rbLoadSeq) return
     rbItems.value = []
     rbTotal.value = 0
+    rbSelected.value = []
+    rbTableRef.value?.clearSelection?.()
     rbError.value = errMsg(e, '读取回收站失败')
   } finally {
-    rbLoading.value = false
+    if (seq === rbLoadSeq) rbLoading.value = false
   }
 }
 

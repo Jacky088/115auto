@@ -39,8 +39,8 @@ async def add_channel(body: dict, _=Depends(require_user)):
         raise HTTPException(400, "频道名不能为空")
     # 频道名字符集白名单：名字会内插进 t.me/s/<name> 抓取 URL，含 ?/#/空白 的名字
     # 会污染翻页参数并造成展示与实际抓取不一致
-    if not re.fullmatch(r"[0-9A-Za-z_]{1,64}", name):
-        raise HTTPException(400, "频道名仅支持字母、数字与下划线（1-64 位）")
+    if not re.fullmatch(r"(?:[0-9A-Za-z_]{1,64}|-100\d{6,20}|-\d{6,20})", name):
+        raise HTTPException(400, "频道名仅支持字母、数字、下划线或私有数字频道 ID")
     if ctype not in ("polling", "userbot"):
         raise HTTPException(400, "type 必须是 polling 或 userbot")
     if db.query("SELECT 1 FROM channels WHERE name=? COLLATE NOCASE", (name,), one=True):
@@ -86,6 +86,17 @@ def update_channel(ch_id: int, body: dict, _=Depends(require_user)):
         if not ch:
             raise HTTPException(404, "频道不存在")
         if ch["type"] != new_type:
+            import asyncio
+            from ...tg.validate import check_channel_access
+            loop = getattr(logstream, "_loop", None)
+            if loop is not None and loop.is_running():
+                res = asyncio.run_coroutine_threadsafe(
+                    check_channel_access(ch["name"], new_type), loop
+                ).result(timeout=20)
+            else:
+                res = asyncio.run(check_channel_access(ch["name"], new_type))
+            if not res.get("ok"):
+                raise HTTPException(400, f"无法切换 @{ch['name']}：{res.get('err') or '新接入方式不可访问'}")
             db.execute("UPDATE channels SET type=? WHERE id=?", (new_type, ch_id))
             db.set_setting(f"poll_fail_{ch_id}", 0)  # 类型切换后失败计数重新累计
             label = {"polling": "网页轮询", "userbot": "Userbot"}

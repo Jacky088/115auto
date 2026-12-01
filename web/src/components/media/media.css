@@ -30,28 +30,10 @@
   min-width: 0;
 }
 .media-page .step-title-wrap > div { width: 100%; }
-.media-page .step-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 3px 10px;
-  border-radius: var(--r-pill);
-  background: var(--grad-brand);
-  color: #fff;
-  font-size: var(--fs-caption);
-  font-weight: 600;
-  letter-spacing: .5px;
-  flex-shrink: 0;
-}
 .media-page .step-title {
   font-size: var(--fs-title);
   font-weight: 600;
   color: var(--saas-text-main);
-}
-.media-page .step-desc {
-  font-size: var(--fs-caption);
-  color: var(--saas-text-sub);
-  margin-top: 2px;
 }
 .media-page .step-actions, .media-page .step-ops {
   display: flex;
@@ -61,6 +43,102 @@
 }
 .media-page .step-meta {
   font-size: var(--fs-caption);
+  color: var(--saas-text-sub);
+}
+
+/* ---- 树状流水线 + 账本明细工作台 ---- */
+.media-page .media-pipeline {
+  position: relative;
+  padding-left: 30px;
+}
+.media-page .pipe-node { position: relative; margin-bottom: 14px; }
+.media-page .pipe-node:last-child { margin-bottom: 0; }
+.media-page .pipe-node:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  left: -19px;
+  transform: translateX(-50%);
+  top: 35px;
+  bottom: -27px;
+  width: 2px;
+  background: linear-gradient(to bottom, var(--el-color-primary, #256bf5), var(--saas-line));
+}
+.media-page .pipe-dot {
+  position: absolute;
+  left: -30px;
+  top: 13px;
+  width: 22px;
+  height: 22px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  background: var(--subcard-bg);
+  border: 2px solid var(--el-color-primary, #256bf5);
+  color: var(--el-color-primary, #256bf5);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1;
+}
+.media-page .pipe-box {
+  border: 1px solid var(--saas-line);
+  border-radius: 12px;
+  padding: 12px 16px;
+  background: var(--subcard-bg);
+}
+.media-page .pipe-box.pipe-ledger {
+  background: var(--el-bg-color, var(--subcard-bg));
+  padding: 14px 16px;
+}
+.media-page .pipe-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.media-page .pipe-head.has-body { margin-bottom: 10px; }
+.media-page .pipe-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-title);
+  font-weight: 600;
+  color: var(--saas-text-main);
+}
+.media-page .btn-strm {
+  --el-button-text-color: #fff;
+  --el-button-bg-color: #7c3aed;
+  --el-button-border-color: #7c3aed;
+  --el-button-hover-text-color: #fff;
+  --el-button-hover-bg-color: #8b5cf6;
+  --el-button-hover-border-color: #8b5cf6;
+  --el-button-active-bg-color: #6d28d9;
+  --el-button-active-border-color: #6d28d9;
+  --el-button-disabled-text-color: #fff;
+  --el-button-disabled-bg-color: #c4b5fd;
+  --el-button-disabled-border-color: #c4b5fd;
+}
+.media-page .feature-switch-pill.module-pill {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+.media-page .module-pill-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.media-page .module-notify-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 7px;
+  border-top: 1px dashed var(--saas-line);
+  font-size: 12px;
   color: var(--saas-text-sub);
 }
 
@@ -314,22 +392,6 @@ html.dark .media-page .no-cand-tip { color: #fbbf24; }
 }
 .media-page .cfg-card-body { padding-top: 6px; }
 .media-page .tip-inline { margin-left: 10px; font-size: var(--fs-caption); color: var(--saas-text-sub); }
-.media-page .tip-block {
-  display: block;
-  font-size: var(--fs-caption);
-  color: var(--saas-text-sub);
-  background: rgba(37, 107, 245, 0.05);
-  border: 1px dashed rgba(37, 107, 245, 0.22);
-  border-radius: var(--r-sm);
-  padding: 6px 10px;
-  margin-top: 6px;
-  line-height: 1.5;
-}
-html.dark .media-page .tip-block {
-  color: #8cb3fa;
-  background: rgba(37, 107, 245, 0.08);
-  border-color: rgba(37, 107, 245, 0.28);
-}
 .media-page .min-size-field { display: flex; flex-direction: column; width: 100%; }
 .media-page .min-size-row { display: inline-flex; align-items: center; gap: 8px; flex-wrap: nowrap; }
 .media-page .min-size-unit { font-size: var(--fs-body, 14px); color: var(--saas-text-sub); white-space: nowrap; }
@@ -527,6 +589,8 @@ html.dark .media-page .tip-block {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
   margin-bottom: 8px;
 }
 .media-page .schedule-card-title {
@@ -696,4 +760,72 @@ html.dark .media-page .schedule-mutex-note {
 @media (max-width: 420px) {
   .media-save-dock { gap: 0; padding: 8px; }
   .media-save-dock .dock-hint { display: none; }
+}
+
+/* 「策略与设置」桌面端双列瀑布流自适应（与系统设置卡片风格一致，消除行高空白） */
+.media-page .cfg-cards-grid {
+  column-count: 2;
+  column-gap: 16px;
+  margin-bottom: 16px;
+}
+.media-page .cfg-cards-grid > .section-card {
+  display: inline-block;
+  width: 100%;
+  border: 1px solid var(--saas-line);
+  border-radius: 12px;
+  padding: 0 20px 12px;
+  margin-bottom: 16px;
+  background: var(--subcard-bg);
+  overflow: hidden;
+  break-inside: avoid;
+  vertical-align: top;
+  box-sizing: border-box;
+}
+.media-page .cfg-cards-grid > .section-card .section-title {
+  margin: 0 -20px 16px;
+  padding: 12px 20px;
+  background: var(--subcard-head-bg);
+  border-bottom: 1px solid var(--saas-line);
+  font-weight: 700;
+  font-size: var(--fs-body);
+  line-height: 1.35;
+  color: var(--saas-text-main);
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.media-page .cfg-cards-grid > .section-card .section-title::before {
+  content: "";
+  width: 4px;
+  height: 15px;
+  border-radius: 2px;
+  background: var(--grad-brand);
+  flex-shrink: 0;
+}
+.media-page .cfg-settings-form .el-form-item {
+  margin-bottom: 14px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--saas-line);
+}
+.media-page .cfg-settings-form .el-form-item:last-child {
+  margin-bottom: 6px;
+  padding-bottom: 0;
+  border-bottom: none;
+}
+.media-page .cfg-settings-form .el-form-item__label {
+  font-weight: 600;
+  font-size: 13.5px;
+  color: var(--saas-text-main);
+  line-height: 1.4;
+  height: auto;
+  margin-bottom: 8px;
+  padding-right: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+}
+@media (max-width: 1120px) {
+  .media-page .cfg-cards-grid {
+    column-count: 1;
+  }
 }

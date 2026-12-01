@@ -25,11 +25,19 @@ def _format_backup_stats_text(stats: dict) -> str:
     )
 
 
+_MAX_BACKUP_UPLOAD_BYTES = 64 * 1024 * 1024
+
+
 async def _read_backup_request(request: Request) -> dict:
     """从请求体解析备份（同时兼容 JSON 与 .json.gz / .zip 原始字节上传）。"""
     from urllib.parse import unquote
 
-    raw = await request.body()
+    buf = bytearray()
+    async for chunk in request.stream():
+        buf.extend(chunk)
+        if len(buf) > _MAX_BACKUP_UPLOAD_BYTES:
+            raise HTTPException(413, "备份文件体积过大（上限 64 MB），整机迁移包请使用 .zip 迁移包通道")
+    raw = bytes(buf)
     fname = unquote(request.headers.get("x-backup-filename", "") or "")
     try:
         return db.parse_backup_bytes(raw, filename=fname)
@@ -129,6 +137,18 @@ async def backup_local_list(_=Depends(require_user)):
     return await asyncio.to_thread(_scan)
 
 
+def _is_migration_zip(p: Path) -> bool:
+    """流式检测 .zip 文件是否为整机迁移包（含 manifest.json），避免大包整文件读入内存。"""
+    if not p.name.lower().endswith(".zip"):
+        return False
+    import zipfile
+    try:
+        with zipfile.ZipFile(p, "r") as zf:
+            return "manifest.json" in zf.namelist()
+    except Exception:
+        return p.stat().st_size > _MAX_BACKUP_UPLOAD_BYTES
+
+
 @router.post("/backup/local/preview")
 async def backup_local_preview(
     filename: str = Query(..., description="本地备份文件名"),
@@ -136,23 +156,25 @@ async def backup_local_preview(
 ):
     """只读校验并预览指定的本地备份文件。"""
     p = _resolve_safe_local_backup(filename)
+    if _is_migration_zip(p):
+        import shutil
+        import tempfile
+        from ...core import migration_bundle
+        stage_dir = Path(tempfile.mkdtemp(dir=migration_bundle.tmp_backup_root(), prefix="loc_prev_"))
+        try:
+            info = await asyncio.to_thread(migration_bundle.inspect_migration_bundle, p, stage_dir)
+            return {"ok": True, "filename": p.name, "summary": info.get("counts", {})}
+        except ValueError as e2:
+            raise HTTPException(400, f"解析迁移包失败：{e2}") from e2
+        finally:
+            shutil.rmtree(stage_dir, ignore_errors=True)
+    if p.stat().st_size > _MAX_BACKUP_UPLOAD_BYTES:
+        raise HTTPException(400, "备份文件体积过大，无法解析")
     raw = await asyncio.to_thread(p.read_bytes)
     try:
         data = db.parse_backup_bytes(raw, filename=p.name)
         return {"ok": True, "filename": p.name, "summary": db.backup_counts(data)}
     except ValueError as e:
-        if p.name.lower().endswith(".zip"):
-            import shutil
-            import tempfile
-            from ...core import migration_bundle
-            stage_dir = Path(tempfile.mkdtemp(dir=migration_bundle.tmp_backup_root(), prefix="loc_prev_"))
-            try:
-                info = await asyncio.to_thread(migration_bundle.inspect_migration_bundle, p, stage_dir)
-                return {"ok": True, "filename": p.name, "summary": info.get("counts", {})}
-            except ValueError as e2:
-                raise HTTPException(400, f"解析迁移包失败：{e2}") from e2
-            finally:
-                shutil.rmtree(stage_dir, ignore_errors=True)
         raise HTTPException(400, f"解析备份文件失败：{e}") from e
 
 
@@ -168,16 +190,21 @@ async def backup_local_restore(
         raise HTTPException(400, str(e)) from e
 
     p = _resolve_safe_local_backup(filename)
-    raw = await asyncio.to_thread(p.read_bytes)
-    try:
-        data = db.parse_backup_bytes(raw, filename=p.name)
-        stats = await asyncio.to_thread(db.restore_payload, data)
-    except ValueError as e:
-        if p.name.lower().endswith(".zip"):
-            from ...core import migration_bundle
+    if _is_migration_zip(p):
+        from ...core import migration_bundle
+        try:
             res = await migration_bundle.apply_migration_bundle(p, restore_credentials=False, restore_meta=True)
-            stats = res.get("counts", {})
-        else:
+        except ValueError as e2:
+            raise HTTPException(400, f"恢复迁移包失败：{e2}") from e2
+        stats = res.get("counts", {})
+    else:
+        if p.stat().st_size > _MAX_BACKUP_UPLOAD_BYTES:
+            raise HTTPException(400, "备份文件体积过大，无法解析")
+        raw = await asyncio.to_thread(p.read_bytes)
+        try:
+            data = db.parse_backup_bytes(raw, filename=p.name)
+            stats = await asyncio.to_thread(db.restore_payload, data)
+        except ValueError as e:
             raise HTTPException(400, str(e)) from e
 
     logstream.info("system", f"已从本地备份恢复数据（{p.name}）：{_format_backup_stats_text(stats)}")

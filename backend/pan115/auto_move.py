@@ -144,13 +144,19 @@ def move_matched_files_for_rule(source_dir: str, target_dir: str,
             }
         return count, items
 
-    target_cid = _pan().mkdirs(target_dir)
-    if target_cid is None:
-        raise RuntimeError(f"无法获取或创建目标目录: {target_dir}")
+    if dry_run:
+        target_cid = _pan().resolve_dir_cid(target_dir)
+        source_cid = _pan().resolve_dir_cid(source_dir)
+        if not source_cid or (mode == "library" and not target_cid):
+            return _result(0, [])
+    else:
+        target_cid = _pan().mkdirs(target_dir)
+        if target_cid is None:
+            raise RuntimeError(f"无法获取或创建目标目录: {target_dir}")
 
-    source_cid = _pan().mkdirs(source_dir)
-    if source_cid is None:
-        raise RuntimeError(f"无法获取源目录: {source_dir}")
+        source_cid = _pan().mkdirs(source_dir)
+        if source_cid is None:
+            raise RuntimeError(f"无法获取源目录: {source_dir}")
 
     if mode == "exact" and source_cid == target_cid:
         logstream.info("auto_move", f"精确模式下源目录与目标目录相同「{target_dir}」，无需移动")
@@ -161,6 +167,8 @@ def move_matched_files_for_rule(source_dir: str, target_dir: str,
     entries_cache: dict[int, list[dict]] = scan_cache.setdefault("dir_entries", {}) if scan_cache is not None else {}
 
     def cached_list_entries(cid: int, limit: int = 2000, sleep_sec: float = 0.0) -> list[dict]:
+        if not cid:
+            return []
         if cid in entries_cache:
             return entries_cache[cid]
         if sleep_sec > 0 and pace > 0:
@@ -439,9 +447,14 @@ def move_matched_files_for_rule(source_dir: str, target_dir: str,
         else:
             norm_name = normalize_title(fname, fuzzy_t2s=fuzzy_t2s)
             matched_drama = None
-            # 第一轮：优先精确匹配完整体关键词（如 doctorx白色黑手党时代 命中）
+            # 第一轮：优先精确匹配完整体关键词（纯英文短词 <4 字符要求词边界，防 it/up/her 误匹配）
             for dt in drama_targets:
-                if dt["norm_kw"] in norm_name:
+                kw_n = dt["norm_kw"]
+                if not _CHINESE_CHAR_RE.search(dt["kw"]) and len(kw_n) < 4:
+                    if re.search(rf"(?<![0-9a-z]){re.escape(kw_n)}(?![0-9a-z])", fname_lower):
+                        matched_drama = dt
+                        break
+                elif kw_n in norm_name:
                     matched_drama = dt
                     break
             # 第二轮：若完整体未命中，回落比对纯中文主体（如发布组仅写 白色黑手党时代 时命中）
@@ -500,8 +513,9 @@ def move_matched_files_for_rule(source_dir: str, target_dir: str,
                 dedup_skip_cnt += 1
                 continue
 
-        # 按季集防重：同剧目标（剧集根目录 + 对应季目录）已有相同季集视频时跳过不同命名版本
-        ep_keys = extract_episode_keys(fname, folder_hint=f.get("_parent_folder_name", "")) if dedup_ep else []
+        # 按季集防重：外挂字幕不参与季集去重（避免被同集大体积视频淘汰），仅对视频生效
+        is_sub_file = ext in (".srt", ".ass", ".ssa", ".vtt", ".sub", ".idx", ".sup")
+        ep_keys = extract_episode_keys(fname, folder_hint=f.get("_parent_folder_name", "")) if (dedup_ep and not is_sub_file) else []
         if dedup_ep and ep_keys:
             existing_eps = set(get_dir_episode_keys(drama_cid, ""))
             if final_dest_cid != drama_cid:
@@ -642,7 +656,9 @@ def move_matched_files_for_rule(source_dir: str, target_dir: str,
             try:
                 resp = _pan().pan_call(client.fs_move, ids, pid=dest_cid)
                 if not resp.get("state"):
-                    msg = resp.get("error", "") or resp.get("msg", "") or str(resp)[:200]
+                    err = str(resp.get("error") or resp.get("msg") or "").strip()
+                    errno = resp.get("errno") or resp.get("errNo") or resp.get("code") or ""
+                    msg = f"{err} (errno={errno})".strip() if errno else (err or str(resp)[:200])
                     _pan().note_115_error(msg)
                     raise _pan().Pan115Error(f"移动文件被 115 拒绝: {msg}")
                 moved_count += len(ids)

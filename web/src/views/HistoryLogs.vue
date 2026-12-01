@@ -7,14 +7,15 @@
           <el-tag size="small" class="count-tag">共 {{ total }} 条日志</el-tag>
           <span class="tip">系统自动保留最近 7 天日志，到期自动清理</span>
         </div>
-        <el-button @click="exportTxt">导出当天全部日志</el-button>
+        <el-button @click="exportTxt">{{ selDate ? '导出当天全部日志' : '导出近 7 天全部日志' }}</el-button>
       </div>
     </template>
 
     <!-- 按天选择 -->
     <div class="day-chips" v-loading="daysLoading">
       <div v-for="d in days" :key="d.d" class="day-chip" :class="{ active: d.d === selDate }"
-           @click="pickDay(d.d)">
+           role="button" tabindex="0" :aria-pressed="d.d === selDate"
+           @click="pickDay(d.d)" @keydown.enter="pickDay(d.d)" @keydown.space.prevent="pickDay(d.d)">
         <div class="d-name">
           {{ dayLabel(d.d) }}
           <span v-if="d.err" class="d-badge err">错误 {{ d.err }}</span>
@@ -33,13 +34,13 @@
     <!-- 筛选 -->
     <div class="toolbar filter-toolbar" style="margin-top: 14px">
       <div class="filter-selects">
-        <el-select v-model="filter.level" clearable placeholder="级别" class="filter-level" fit-input-width @change="loadFromFirstPage">
+        <el-select v-model="filter.level" clearable placeholder="级别" class="filter-level" @change="loadFromFirstPage">
           <el-option label="信息" value="info" />
           <el-option label="警告" value="warn" />
           <el-option label="错误" value="error" />
         </el-select>
-        <el-select v-model="filter.module" clearable filterable placeholder="模块" class="filter-module" fit-input-width @change="loadFromFirstPage">
-          <el-option v-for="m in modules" :key="m" :label="m" :value="m" />
+        <el-select v-model="filter.module" clearable filterable placeholder="模块" class="filter-module" @change="loadFromFirstPage">
+          <el-option v-for="m in modules" :key="m" :label="moduleLabel(m)" :value="m" />
         </el-select>
       </div>
       <div class="filter-search-row">
@@ -52,20 +53,20 @@
       </div>
     </div>
 
-    <el-table :data="items" size="small" v-loading="loading">
+    <el-table :data="items" size="small" v-loading="loading" class="pc-only-table">
       <template #empty>
         <el-empty :image-size="60" description="暂无符合条件的日志记录" />
       </template>
-      <el-table-column label="时间" width="160">
-        <template #default="{ row }">{{ fmtTime(row.created_at) }}</template>
+      <el-table-column label="时间" width="165">
+        <template #default="{ row }">{{ fmtDateTimeSec(row.created_at) }}</template>
       </el-table-column>
       <el-table-column label="级别" width="80">
         <template #default="{ row }">
           <el-tag :type="levelTag(row.level)" size="small">{{ levelLabel[row.level] || row.level }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column prop="module" label="模块" width="110">
-        <template #default="{ row }"><span class="mono">{{ row.module }}</span></template>
+      <el-table-column prop="module" label="模块" width="115">
+        <template #default="{ row }"><span>{{ moduleLabel(row.module) }}</span></template>
       </el-table-column>
       <el-table-column label="内容" min-width="480">
         <template #default="{ row }">
@@ -73,6 +74,17 @@
         </template>
       </el-table-column>
     </el-table>
+
+    <div class="mobile-card-list" v-loading="loading">
+      <el-empty v-if="!loading && !items.length" :image-size="56" description="暂无符合条件的日志记录" />
+      <div v-for="row in items" :key="row.id || row.created_at + row.message" class="m-card-item">
+        <div class="m-card-head">
+          <el-tag :type="levelTag(row.level)" size="small">{{ levelLabel[row.level] || row.level }}</el-tag>
+          <span class="m-card-meta">{{ moduleLabel(row.module) }} · {{ fmtDateTimeSec(row.created_at) }}</span>
+        </div>
+        <div class="m-card-sub" style="font-family: var(--font-family-mono)">{{ row.message }}</div>
+      </div>
+    </div>
 
     <el-pagination class="log-pager" style="margin-top: 14px; justify-content: flex-end"
                    layout="total, sizes, prev, pager, next, jumper"
@@ -86,12 +98,41 @@
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Search } from '@element-plus/icons-vue'
-import { api, errMsg, fmtTime } from '../api'
+import { api, errMsg, fmtDateTimeSec } from '../api'
 
 const days = ref([])
 const daysLoading = ref(false)
 const selDate = ref('')
 const modules = ref([])
+const MODULE_LABELS = {
+  system: '系统',
+  transfer: '频道转存',
+  polling: '网页轮询',
+  userbot: 'TG 客户端',
+  pipeline: '消息处理',
+  resolver: '链接解析',
+  backfill: '缺口补漏',
+  subscribe: '订阅追剧',
+  offline: '云下载',
+  115: '115 网盘',
+  auto_move: '分流归档',
+  organize: '目录整理',
+  scrape: '媒体刮削',
+  strm: 'STRM / Emby',
+  dedupe: '重复清理',
+  scan: '目录扫描',
+  rules: '匹配规则',
+  blacklist: '黑名单',
+  channels: '频道管理',
+  database: '数据库',
+  wizard: '初始化向导',
+  backup: '备份迁移',
+  webdav: 'WebDAV',
+  notify: '消息通知',
+  health: '健康巡检',
+  auth: '登录认证',
+}
+const moduleLabel = (m) => MODULE_LABELS[m] || m
 const items = ref([])
 const total = ref(0)
 const page = ref(1)
@@ -116,17 +157,19 @@ const dayLabel = (d) => {
   return d.slice(5)
 }
 
-const loadDays = async () => {
-  daysLoading.value = true
+const loadDays = async (silent = false) => {
+  if (!silent) daysLoading.value = true
   try {
     days.value = (await api.get('/api/logs/days')).data
     if (!selDate.value && days.value.length) {
       selDate.value = days.value[0].d
     }
+    return true
   } catch (e) {
-    ElMessage.error(errMsg(e))
+    if (!silent) ElMessage.error(errMsg(e))
+    return false
   } finally {
-    daysLoading.value = false
+    if (!silent) daysLoading.value = false
   }
 }
 
@@ -134,6 +177,7 @@ const pickDay = (d) => {
   selDate.value = d
   page.value = 1
   load()
+  loadDays(true)
 }
 
 let loadSeq = 0
@@ -171,7 +215,7 @@ const exportTxt = async () => {
     URL.revokeObjectURL(url)
   } catch (e) {
     // blob 响应的错误信息也是 blob
-    let msg = '导出失败'
+    let msg = errMsg(e, '导出失败')
     if (e.response?.data instanceof Blob) {
       try { msg = JSON.parse(await e.response.data.text()).detail || msg } catch { /* keep */ }
     }
@@ -180,11 +224,11 @@ const exportTxt = async () => {
 }
 
 onMounted(async () => {
-  await loadDays()
+  const daysOk = await loadDays()
   try {
     modules.value = (await api.get('/api/logs/modules')).data
   } catch { /* 模块列表加载失败不阻塞日志主表，筛选下拉降级为空 */ }
-  load()
+  if (daysOk) load()
 })
 </script>
 

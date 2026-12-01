@@ -15,8 +15,14 @@ def _blacklist() -> dict:
         rows = db.query("SELECT * FROM blacklist")
         data: dict[str, list] = {"channel": [], "keyword": [], "file_pattern": []}
         for r in rows:
-            if r["type"] in data:
-                data[r["type"]].append(r["value"])
+            t = r["type"]
+            if t == "file_pattern":
+                try:
+                    data[t].append((r["value"], re.compile(r["value"], re.IGNORECASE)))
+                except re.error:
+                    continue
+            elif t in data:
+                data[t].append(r["value"])
         _cache = (data, now)
     return _cache[0]
 
@@ -58,12 +64,9 @@ def check_files(file_names: list[str], total_size: int) -> tuple[bool, str, str]
     """分享内容检查：文件名正则 + 体积下限。返回 (blocked, rule_type, rule_value)。"""
     pats = _blacklist()["file_pattern"]
     for name in file_names:
-        for pat in pats:
-            try:
-                if re.search(pat, name, re.IGNORECASE):
-                    return True, "file_pattern", pat
-            except re.error:
-                continue
+        for pat, rx in pats:
+            if rx.search(name):
+                return True, "file_pattern", pat
     try:
         min_size_gb = float(db.get_setting("min_size_gb", 0.2) or 0)
     except (TypeError, ValueError):
@@ -77,5 +80,5 @@ def record_hit(channel, message_id, text, share_code, rule_type, rule_value, sta
     db.execute(
         "INSERT INTO blacklist_hits(channel,message_id,text,share_code,rule_type,rule_value,stage,created_at)"
         " VALUES(?,?,?,?,?,?,?,?)",
-        (channel, message_id, (text or "")[:500], share_code or "", rule_type, rule_value, stage, time.time()),
+        (channel, message_id, (text or "")[:2000], share_code or "", rule_type, rule_value, stage, time.time()),
     )

@@ -43,15 +43,29 @@ const stopTimer = () => {
   }
 }
 
+const calcRemain = () => {
+  const until = Number(props.risk?.cooldown_until || 0)
+  if (until > 0) return Math.max(0, Math.ceil(until - Date.now() / 1000))
+  return Math.max(0, Number(props.risk?.cooldown_remaining_sec) || 0)
+}
+
 watch(
-  () => props.risk?.cooldown_remaining_sec,
-  (v) => {
-    remain.value = Math.max(0, Number(v) || 0)
+  () => [props.risk?.cooldown_remaining_sec, props.risk?.cooldown_until, props.risk?.cooling],
+  () => {
+    remain.value = calcRemain()
     stopTimer()
     if (remain.value > 0) {
+      let emittedZero = false
       timer = setInterval(() => {
-        if (remain.value > 0) remain.value -= 1
-        else stopTimer()
+        const next = props.risk?.cooldown_until ? calcRemain() : Math.max(0, remain.value - 1)
+        remain.value = next
+        if (next <= 0) {
+          stopTimer()
+          if (!emittedZero && props.risk?.cooling) {
+            emittedZero = true
+            emit('recovered', null)
+          }
+        }
       }, 1000)
     }
   },
@@ -72,10 +86,10 @@ const probeNow = async () => {
     const { data } = await api.post('/api/system/115/probe')
     if (data.ok) {
       ElMessage.success(data.msg || '115 接口已恢复')
-      emit('recovered')
+      emit('recovered', data.risk || null)
     } else {
       ElMessage.warning(data.msg || '暂未恢复，请稍后再试')
-      emit('recovered')
+      emit('recovered', data.risk || null)
     }
   } catch (e) {
     ElMessage.error(errMsg(e))

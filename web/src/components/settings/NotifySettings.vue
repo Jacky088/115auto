@@ -51,7 +51,7 @@
         </SecretConfig>
       </el-form-item>
       <el-form-item label="直发链接格式">
-        <div class="tip" style="width: 100%">
+        <div class="tip-box" style="width: 100%">
           直发 Bot 需带指令头（分类可省略，省略时自动匹配或走「未分类动作」；分类名须与「转存整理」页一致）：<br />
           <code>转存 [分类] &lt;115 分享链接&gt;</code> → 进入分享转存队列<br />
           <code>云下载 [分类] &lt;磁力/电驴链接&gt;</code> → 进入云下载队列
@@ -265,8 +265,20 @@
 import { onBeforeUnmount, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api, errMsg, saveOk, SECRET_MASK } from '../../api'
+import { alertWarning } from '../../composables/confirmDialog'
 import { useCooldown } from '../../composables/useCooldown'
 import SecretConfig from '../SecretConfig.vue'
+
+function isValidHttpUrl(raw) {
+  const s = String(raw || '').trim()
+  if (!/^https?:\/\//i.test(s)) return false
+  try {
+    const u = new URL(s)
+    return (u.protocol === 'http:' || u.protocol === 'https:') && !!u.hostname
+  } catch {
+    return false
+  }
+}
 
 const props = defineProps({
   f: {
@@ -328,12 +340,18 @@ const saveNotify = async () => {
 const openBark = () => { bf.url = '' }
 const resetBark = () => { bf.url = '' }
 const saveBark = async () => {
-  if (!bf.url.trim()) {
+  const url = bf.url.trim()
+  if (!url) {
     ElMessage.error('请填写 Bark 推送 URL')
     throw new Error('invalid')
   }
+  if (!isValidHttpUrl(url)) {
+    bf.url = ''
+    await alertWarning({ title: 'Bark 地址不合规', message: '请填写有效的 http:// 或 https:// Bark 推送地址。' })
+    throw new Error('invalid')
+  }
   try {
-    await api.put('/api/settings', { bark_url: bf.url.trim() })
+    await api.put('/api/settings', { bark_url: url })
     emit('sync-f', { bark_url: SECRET_MASK })
     saveOk('Bark 配置已保存', '已即时生效')
   } catch (e) {
@@ -359,16 +377,26 @@ const savePushPlus = async () => {
   }
 }
 
-const openNtfy = () => { tf.url = ''; tf.token = '' }
+const openNtfy = () => { tf.url = props.f.ntfy_url || ''; tf.token = '' }
 const resetNtfy = () => { tf.url = ''; tf.token = '' }
 const saveNtfy = async () => {
-  if (!tf.url.trim()) {
+  const url = tf.url.trim()
+  if (!url) {
     ElMessage.error('请填写 ntfy 主题 URL')
     throw new Error('invalid')
   }
+  if (!isValidHttpUrl(url)) {
+    tf.url = ''
+    await alertWarning({ title: 'ntfy 地址不合规', message: '请填写有效的 http:// 或 https:// ntfy 主题地址。' })
+    throw new Error('invalid')
+  }
   try {
-    await api.put('/api/settings', { ntfy_url: tf.url.trim(), ntfy_token: tf.token.trim() })
-    emit('sync-f', { ntfy_url: tf.url.trim(), ntfy_token: tf.token.trim() ? SECRET_MASK : '' })
+    const payload = { ntfy_url: url }
+    if (tf.token.trim()) payload.ntfy_token = tf.token.trim()
+    await api.put('/api/settings', payload)
+    const synced = { ntfy_url: url }
+    if (tf.token.trim()) synced.ntfy_token = SECRET_MASK
+    emit('sync-f', synced)
     saveOk('ntfy 配置已保存', '已即时生效')
   } catch (e) {
     ElMessage.error(errMsg(e))
@@ -383,13 +411,29 @@ const openWebhook = () => {
 }
 const resetWebhook = openWebhook
 const saveWebhook = async () => {
-  if (!wf.url.trim()) {
+  const url = wf.url.trim()
+  if (!url) {
     ElMessage.error('请填写 Webhook 地址')
     throw new Error('invalid')
   }
+  if (!isValidHttpUrl(url)) {
+    wf.url = ''
+    await alertWarning({ title: 'Webhook 地址不合规', message: '请填写有效的 http:// 或 https:// Webhook 地址。' })
+    throw new Error('invalid')
+  }
+  const tpl = wf.template.trim()
+  if (tpl) {
+    try {
+      JSON.parse(tpl.replace(/\{\{(title|message)\}\}/g, 'test'))
+    } catch {
+      wf.template = ''
+      ElMessage.error('自定义 JSON 模板格式不合法，请检查括号与引号')
+      throw new Error('invalid')
+    }
+  }
   try {
     await api.put('/api/settings', {
-      webhook_url: wf.url.trim(),
+      webhook_url: url,
       webhook_preset: wf.preset || 'wecom',
       webhook_template: wf.template.trim(),
     })

@@ -25,6 +25,7 @@ def _init_db():
     db.init()
     db.execute("DELETE FROM dedupe_rules")
     db.execute("DELETE FROM dedupe_records")
+    db.set_setting("media_dedupe_enabled", True)
     yield
 
 

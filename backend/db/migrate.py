@@ -46,6 +46,10 @@ def _migrate(conn=None):
     ocols = {r["name"] for r in conn.execute("PRAGMA table_info(organized_records)")}
     if "undo_note" not in ocols:
         conn.execute("ALTER TABLE organized_records ADD COLUMN undo_note TEXT DEFAULT ''")
+    if "status" not in ocols:
+        conn.execute("ALTER TABLE organized_records ADD COLUMN status TEXT NOT NULL DEFAULT 'done'")
+    if "note" not in ocols:
+        conn.execute("ALTER TABLE organized_records ADD COLUMN note TEXT NOT NULL DEFAULT ''")
     # 整理规则的媒体类型（movie 规则跳过带集数标识文件，解两库同名错位归档）
     # 与云下载目录模式（按父目录名匹配，仅云下载目录的规则可开启）
     acols = {r["name"] for r in conn.execute("PRAGMA table_info(auto_move_rules)")}

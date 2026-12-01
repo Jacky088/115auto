@@ -147,7 +147,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api, errMsg, fmtClock, fmtSize, fmtTime, saveOk } from '../../api'
-import { confirmAction } from '../../composables/confirmDialog'
+import { alertWarning, confirmAction } from '../../composables/confirmDialog'
 import { useCooldown } from '../../composables/useCooldown'
 import WebDAVRestoreDialog from './WebDAVRestoreDialog.vue'
 
@@ -236,7 +236,6 @@ const startEdit = () => {
   form.password = ''
   testedOk.value = false
   editing.value = true
-  emit('status-changed', davReady.value)
 }
 
 const cancelEdit = () => {
@@ -244,10 +243,36 @@ const cancelEdit = () => {
   loadConfig()
 }
 
+const isValidHttpUrl = (val) => {
+  try {
+    const u = new URL(String(val || '').trim())
+    return (u.protocol === 'http:' || u.protocol === 'https:') && Boolean(u.hostname)
+  } catch {
+    return false
+  }
+}
+
+const hasBadRootDir = (val) => {
+  const s = String(val || '').trim()
+  if (!s) return false
+  if (s.includes('\\') || s.includes('\0')) return true
+  return s.split('/').some((seg) => seg === '.' || seg === '..')
+}
+
 const testWebDAV = async () => {
   if (testing.value || testCooldown.value > 0) return
   if (!form.url || !form.username) {
-    ElMessage.warning('请先填写 WebDAV 服务地址与用户名')
+    alertWarning({ title: '请先完善配置', message: '请先填写 WebDAV 服务地址与用户名' })
+    return
+  }
+  if (!isValidHttpUrl(form.url)) {
+    form.url = ''
+    alertWarning({ title: 'WebDAV 地址不合规', message: '请输入以 http:// 或 https:// 开头的有效 WebDAV 服务地址' })
+    return
+  }
+  if (hasBadRootDir(form.root_dir)) {
+    form.root_dir = ''
+    alertWarning({ title: '远端目录不合规', message: '远端备份目录不能包含反斜杠、. 或 .. 路径段' })
     return
   }
   testing.value = true
@@ -313,7 +338,7 @@ const testSavedWebDAV = async () => {
 
 const saveWebDAV = async () => {
   if (!testedOk.value) {
-    ElMessage.warning('请先点击「测试连接」验证权限通过后方可保存（更换配置同理）')
+    alertWarning({ title: '请先测试连接', message: '请先点击「测试连接」验证权限通过后方可保存（更换配置同理）' })
     return
   }
   saving.value = true
@@ -361,7 +386,7 @@ const handleClear = async () => {
 
 const exportToWebDAV = async (bundleOpt) => {
   if (!davReady.value) {
-    ElMessage.warning('请先在下方配置 WebDAV 并测试连接成功后再执行备份')
+    alertWarning({ title: 'WebDAV 未就绪', message: '请先在下方配置 WebDAV 并测试连接成功后再执行备份' })
     return
   }
   let password = ''
@@ -377,9 +402,9 @@ const exportToWebDAV = async (bundleOpt) => {
           inputPlaceholder: '请输入当前 Web 登录密码',
         },
       )
-      password = (res?.value || '').trim()
+      password = String(res?.value || '')
       if (!password) {
-        ElMessage.warning('请输入当前登录密码后再导出含凭据迁移包')
+        alertWarning({ title: '需要登录密码', message: '请输入当前登录密码后再导出含凭据迁移包' })
         return
       }
     }

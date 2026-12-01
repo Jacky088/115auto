@@ -46,6 +46,12 @@ _last_force_status: tuple[float, dict] | None = None
 _status_lock = threading.Lock()
 
 
+def _invalidate_force_status() -> None:
+    global _last_force_status
+    with _status_lock:
+        _last_force_status = None
+
+
 @router.get("/account/115/status")
 def status_115(force: bool = False, _=Depends(require_user)):
     global _last_force_status
@@ -96,14 +102,20 @@ def qrcode_poll(body: dict, _=Depends(require_user)):
     try:
         result = pan.qrcode_poll(token)
         if result["status"] == 2:  # 已确认 → 取 cookie
+            from .. import config
+            pre_mtime = config.COOKIE_FILE.stat().st_mtime if config.COOKIE_FILE.exists() else None
             try:
-                return {"status": 2, **pan.qrcode_finish(str(token["uid"]),
-                                                         str(body.get("app") or "alipaymini"))}
+                res = {"status": 2, **pan.qrcode_finish(str(token["uid"]),
+                                                      str(body.get("app") or "alipaymini"))}
+                _invalidate_force_status()
+                return res
             except Exception as e:
-                # cookie 已被其他请求先行取得（如双端同时登录）也视为成功
-                from .. import config
+                # 仅当本次并发扫码新写入/更新了 cookie 文件时才视为成功，避免误判重登前的旧文件
                 if config.COOKIE_FILE.exists():
-                    return {"status": 2, "ok": True}
+                    post_mtime = config.COOKIE_FILE.stat().st_mtime
+                    if pre_mtime is None or post_mtime > pre_mtime:
+                        _invalidate_force_status()
+                        return {"status": 2, "ok": True}
                 # 显式把失败原因带回前端展示，而不是抛 500 被前端静默吞掉
                 return {"status": 2, "ok": False, "error": str(e)[:300]}
         return result
@@ -124,7 +136,9 @@ def import_115_cookie(body: dict, _=Depends(require_user)):
     if len(cookie) > 4000:
         raise HTTPException(400, "Cookie 内容过长，请只粘贴 UID/CID/SEID 部分")
     try:
-        return pan.import_cookie(cookie)
+        res = pan.import_cookie(cookie)
+        _invalidate_force_status()
+        return res
     except Exception as e:
         raise HTTPException(400, str(e)[:400])
 

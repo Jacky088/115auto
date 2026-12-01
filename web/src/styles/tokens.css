@@ -1,0 +1,105 @@
+/* ===== 工业极客设计系统（Linear Studio System）=====
+   页面底层：深沉专业的深空冷黑 / 纯净纸质冷灰，1px 微发光硬边框
+   色彩策略：90% 高对比中性灰阶 + 极度克制的 Linear 冷紫微点缀
+   响应适配：桌面端紧凑秩序，移动端流式单列与舒适触控高度 */
+:root {
+  /* Element Plus 主色覆盖（明亮纯正现代科技蓝主调及其明度阶梯） */
+  --el-color-primary: #256bf5;
+  --el-color-primary-light-3: #669bf8;
+  --el-color-primary-light-5: #92b8fa;
+  --el-color-primary-light-7: #bdd5fc;
+  --el-color-primary-light-8: #d3e3fd;
+  --el-color-primary-light-9: #edf4fe;
+  --el-color-primary-dark-2: #1d5fe6;
+
+  /* 全站字体：现代系统字体栈与等宽代码字体 */
+  --el-font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial,
+    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-family-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono",
+    -apple-system, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+
+  /* 字号阶梯（全站唯一来源）：
+     caption=辅助/时间/计数  body=正文/表格/按钮/表单  title=卡片与弹窗标题  page=页面标题  stat=统计数字 */
+  --fs-caption: 12px;
+  --fs-body: 13.5px;
+  --fs-title: 15.5px;
+  --fs-page: 18px;
+  --fs-stat: 24px;
+
+  /* 控件高度阶梯：sm=紧凑/表格内  md=small 按钮/工具栏  btn=标准按钮  lg=移动端触控 */
+  --ctl-h-sm: 24px;
+  --ctl-h-md: 28px;
+  --ctl-h-btn: 32px;
+  --ctl-h-lg: 36px;
+
+  /* 圆角阶梯：Linear 严谨干练圆角 */
+  --r-sm: 5px;
+  --r-md: 7px;
+  --r-lg: 12px;
+  --r-pill: 999px;
+
+  /* 间距阶梯：4px 基准网格 */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 24px;
+
+  /* 品牌渐变与悬停色 */
+  --grad-brand: linear-gradient(135deg, #256bf5 0%, #4382f7 100%);
+  --grad-brand-hover: linear-gradient(135deg, #3b7af7 0%, #598ef8 100%);
+
+  /* 卡片与玻璃材质令牌（浅色模式） */
+  --glass-bg: #ffffff;
+  --glass-bg-strong: #ffffff;
+  --glass-border: rgba(0, 0, 0, 0.08);
+  --glass-blur: none;
+  --glass-shadow: 0 1px 3px rgba(0, 0, 0, 0.04), 0 4px 12px rgba(0, 0, 0, 0.03);
+  --glass-shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.08);
+
+  /* 兼容与主题别名 */
+  --saas-bg: #f8fafc;
+  --saas-sidebar-1: #ffffff;
+  --saas-sidebar-2: #f8fafc;
+  --saas-card: #ffffff;
+  --saas-hover: rgba(37, 107, 245, 0.08);
+  --saas-text-main: #0f172a;
+  --saas-text-sub: #475569;
+  --saas-line: rgba(0, 0, 0, 0.07);
+  --saas-radius: 12px;
+  --saas-shadow: var(--glass-shadow);
+  /* 辅助文字与状态提示 */
+  --text-muted: #64748b;
+  --text-warn: #b45309;
+
+  /* 统一卡片与表单层级语义变量（浅色） */
+  --card-head-bg: rgba(0, 0, 0, 0.015);
+  --subcard-bg: #f8fafc;
+  --subcard-head-bg: rgba(37, 107, 245, 0.04);
+  --label-secondary: #475569;
+  --table-fixed-bg: #ffffff;
+  --table-fixed-head-bg: #f8fafc;
+  --table-fixed-hover-bg: #f1f5f9;
+}
+
+html, body, #app { height: 100%; margin: 0; overflow-x: hidden; }
+.el-alert.cookie-alert { max-width: calc(100% - 20px); box-sizing: border-box; }
+[role="button"] { cursor: pointer; }
+[role="button"]:focus-visible {
+  outline: 2px solid var(--el-color-primary);
+  outline-offset: 2px;
+  border-radius: var(--r-sm);
+}
+
+/* 页面底层：纯净中性底色，消除杂乱光晕 */
+body {
+  font-family: var(--el-font-family);
+  font-size: var(--fs-body);
+  line-height: 1.6;
+  background: linear-gradient(180deg, #f8fafc 0%, #f1f5f9 100%);
+  background-attachment: fixed;
+  color: var(--saas-text-main);
+  -webkit-font-smoothing: antialiased;
+}
+
+

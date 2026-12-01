@@ -22,15 +22,15 @@
         <el-icon><CopyDocument /></el-icon>
         <span>复制</span>
       </el-button>
-      <el-button @click="$emit('cut-selected')">
+      <el-button :disabled="busy" @click="$emit('cut-selected')">
         <el-icon><Scissor /></el-icon>
         <span>剪切</span>
       </el-button>
-      <el-button :disabled="selected.length !== 1" @click="$emit('rename-selected')">
+      <el-button :disabled="busy || selected.length !== 1" @click="$emit('rename-selected')">
         <el-icon><EditPen /></el-icon>
         <span>重命名</span>
       </el-button>
-      <el-button type="danger" plain @click="$emit('delete-selected')">
+      <el-button type="danger" plain :disabled="busy" @click="$emit('delete-selected')">
         <el-icon><Delete /></el-icon>
         <span>删除</span>
       </el-button>
@@ -59,6 +59,7 @@
     <div class="toolbar-filters">
       <el-select
         :model-value="fileType"
+        :disabled="loading"
         class="filter-select"
         aria-label="文件类型筛选"
         @update:model-value="$emit('update:fileType', $event)"
@@ -72,6 +73,7 @@
       </el-select>
       <el-select
         :model-value="sortBy"
+        :disabled="loading"
         class="sort-select"
         aria-label="排序字段"
         @update:model-value="$emit('update:sortBy', $event)"
@@ -82,6 +84,7 @@
       </el-select>
       <el-button
         class="order-btn"
+        :disabled="loading"
         :title="sortOrder === 'asc' ? '当前升序，点击切换降序' : '当前降序，点击切换升序'"
         @click="$emit('toggle-sort-order')"
       >
@@ -110,6 +113,7 @@ defineProps({
   selectedSizeText: { type: String, default: '' },
   clipboard: { type: Object, default: null },
   currentName: { type: String, default: '根目录' },
+  loading: { type: Boolean, default: false },
   isSearching: { type: Boolean, default: false },
   busy: { type: Boolean, default: false },
   fileType: { type: Number, default: 0 },

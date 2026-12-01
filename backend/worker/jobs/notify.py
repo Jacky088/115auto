@@ -26,6 +26,8 @@ def enqueue_tg_message(
     chat_id = str(db.get_setting("notify_chat_id", "") or "").strip()
     if not token or not chat_id:
         return False
+    if len(str(text or "")) > 3800:
+        text = str(text)[:3740].rstrip() + "\n…（内容较长已截断，完整记录请查看网页）"
     try:
         item = {
             "type": "text",
@@ -58,6 +60,8 @@ def enqueue_tg_edit(
     target_chat = str(chat_id or db.get_setting("notify_chat_id", "") or "").strip()
     if not token or not target_chat or int(message_id or 0) <= 0:
         return False
+    if len(text) > 3800:
+        text = text[:3790] + "\n…（内容过长已截断）"
     try:
         _jobs()._tg_notify_queue.put_nowait({
             "type": "edit",
@@ -169,14 +173,17 @@ async def tg_notify_worker():
                         success = True
                         break
                     elif resp.status_code == 429:
+                        retries += 1
                         try:
                             retry_after = int(resp.json().get("parameters", {}).get("retry_after", 3))
                         except Exception:
                             retry_after = 5
                         retry_after = max(1, min(60, retry_after))
-                        logstream.warn("system", f"TG 推送触发 429 限流，等待 {retry_after} 秒后自动接续重试...")
-                        await asyncio.sleep(retry_after)
-                        continue
+                        if retries < max_retries:
+                            logstream.warn("system", f"TG 推送触发 429 限流，等待 {retry_after} 秒后自动接续重试...")
+                            await asyncio.sleep(retry_after)
+                            continue
+                        logstream.warn("system", f"TG 推送连续 {max_retries} 次触发 429 限流，已放弃本条消息")
                     else:
                         retries += 1
                         desc = resp.text[:120]

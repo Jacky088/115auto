@@ -3,16 +3,44 @@
     <!-- 功能开关 -->
     <div class="section-card">
       <div class="section-title">功能开关</div>
-      <el-form-item label="115 分享转存">
-        <div class="switch-row">
-          <el-switch v-model="f.enable_share_transfer" @change="onToggleShareTransfer" />
-          <span class="tip">关闭后新消息中的分享链接不再转存，排队任务自动跳过</span>
+      <el-form-item label="转存与云下载总开关">
+        <div class="feature-switches-grid">
+          <div class="feature-switch-pill" :class="{ 'is-active': f.enable_share_transfer }">
+            <div class="feature-meta">
+              <span class="feature-name">115 分享转存</span>
+              <span class="feature-hint">关闭后新分享链接不再转存，排队任务跳过</span>
+            </div>
+            <el-switch v-model="f.enable_share_transfer" @change="onToggleShareTransfer" />
+          </div>
+          <div class="feature-switch-pill" :class="{ 'is-active': f.enable_offline_download }">
+            <div class="feature-meta">
+              <span class="feature-name">云下载（ED2K / 磁力）</span>
+              <span class="feature-hint">关闭后电驴/磁力链接不再提交云下载</span>
+            </div>
+            <el-switch v-model="f.enable_offline_download" />
+          </div>
         </div>
       </el-form-item>
-      <el-form-item label="云下载（ED2K / 磁力）">
-        <div class="switch-row">
-          <el-switch v-model="f.enable_offline_download" />
-          <span class="tip">关闭后新消息中的电驴/磁力链接不再提交云下载，排队任务自动跳过</span>
+
+      <el-form-item label="增量与去重开关">
+        <div class="feature-switches-grid">
+          <div class="feature-switch-pill" :class="{ 'is-active': f.share_update_enabled }">
+            <div class="feature-meta">
+              <span class="feature-name">分享追更</span>
+              <span class="feature-hint">同链接加更时只转存新增集数，跳过已存文件</span>
+            </div>
+            <el-switch v-model="f.share_update_enabled" :disabled="!f.enable_share_transfer" />
+          </div>
+          <div class="feature-switch-pill" :class="{ 'is-active': f.dedup_by_name }">
+            <div class="feature-meta">
+              <span class="feature-name">按文件名去重</span>
+              <span class="feature-hint">网盘目标目录已存在同名文件时自动跳过</span>
+            </div>
+            <el-switch v-model="f.dedup_by_name" :disabled="!f.enable_share_transfer" />
+          </div>
+        </div>
+        <div v-if="!f.enable_share_transfer" class="tip-box is-warn mt8" style="width: 100%">
+          ⚠️ 「分享追更」需先在上方开启「115 分享转存」总开关后方可启用。
         </div>
       </el-form-item>
     </div>
@@ -26,9 +54,9 @@
           <el-radio value="userbot">Userbot</el-radio>
           <el-radio value="both">两者</el-radio>
         </el-radio-group>
-        <div class="tip" style="width: 100%">
-          {{ tgModeTip }}<br />
-          <span class="warn-text">⚠️ 接入方式的变更保存后需重启程序，才会开启/停止对应监听（重启容器：<code>docker restart autosave115</code>）</span>
+        <div class="tip-box is-neutral mt8" style="width: 100%">
+          <div>{{ tgModeTip }}</div>
+          <div class="warn-text">⚠️ 接入方式的变更保存后需重启程序，才会开启/停止对应监听（重启容器：<code>docker restart autosave115</code>）</div>
         </div>
       </el-form-item>
 
@@ -37,7 +65,6 @@
           <el-select
             :model-value="pollPreset"
             style="width: 220px"
-            fit-input-width
             @update:model-value="$emit('update:pollPreset', $event)"
           >
             <el-option
@@ -65,7 +92,11 @@
       </el-form-item>
 
       <el-form-item label="TG 代理">
-        <div class="range-row input-btn-row" style="width: 100%">
+        <div v-if="f.proxy === SECRET_MASK && !editingProxy" class="range-row" style="width: 100%; align-items: center">
+          <el-tag type="success" effect="plain">✓ 已配置并加密隐藏</el-tag>
+          <el-button size="small" @click="startEditProxy">更换</el-button>
+        </div>
+        <div v-else class="range-row input-btn-row" style="width: 100%">
           <el-input
             v-model="f.proxy"
             name="tg_proxy_url"
@@ -78,7 +109,6 @@
             data-bwignore="true"
             data-form-type="other"
             placeholder="socks5://127.0.0.1:1080 或 http://127.0.0.1:7890（仅 TG 流量走代理，留空直连）"
-            :title="f.proxy === SECRET_MASK ? '已配置代理（显示为掩码）：清空后输入新地址可更换' : ''"
           />
           <el-button
             :loading="proxyTesting"
@@ -87,11 +117,11 @@
           >
             {{ proxyCooldown > 0 ? `已测试 (${proxyCooldown}s)` : '测试代理' }}
           </el-button>
+          <el-button v-if="editingProxy" size="small" @click="cancelEditProxy">取消</el-button>
         </div>
-        <div class="tip" style="width: 100%">
-          国内部署必填：所有 TG 流量（频道抓取/补漏/按钮解析/通知/Bot 指令）都走此代理，
-          115 直连不受影响。<br />
-          <span class="warn-text">注意：网页轮询与 Bot 推送即时生效；若已开启 Userbot 监听，修改代理后需重启容器方可切换至新代理（无需重新登录账号）。</span>
+        <div class="tip-box is-neutral mt8" style="width: 100%">
+          <div>国内部署必填：所有 TG 流量（频道抓取/补漏/按钮解析/通知/Bot 指令）都走此代理，115 直连不受影响。</div>
+          <div class="warn-text">⚠️ 网页轮询与 Bot 推送即时生效；若已开启 Userbot 监听，修改代理后需重启容器方可切换至新代理（无需重新登录账号）。</div>
         </div>
       </el-form-item>
     </div>
@@ -104,7 +134,6 @@
           <el-select
             :model-value="transferPreset"
             style="width: 220px"
-            fit-input-width
             @update:model-value="$emit('update:transferPreset', $event)"
           >
             <el-option
@@ -150,7 +179,6 @@
           <el-select
             :model-value="retryPreset"
             style="width: 220px"
-            fit-input-width
             @update:model-value="$emit('update:retryPreset', $event)"
           >
             <el-option
@@ -249,7 +277,16 @@ const onToggleShareTransfer = (val) => {
   }
 }
 
-// 代理测试
+// 代理测试与更换
+const editingProxy = ref(false)
+const startEditProxy = () => {
+  props.f.proxy = ''
+  editingProxy.value = true
+}
+const cancelEditProxy = () => {
+  props.f.proxy = SECRET_MASK
+  editingProxy.value = false
+}
 const proxyTesting = ref(false)
 const { cooldown: proxyCooldown, startCooldown: startProxyCooldown } = useCooldown(5)
 const testProxy = async () => {
@@ -267,5 +304,11 @@ const testProxy = async () => {
   }
 }
 
-defineExpose({ loadUb, POLL_PRESETS, TRANSFER_PRESETS, RETRY_PRESETS })
+defineExpose({
+  loadUb,
+  resetProxyEdit: () => { editingProxy.value = false },
+  POLL_PRESETS,
+  TRANSFER_PRESETS,
+  RETRY_PRESETS,
+})
 </script>

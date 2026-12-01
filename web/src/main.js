@@ -7,6 +7,7 @@ import icons from './icons'
 import App from './App.vue'
 import router from './router'
 import { installNoAutofill } from './composables/noAutofill'
+import { installEllipsisTooltips } from './composables/ellipsisTip'
 import './style.css'
 
 // 深色模式偏好：挂载前应用，避免闪烁（默认浅色）
@@ -21,6 +22,7 @@ const app = createApp(App)
 for (const [name, comp] of Object.entries(icons)) app.component(name, comp)
 app.use(router).use(ElementPlus).mount('#app')
 installNoAutofill()
+installEllipsisTooltips()
 
 // PWA Service Worker：仅生产环境注册，离线时静态资源走缓存 fallback，支持版本更新
 if ('serviceWorker' in navigator && import.meta.env.PROD) {

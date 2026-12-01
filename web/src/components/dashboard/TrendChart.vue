@@ -4,9 +4,13 @@
       <div class="trend-head">
         <div class="trend-title-wrap">
           <span>转存与体积趋势</span>
-          <span class="trend-summary">
-            成功 <b>{{ summary.success }}</b> 笔 · 失败/拦截 <b>{{ summary.failed }}</b> 笔 · 累计 <b>{{ summary.gb }} GB</b>
-          </span>
+          <div class="trend-pills">
+            <span class="trend-pill is-ok">成功 <b>{{ summary.success }}</b> 笔</span>
+            <span class="trend-pill" :class="summary.failed > 0 ? 'is-bad' : 'is-muted'">
+              失败/拦截 <b>{{ summary.failed }}</b> 笔
+            </span>
+            <span class="trend-pill is-vol">累计 <b>{{ summary.gb }} GB</b></span>
+          </div>
         </div>
         <div class="capsule-toggle">
           <button
@@ -30,7 +34,12 @@
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import * as echarts from 'echarts'
+import * as echarts from 'echarts/core'
+import { BarChart, LineChart } from 'echarts/charts'
+import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/components'
+import { CanvasRenderer } from 'echarts/renderers'
+
+echarts.use([BarChart, LineChart, GridComponent, LegendComponent, TooltipComponent, CanvasRenderer])
 
 const props = defineProps({
   trend: { type: Array, default: () => [] },
@@ -71,17 +80,24 @@ const renderChart = () => {
   const gbData = sliced.value.map((d) => Number(d.size_gb || 0))
 
   chart.setOption({
-    tooltip: { trigger: 'axis' },
+    tooltip: {
+      trigger: 'axis',
+      axisPointer: {
+        type: 'line',
+        lineStyle: { color: dark ? 'rgba(148,163,184,0.35)' : 'rgba(37,107,245,0.28)', type: 'dashed' },
+      },
+    },
     legend: {
       top: 0,
       textStyle: { color: textCol, fontSize: 12 },
       data: ['转存成功', '失败/拦截', '体积 (GB)'],
     },
-    grid: { left: 38, right: 42, top: 34, bottom: 24 },
+    grid: { left: 38, right: 44, top: 36, bottom: 24 },
     xAxis: {
       type: 'category',
       data: dates,
       axisLabel: { color: textCol, fontSize: 11 },
+      axisTick: { show: false },
       axisLine: { lineStyle: { color: lineCol } },
     },
     yAxis: [
@@ -89,7 +105,7 @@ const renderChart = () => {
         type: 'value',
         minInterval: 1,
         axisLabel: { color: textCol, fontSize: 11 },
-        splitLine: { lineStyle: { color: lineCol } },
+        splitLine: { lineStyle: { color: lineCol, type: 'dashed' } },
       },
       {
         type: 'value',
@@ -103,7 +119,13 @@ const renderChart = () => {
         type: 'bar',
         stack: 'cnt',
         barMaxWidth: 18,
-        itemStyle: { color: '#256bf5', borderRadius: [3, 3, 0, 0] },
+        itemStyle: {
+          color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+            { offset: 0, color: '#3b82f6' },
+            { offset: 1, color: '#256bf5' },
+          ]),
+          borderRadius: [5, 5, 0, 0],
+        },
         data: okData,
       },
       {
@@ -111,7 +133,13 @@ const renderChart = () => {
         type: 'bar',
         stack: 'cnt',
         barMaxWidth: 18,
-        itemStyle: { color: '#ef4444', borderRadius: [3, 3, 0, 0] },
+        itemStyle: {
+          color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+            { offset: 0, color: '#f87171' },
+            { offset: 1, color: '#ef4444' },
+          ]),
+          borderRadius: [5, 5, 0, 0],
+        },
         data: badData,
       },
       {
@@ -119,9 +147,17 @@ const renderChart = () => {
         type: 'line',
         yAxisIndex: 1,
         smooth: true,
-        symbolSize: 5,
+        symbol: 'circle',
+        symbolSize: 6,
+        showSymbol: false,
         itemStyle: { color: '#10b981' },
-        lineStyle: { width: 2, color: '#10b981' },
+        lineStyle: { width: 2.2, color: '#10b981' },
+        areaStyle: {
+          color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+            { offset: 0, color: dark ? 'rgba(16, 185, 129, 0.24)' : 'rgba(16, 185, 129, 0.16)' },
+            { offset: 1, color: 'rgba(16, 185, 129, 0.01)' },
+          ]),
+        },
         data: gbData,
       },
     ],
@@ -162,11 +198,28 @@ onBeforeUnmount(() => {
   gap: 12px;
   flex-wrap: wrap;
 }
-.trend-summary {
-  font-size: var(--fs-caption);
-  color: var(--saas-text-sub);
-  font-weight: 400;
+.trend-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
 }
+.trend-pill {
+  font-size: var(--fs-caption);
+  font-weight: 400;
+  padding: 2px 9px;
+  border-radius: var(--r-pill);
+  background: var(--el-fill-color-light);
+  color: var(--saas-text-sub);
+  font-variant-numeric: tabular-nums;
+}
+.trend-pill b { font-weight: 600; }
+.trend-pill.is-ok { color: #256bf5; background: rgba(37, 107, 245, 0.08); }
+.trend-pill.is-bad { color: #ef4444; background: rgba(239, 68, 68, 0.10); }
+.trend-pill.is-vol { color: #059669; background: rgba(16, 185, 129, 0.10); }
+html.dark .trend-pill.is-ok { color: #8cb3fa; background: rgba(37, 107, 245, 0.18); }
+html.dark .trend-pill.is-bad { color: #f87171; background: rgba(239, 68, 68, 0.20); }
+html.dark .trend-pill.is-vol { color: #34d399; background: rgba(16, 185, 129, 0.18); }
 .trend-chart {
   width: 100%;
   height: 220px;

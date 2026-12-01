@@ -239,6 +239,11 @@ def _finish_offline(job, ok: bool, name: str = "", reason: str = "", size: int =
                         job["target_dir"], size=size, kind="offline_done")
         _jobs().check_space_alert(f"云下载「{shown[:40]}」完成后"
                           + (f"（本次 {size / (1 << 40):.2f} TB）" if size else ""))
+        try:
+            from .. import media_worker
+            media_worker.notify_new_media_for_scrape(job.get("target_dir", ""))
+        except Exception:
+            pass
     else:
         changed = db.execute("UPDATE transfers SET status='failed', error=?"
                              " WHERE id=? AND status='submitted'",

@@ -37,6 +37,8 @@ def _clean_state():
         except Exception:
             break
     db.set_setting("running", True)
+    db.set_setting("media_organize_enabled", True)
+    db.set_setting("media_scrape_enabled", True)
     db.set_setting("tmdb_api_key", "test_tmdb_key")
     media_worker._COMMIT_WAKEUP_REQUESTED = False
     media_worker._ACTIVE_TASK_REF["organize"] = None
@@ -895,7 +897,7 @@ def test_organize_tg_notification_aggregation_and_schedule_silence():
     assert "空目录清理：已清理 2 个" in msg
     assert "📺 狂飙 (2023) [tmdbid=215403]（2 集）" in msg
     assert "🎬 电影1" in msg and "含 2 个字幕" in msg
-    assert "另有 2 部作品（共 2 项）" in msg  # 8 部作品仅展示前 6 部，余 2 部折叠
+    assert "另有 3 部作品（共 3 项）" in msg  # 8 部作品仅展示前 5 部，余 3 部折叠
     assert "记录查询 → 整理记录" in msg
     assert "▶️ 主程序转存与云下载已恢复运行" in msg
 
@@ -1297,7 +1299,17 @@ def test_media_organize_schedule_and_next_runs_api():
     assert len(runs_fixed) > 0
     assert any("05:00" in r or "11:00" in r or "17:00" in r or "22:00" in r for r in runs_fixed)
 
-    # 3. 验证 PUT /api/media/settings 接收并清洗固定时间点
+    # 3. 严格门禁：无启用整理规则时拒绝开启定时整理；补齐规则后 PUT /api/media/settings 正常清洗并保存
+    res_block = client.put(
+        "/api/media/settings",
+        json={"media_organize_schedule_enabled": True},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert res_block.status_code == 400
+    db.insert(
+        "INSERT INTO media_rules(name,source_dir,target_dir,media_type,organize_enabled,scrape_enabled,enabled,created_at) "
+        "VALUES('r_sched','/待整理','/影视库','auto',1,0,1,1.0)"
+    )
     res = client.put(
         "/api/media/settings",
         json={
@@ -1339,7 +1351,11 @@ def test_media_scrape_schedule_and_fifo_queueing():
     token = auth.make_token("admin")
     client = TestClient(app)
 
-    # 1. 验证 PUT /api/media/settings 支持 media_scrape_schedule_enabled
+    # 1. 验证 PUT /api/media/settings 支持 media_scrape_schedule_enabled（先补齐启用整理规则以满足定时整理门禁）
+    db.insert(
+        "INSERT INTO media_rules(name,source_dir,target_dir,media_type,organize_enabled,scrape_enabled,enabled,created_at) "
+        "VALUES('r_fifo','/待整理','/影视库','auto',1,0,1,1.0)"
+    )
     res = client.put(
         "/api/media/settings",
         json={

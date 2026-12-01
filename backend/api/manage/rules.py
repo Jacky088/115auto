@@ -33,7 +33,7 @@ def save_rules(body: dict, _=Depends(require_user)):
     cleaned_routes = None
 
     if "rules" in body:
-        rules = body.get("rules") or []
+        rules = body["rules"]
         if not isinstance(rules, list):
             raise HTTPException(400, "rules 必须是数组")
         cleaned_rules = []
@@ -53,11 +53,13 @@ def save_rules(body: dict, _=Depends(require_user)):
                 raise HTTPException(400, f"第 {i + 1} 条规则的优先级必须是数字")
             if priority < 1:
                 raise HTTPException(400, f"第 {i + 1} 条规则的优先级必须是大于等于 1 的整数")
+            if priority > 9999:
+                raise HTTPException(400, f"第 {i + 1} 条规则的优先级不能超过 9999")
             note = str(r.get("note") or "").strip()[:120]
             cleaned_rules.append((pattern, category, priority, 1 if r.get("enabled", 1) else 0, note))
 
     if "routes" in body:
-        routes = body.get("routes") or []
+        routes = body["routes"]
         if not isinstance(routes, list):
             raise HTTPException(400, "routes 必须是数组")
         cleaned_routes = []
@@ -71,6 +73,8 @@ def save_rules(body: dict, _=Depends(require_user)):
             offline = _clean_dir_action(raw_off) if raw_off else ""
             if not category:
                 raise HTTPException(400, f"第 {i + 1} 个分类映射的分类名不能为空")
+            if category in categories:
+                raise HTTPException(400, f"分类映射中存在重复分类「{category}」")
             if not target:
                 raise HTTPException(400, f"分类「{category}」的分享转存目录不能为空（可填 skip）")
             categories.add(category)
@@ -120,8 +124,8 @@ def reset_rules(_=Depends(require_user)):
 
 @router.post("/rules/test")
 def test_rule(body: dict, _=Depends(require_user)):
-    # 截断超长输入：规则测试是同步正则执行，超大文本有拖慢接口的风险
-    text = str(body.get("text", ""))[:2000]
+    # 与真实管道一致截断为 4000 字符
+    text = str(body.get("text", ""))[:4000]
     channel = str(body.get("channel") or "").strip()[:120]
     return classifier.test_text(text, channel=channel or None)
 
@@ -142,6 +146,7 @@ async def release_hit(hit_id: int, remove_rule: bool = False, _=Depends(require_
     if remove_rule and hit["rule_type"] in ("keyword", "channel", "file_pattern") and hit["rule_value"]:
         db.execute("DELETE FROM blacklist WHERE type=? AND value=?",
                    (hit["rule_type"], hit["rule_value"]))
+        filters.invalidate()
     if hit["stage"] == "share_info" and hit["share_code"]:
         # 活动任务唯一：同分享码已有排队/转存中任务时不重复入队（放行记录保留）
         changed = db.execute(
@@ -150,13 +155,27 @@ async def release_hit(hit_id: int, remove_rule: bool = False, _=Depends(require_
             " AND share_code NOT IN (SELECT share_code FROM transfers"
             "                         WHERE status IN ('queued','running','submitted'))",
             (hit["share_code"],))
-        db.execute("DELETE FROM blacklist_hits WHERE id=?", (hit_id,))
         if changed:
+            db.execute("DELETE FROM blacklist_hits WHERE id=?", (hit_id,))
+            logstream.info("blacklist", f"误拦放行：分享 {hit['share_code']}（{hit['rule_type']}:{hit['rule_value']}）已重新入队")
             return {"ok": True, "result": {"requeued": True}}
-    # 消息环节（或无对应任务）：删除消息记录后带 bypass 重走管道
+        active = db.query(
+            "SELECT id FROM transfers WHERE share_code=? AND status IN ('queued','running','submitted') LIMIT 1",
+            (hit["share_code"],), one=True,
+        )
+        if active:
+            return {"ok": True, "result": {"requeued": False, "already_active": True}}
+        db.execute("DELETE FROM blacklist_hits WHERE id=?", (hit_id,))
+        return {"ok": True, "result": {"requeued": False}}
+    # 消息环节（或无对应任务）：优先取 messages 表完整原文再删去重记录并带 bypass 重走管道
+    msg_row = db.query(
+        "SELECT text FROM messages WHERE channel=? AND message_id=?",
+        (hit["channel"], hit["message_id"]), one=True,
+    )
+    raw_text = (msg_row["text"] if msg_row and msg_row["text"] else hit["text"])
     db.execute("DELETE FROM messages WHERE channel=? AND message_id=?", (hit["channel"], hit["message_id"]))
     db.execute("DELETE FROM blacklist_hits WHERE id=?", (hit_id,))
-    result = pipeline.process_message(hit["channel"], hit["message_id"], hit["text"], bypass=True)
+    result = pipeline.process_message(hit["channel"], hit["message_id"], raw_text, bypass=True)
     logstream.info("blacklist",
                    f"误拦放行：消息 #{hit['message_id']}（{hit['rule_type']}:{hit['rule_value']}）已忽略黑名单重新处理")
     return {"ok": True, "result": result}
@@ -212,6 +231,8 @@ def add_blacklist(btype: str, body: dict, _=Depends(require_user)):
 
 @router.delete("/blacklist/{btype}/{item_id}")
 def del_blacklist(btype: str, item_id: int, _=Depends(require_user)):
+    if btype not in ("channel", "keyword", "file_pattern"):
+        raise HTTPException(404, "未知黑名单类型")
     row = db.query("SELECT value FROM blacklist WHERE id=? AND type=?", (item_id, btype), one=True)
     db.execute("DELETE FROM blacklist WHERE id=? AND type=?", (item_id, btype))
     filters.invalidate()

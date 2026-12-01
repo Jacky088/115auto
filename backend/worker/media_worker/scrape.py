@@ -3,20 +3,16 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import time
 import uuid
 
 from ... import database as db
 from ...core import logstream, transfer_gate
 from ...core.executors import run_ext_thread
-from ...core.media_parser import ParsedMedia, format_media_target
+from ...core.media_parser import ParsedMedia
 from ...core.tmdb_scraper import (
     compact_candidates,
-    compute_local_meta_dir,
     decide_match,
-    remap_absolute_episode,
-    save_local_metadata,
 )
 from ...pan115.client import normalize_title
 from .. import jobs
@@ -29,10 +25,12 @@ from .common import (
     _interruptible_batch_rest,
     _is_risk_error,
     _pacing_sleep,
+    apply_subscription_tmdb,
     get_media_settings,
     is_system_running,
 )
-from .reports import _build_scrape_tg_report
+from .reports import _build_scrape_tg_report, _placed_to_report_item, build_scrape_latest_report, build_scrape_strm_report
+from .scrape_finalize import _finalize_scraped_task
 from .staging import (
     commit_staged_tasks,
     ignore_task,
@@ -62,247 +60,22 @@ def _mw():
 
 
 
-async def _finalize_scraped_task(
-    task_row: dict,
-    cand_detail: dict,
-    kind: str,
-    settings: dict,
-    batch_id: str,
-    api_key: str,
-    caches: tuple[dict, dict, dict, list],
-) -> dict:
-    """将已确认 TMDB 身份的单个（或按剧聚合的多集）任务执行 115 规范落盘 + 本地写 `.nfo` / 下载海报（零 115 上传）。"""
-    dest_root_cache, subdir_cache, dir_entries_cache, moved_parent_cids = caches
-    parsed_dict = json.loads(task_row.get("parsed_json") or "{}")
-    pm = ParsedMedia(**{k: v for k, v in parsed_dict.items() if k in ParsedMedia.__dataclass_fields__})
-
-    tmdb_id = int(cand_detail["id"])
-    title = str(cand_detail.get("name") or cand_detail.get("title") or task_row.get("selected_title") or pm.title or "").strip()
-    date_str = str(cand_detail.get("first_air_date") or cand_detail.get("release_date") or "").strip()
-    year = date_str[:4] if len(date_str) >= 4 else str(task_row.get("selected_year") or pm.year or "")
-
-    # 回查 rule 取 dest_root 与配对字幕信息
-    rule = await asyncio.to_thread(db.query, "SELECT * FROM media_rules WHERE id=?", (task_row.get("rule_id") or 0,), one=True)
-    dest_root = "/" + str((rule["target_dir"] if rule and rule["target_dir"] else task_row["source_dir"])).strip("/")
-
-    tmdb_meta = {"tmdb_id": tmdb_id, "title": title, "year": year, "media_type": kind}
-
-    grouped_snaps = parsed_dict.get("_grouped_items") or []
-    if grouped_snaps:
-        work_items = grouped_snaps
-    else:
-        fallback_snap = parsed_dict.get("_item_snapshot") or {
-            "file_id": task_row["file_id"],
-            "parent_cid": parsed_dict.get("_parent_cid") or task_row["source_cid"],
-            "source_cid": task_row["source_cid"],
-            "source_dir": task_row["source_dir"],
-            "dest_root": dest_root,
-            "orig_name": task_row["orig_name"],
-            "orig_path": task_row["orig_path"],
-            "size": int(parsed_dict.get("_size") or 0),
-            "sha1": str(parsed_dict.get("_sha1") or ""),
-            "is_bdmv": bool(pm.is_bdmv),
-            "subtitles": parsed_dict.get("_subtitles") or [],
-            "parsed": parsed_dict,
-        }
-        work_items = [fallback_snap]
-
-    season_nums: set[int] = set()
-    ep_items: list[tuple[int, int, str]] = []
-    first_show_folder = ""
-    last_placement: dict = {"status": "done", "dest_path": "", "dest_name": "", "reason": ""}
-    first_ok_placement: dict | None = None
-    placed_paths: list[str] = []
-    replaced_file_ids: list[str] = []
-    subtitles_moved = 0
-    ok_cnt = 0
-    ep_fail_cnt = 0
-    consec_ep_risk = 0
-    ep_write_ops = 0
-    in_place_cnt = 0
-    last_err = ""
-
-    for g_idx, g_snap in enumerate(work_items):
-        _check_not_cancelled()
-        g_pdict = g_snap.get("parsed") if isinstance(g_snap.get("parsed"), dict) else parsed_dict
-        g_pm = ParsedMedia(**{k: v for k, v in g_pdict.items() if k in ParsedMedia.__dataclass_fields__})
-        if kind == "tv" and g_pm.episode is not None:
-            mapped_s, mapped_e, mapped_end = remap_absolute_episode(
-                g_pm.season, g_pm.episode, g_pm.episode_end, cand_detail
-            )
-            base_s = 1 if g_pm.season is None else g_pm.season
-            if (mapped_s, mapped_e, mapped_end) != (base_s, g_pm.episode, g_pm.episode_end):
-                g_pm = ParsedMedia(**{**g_pm.__dict__, "season": mapped_s, "episode": mapped_e, "episode_end": mapped_end})
-
-        rel_dir, target_name = format_media_target(g_pm, settings, tmdb_meta=tmdb_meta)
-        if not first_show_folder:
-            first_show_folder = rel_dir.split("/")[0] if "/" in rel_dir else rel_dir
-
-        item_payload = dict(g_snap)
-        item_payload.setdefault("source_cid", task_row["source_cid"])
-        item_payload.setdefault("source_dir", task_row["source_dir"])
-        item_payload.setdefault("parent_cid", parsed_dict.get("_parent_cid") or task_row["source_cid"])
-        item_payload.setdefault("size", int(parsed_dict.get("_size") or 0))
-        item_payload.setdefault("sha1", str(parsed_dict.get("_sha1") or ""))
-        item_payload.setdefault("is_bdmv", bool(g_pm.is_bdmv))
-        item_payload.setdefault("subtitles", [])
-        item_payload["parsed"] = g_pm
-        item_payload["dest_root"] = dest_root
-
-        try:
-            placement = await _mw().client.run_pan_thread(
-                _mw()._apply_media_placement_sync,
-                item_payload, rel_dir, target_name, settings, batch_id, int(task_row["id"]), tmdb_id,
-                dest_root_cache, subdir_cache, dir_entries_cache, moved_parent_cids,
-            )
-        except Exception as ge:
-            if len(work_items) == 1:
-                raise
-            ep_fail_cnt += 1
-            last_err = str(ge)
-            logstream.warn("scrape", f"剧集分组落盘失败 {g_snap.get('orig_name', '')}: {ge}")
-            if _is_risk_error(ge):
-                consec_ep_risk += 1
-                if consec_ep_risk >= 2:
-                    logstream.error("scrape", "🚨 刮削批量落盘连续触发 2 次 115 风控拦截，已立即安全熔断并恢复主程序队列！")
-                    raise _RiskCircuitBreak("连续触发 115 风控限制，刮削落盘已安全熔断")
-            else:
-                consec_ep_risk = 0
-            continue
-
-        consec_ep_risk = 0
-        last_placement = placement
-        if first_ok_placement is None:
-            first_ok_placement = placement
-        if placement.get("replaced_file_id"):
-            replaced_file_ids.append(str(placement["replaced_file_id"]))
-        if placement.get("dest_path"):
-            dp = str(placement["dest_path"]).rstrip("/")
-            if dp and dp not in placed_paths:
-                placed_paths.append(dp)
-        subtitles_moved += int(placement.get("subtitles_moved") or 0)
-        ok_cnt += 1
-        if placement.get("status") == "done":
-            ep_write_ops += 1
-        elif placement.get("in_place"):
-            in_place_cnt += 1
-
-        if kind == "tv":
-            season_num = 0 if g_pm.is_special else (g_pm.season if g_pm.season is not None else 1)
-            season_nums.add(season_num)
-            if g_pm.episode is not None:
-                ep_stem = os.path.splitext(placement.get("dest_name") or target_name)[0]
-                ep_items.append((season_num, g_pm.episode, ep_stem))
-
-        if g_idx + 1 < len(work_items) and placement.get("status") == "done":
-            await _pacing_sleep(settings)
-            await _interruptible_batch_rest(settings, ep_write_ops, "scrape")
-
-    if len(work_items) > 1 and ok_cnt == 0 and ep_fail_cnt > 0:
-        raise RuntimeError(last_err or "同剧分组落盘全部失败")
-
-    rep_place = first_ok_placement or last_placement
-    conflict_skipped_all = (ep_write_ops == 0 and in_place_cnt == 0 and rep_place.get("status") == "skipped")
-    # 本地生成 .nfo 与下载海报（零 115 上传请求；仅对已移动或已在规范位置的影片落盘元数据）
-    local_dir_str = ""
-    has_nfo = False
-    has_poster = False
-    if not conflict_skipped_all and (settings.get("media_scrape_write_local_nfo", True) or settings.get("media_scrape_download_poster", True)):
-        if not first_show_folder:
-            rel0, _ = format_media_target(pm, settings, tmdb_meta=tmdb_meta)
-            first_show_folder = rel0.split("/")[0] if "/" in rel0 else rel0
-        meta_dir = compute_local_meta_dir(first_show_folder, str(settings.get("media_local_meta_dir") or ""))
-        meta_res = await run_ext_thread(
-            save_local_metadata,
-            meta_dir, cand_detail, kind,
-            season_nums=sorted(season_nums) if kind == "tv" and season_nums else ([1] if kind == "tv" else None),
-            episode_items=ep_items,
-            api_key=api_key,
-            write_nfo=bool(settings.get("media_scrape_write_local_nfo", True)),
-            download_poster=bool(settings.get("media_scrape_download_poster", True)),
-        )
-        local_dir_str = meta_res.get("meta_dir", "")
-        saved_meta_files = list(meta_res.get("files") or [])
-        has_nfo = any(str(p).lower().endswith(".nfo") for p in saved_meta_files)
-        has_poster = bool(meta_res.get("poster_local")) or any(
-            str(p).lower().endswith((".jpg", ".jpeg", ".png")) for p in saved_meta_files
-        )
-
-    if replaced_file_ids:
-        from . import meta_gc
-        new_ep_stems = {stem for _, _, stem in ep_items} if ep_items else None
-        for rfid in replaced_file_ids:
-            await asyncio.to_thread(
-                meta_gc.cleanup_replaced_media_task,
-                rfid,
-                local_dir_str,
-                new_ep_stems,
-            )
-
-    now = time.time()
-    final_status = "skipped" if conflict_skipped_all else (
-        "done" if rep_place["status"] in ("done", "skipped") else rep_place["status"]
-    )
-    dest_name_disp = rep_place["dest_name"]
-    reason_disp = rep_place.get("reason", "")
-    if len(work_items) > 1:
-        dest_name_disp = f"{rep_place['dest_name']} 等{ok_cnt}集"
-        if ep_fail_cnt > 0:
-            reason_disp = f"共 {len(work_items)} 集：成功 {ok_cnt}，失败 {ep_fail_cnt}"
-        elif not reason_disp:
-            reason_disp = f"同剧合并落盘共 {ok_cnt} 集"
-
-    await asyncio.to_thread(
-        db.execute,
-        "UPDATE media_tasks SET status=?, media_type=?, target_path=?, target_name=?, selected_tmdb_id=?, "
-        "selected_kind=?, selected_title=?, selected_year=?, local_meta_dir=?, error=?, updated_at=?, finished_at=? WHERE id=?",
-        (
-            final_status, kind, rep_place["dest_path"], dest_name_disp, tmdb_id, kind,
-            title, year, local_dir_str, reason_disp, now, now, task_row["id"],
-        ),
-    )
-    return {
-        "status": final_status,
-        "dest_path": rep_place["dest_path"],
-        "dest_paths": placed_paths,
-        "dest_name": dest_name_disp,
-        "local_meta_dir": local_dir_str,
-        "title": title,
-        "year": year,
-        "tmdb_id": tmdb_id,
-        "kind": kind,
-        "ok_count": max(1, ok_cnt),
-        "subtitles_moved": subtitles_moved,
-        "has_nfo": has_nfo,
-        "has_poster": has_poster,
-        "is_bdmv": bool(pm.is_bdmv),
-    }
-
-
-def _placed_to_report_item(placed: dict, fallback_orig: str) -> dict:
-    """将 `_finalize_scraped_task` 返回结构转换为 `_format_media_detail_lines` 条目。"""
-    return {
-        "media_type": str(placed.get("kind") or "movie"),
-        "title": str(placed.get("title") or fallback_orig or "未命名媒体"),
-        "year": str(placed.get("year") or ""),
-        "tmdb_id": placed.get("tmdb_id"),
-        "count": max(1, int(placed.get("ok_count") or 1)),
-        "sub_count": int(placed.get("subtitles_moved") or 0),
-        "is_bdmv": bool(placed.get("is_bdmv")),
-        "has_nfo": bool(placed.get("has_nfo")),
-        "has_poster": bool(placed.get("has_poster")),
-        "dest_path": str(placed.get("dest_path") or ""),
-        "dest_paths": list(placed.get("dest_paths") or []),
-        "dest_name": str(placed.get("dest_name") or ""),
-    }
-
-
 # ---------- 模块 B：媒体刮削严格单队列引擎 ----------
 
-async def execute_scrape_queue(mode: str = "scan_and_run", rule_ids: list[int] | None = None) -> dict:
+async def execute_scrape_queue(
+    mode: str = "scan_and_run",
+    rule_ids: list[int] | None = None,
+    scan_paths: list[str] | set[str] | None = None,
+    trigger: str | None = None,
+) -> dict:
     """模块 B：媒体刮削引擎（`scan_and_run` 扫描+刮削，或 `commit_only` 消费人工已确认队列）。"""
     if not is_system_running():
         return {"ok": False, "msg": "系统处于停止状态，请先点击顶栏「运行」启动系统"}
+    if not await asyncio.to_thread(lambda: bool(db.get_setting("media_scrape_enabled", False))):
+        return {"ok": False, "msg": "「媒体刮削」总开关已关闭，请先在「策略与设置」中开启"}
+    cd = _mw().client.risk_cooldown_remaining()
+    if cd > 0:
+        return {"ok": False, "risk_aborted": True, "msg": f"115 风控冷却中，请 {cd} 秒后再试"}
 
     settings = await asyncio.to_thread(get_media_settings)
     api_key = str(settings.get("tmdb_api_key") or "").strip()
@@ -362,9 +135,12 @@ async def execute_scrape_queue(mode: str = "scan_and_run", rule_ids: list[int] |
             write_ops = 0
 
             no_rules_exit = False
+            scan_stats: dict = {}
             if mode == "scan_and_run":
                 transfer_gate.set_media_progress({"mode": "scrape", "phase": "scanning", "current": 0, "total": 0, "label": "扫描待刮削媒体目录"})
-                rules, items = await _mw().client.run_pan_thread(_mw()._scan_rules_sync, rule_ids, "scrape_enabled", settings)
+                rules, items = await _mw().client.run_pan_thread(
+                    _mw()._scan_rules_sync, rule_ids, "scrape_enabled", settings, False, scan_stats, None, scan_paths,
+                )
                 rule_cnt = len(rules)
                 if not rules:
                     no_rules_exit = True
@@ -407,6 +183,8 @@ async def execute_scrape_queue(mode: str = "scan_and_run", rule_ids: list[int] |
 
                     for idx, it in enumerate(items, 1):
                         _check_not_cancelled()
+                        if trigger == "schedule" and not transfer_gate.is_in_schedule_window():
+                            raise MediaCancelled("已进入全局防风控静默时段，自动刮削安全暂停")
                         pm: ParsedMedia = it["parsed"]
                         protect_cids.add(str(it.get("source_cid") or ""))
                         transfer_gate.set_media_progress({
@@ -488,6 +266,7 @@ async def execute_scrape_queue(mode: str = "scan_and_run", rule_ids: list[int] |
                             if cache_key and cache_key in show_decision_cache:
                                 decision, scored = show_decision_cache[cache_key]
                             else:
+                                await asyncio.to_thread(apply_subscription_tmdb, pm, it["rule_media_type"])
                                 scored = await run_ext_thread(_mw().recall_and_score, pm, api_key, it["rule_media_type"], it.get("ep_stats"))
                                 decision, scored = decide_match(scored, conf_th, margin_th)
                                 if cache_key and scored:
@@ -567,9 +346,9 @@ async def execute_scrape_queue(mode: str = "scan_and_run", rule_ids: list[int] |
                                     )
                                     if _is_risk_error(fe):
                                         consec_risk += 1
-                                        if consec_risk >= 2:
-                                            logstream.error("scrape", "🚨 媒体刮削连续触发 2 次 115 风控拦截，已立即安全熔断并恢复主程序队列！")
-                                            raise _RiskCircuitBreak("连续触发 115 风控限制，媒体刮削已安全熔断")
+                                        if consec_risk >= 2 or _mw().client.risk_cooldown_remaining() > 0:
+                                            logstream.error("scrape", "🚨 媒体刮削触发 115 风控拦截，已立即安全熔断并恢复主程序队列！")
+                                            raise _RiskCircuitBreak("触发 115 风控限制，媒体刮削已安全熔断")
                                     else:
                                         consec_risk = 0
                                     continue
@@ -678,36 +457,36 @@ async def execute_scrape_queue(mode: str = "scan_and_run", rule_ids: list[int] |
                         )
                         if _is_risk_error(qe):
                             consec_risk += 1
-                            if consec_risk >= 2:
-                                logstream.error("scrape", "🚨 刮削已提交队列连续触发 2 次 115 风控拦截，已安全熔断并恢复主程序！")
-                                raise _RiskCircuitBreak("连续触发 115 风控限制，刮削队列已安全熔断")
+                            if consec_risk >= 2 or _mw().client.risk_cooldown_remaining() > 0:
+                                logstream.error("scrape", "🚨 刮削已提交队列触发 115 风控拦截，已安全熔断并恢复主程序！")
+                                raise _RiskCircuitBreak("触发 115 风控限制，刮削队列已安全熔断")
                         else:
                             consec_risk = 0
 
                 if settings.get("media_clean_empty_dirs", True) and moved_parent_cids:
+                    await _pacing_sleep(settings)
                     removed_dirs = await _mw().client.run_pan_thread(_mw()._clean_empty_dirs_sync, moved_parent_cids, protect_cids)
                     if removed_dirs:
                         logstream.info("scrape", f"🧹 已清理 {removed_dirs} 个已搬空的旧目录")
 
+                gc_changed = False
                 if mode == "scan_and_run" and rules:
-                    inplace_rids = {
-                        int(r["id"])
-                        for r in rules
-                        if (str(r.get("target_dir") or r["source_dir"]).rstrip("/") == str(r["source_dir"]).rstrip("/"))
-                    }
-                    if inplace_rids:
-                        from . import meta_gc
-                        live_ids = {str(it["file_id"]) for it in items if it.get("file_id")}
-                        gc_res = await asyncio.to_thread(meta_gc.gc_orphan_local_metadata, live_ids, inplace_rids)
-                        if gc_res["tasks_marked"] > 0 or gc_res["dirs_removed"] > 0:
-                            logstream.info(
-                                "scrape",
-                                f"🧹 已对账清理 {gc_res['tasks_marked']} 条已删改旧记录"
-                                f"（移除 {gc_res['nfo_removed']} 份旧 NFO、{gc_res['dirs_removed']} 个旧元数据目录）",
-                            )
+                    from . import meta_gc
+                    gc_changed = await meta_gc.reconcile_after_scrape(_mw(), rules, items, scan_stats, scan_paths)
 
                 if mode != "commit_only":
                     await asyncio.to_thread(db.set_setting, "media_scrape_last_run", time.time())
+                emby_status = "disabled"
+                if settings.get("media_emby_auto_refresh"):
+                    if auto_cnt > 0 or gc_changed:
+                        from . import strm
+                        emby_res = await asyncio.to_thread(strm.notify_emby_refresh, settings)
+                        emby_status = "notified" if emby_res.get("ok") else ("skipped" if emby_res.get("skipped") else "failed")
+                    else:
+                        emby_status = "skipped"
+                strm_rep = build_scrape_strm_report(auto_items, int(round(time.monotonic() - started_at)), emby_status)
+                if strm_rep:
+                    await asyncio.to_thread(db.set_setting, "media_strm_last_report", strm_rep)
                 logstream.info("scrape", f"✅ 媒体刮削批次结束：完成 {auto_cnt}，待确认 {confirm_cnt}，失败 {fail_cnt}")
                 result_payload = {
                     "ok": True,
@@ -743,6 +522,24 @@ async def execute_scrape_queue(mode: str = "scan_and_run", rule_ids: list[int] |
             _mw()._ACTIVE_TASK_REF["scrape"] = None
 
     elapsed_sec = int(round(time.monotonic() - started_at))
+    effective_trigger = trigger or (
+        "commit" if mode == "commit_only" else ("auto" if scan_paths else "manual")
+    )
+    latest_report = build_scrape_latest_report(
+        batch_id=run_batch_id,
+        trigger=effective_trigger,
+        mode=mode,
+        outcome=outcome,
+        elapsed_sec=elapsed_sec,
+        auto_cnt=auto_cnt,
+        confirm_cnt=confirm_cnt,
+        skip_cnt=skip_cnt,
+        fail_cnt=fail_cnt,
+        removed_dirs=removed_dirs,
+        auto_items=auto_items,
+    )
+    await asyncio.to_thread(db.set_setting, "media_scrape_last_report", latest_report)
+
     tg_text = _build_scrape_tg_report(
         mode=mode,
         outcome=outcome,
@@ -760,7 +557,7 @@ async def execute_scrape_queue(mode: str = "scan_and_run", rule_ids: list[int] |
         error_msg=outcome_msg,
         system_running=is_system_running(),
     )
-    if tg_text:
+    if tg_text and bool(settings.get("media_scrape_notify", True)):
         jobs.enqueue_tg_message(tg_text, gap_sec=1.0)
 
     if rerun_committed:

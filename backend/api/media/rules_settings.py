@@ -1,0 +1,269 @@
+"""媒体状态概览、规则 CRUD 与策略设置路由。"""
+from __future__ import annotations
+
+import json
+import re
+import time
+from pathlib import Path
+
+from fastapi import APIRouter, HTTPException
+
+from ... import config, database as db
+from ...core import transfer_gate
+from ...core.media_parser import validate_organize_template
+from ...worker import media_worker
+from ..media_strm import validate_and_normalize_strm_settings, validate_media_schedule_settings
+from .models import MediaSettingsIn, RuleIn
+
+_APP_BACKEND_DIR = Path(__file__).resolve().parents[2]
+
+router = APIRouter()
+
+
+@router.get("/status")
+def media_status():
+    rows = db.query("SELECT status, count(*) c FROM media_tasks GROUP BY status")
+    counts = {r["status"]: int(r["c"]) for r in rows}
+    org_rules = db.query("SELECT count(*) c FROM media_rules WHERE enabled=1 AND organize_enabled=1", one=True)["c"]
+    scr_rules = db.query("SELECT count(*) c FROM media_rules WHERE enabled=1 AND scrape_enabled=1", one=True)["c"]
+    rec_cnt = db.query("SELECT count(*) c FROM organized_records WHERE undone=0 AND COALESCE(status,'done')='done'", one=True)["c"]
+    dedupe_rules_cnt = db.query("SELECT count(*) c FROM dedupe_rules WHERE enabled=1", one=True)["c"]
+    strm_ready_cnt = db.query(
+        "SELECT count(*) c FROM media_tasks WHERE status='done' AND local_meta_dir!='' AND target_path!=''",
+        one=True,
+    )["c"]
+    ol_url = str(db.get_setting("media_strm_openlist_url", "") or "").strip()
+    ol_mount = str(db.get_setting("media_strm_openlist_mount", "") or "").strip()
+    return {
+        "running": media_worker.is_system_running(),
+        "tmdb_configured": bool(str(db.get_setting("tmdb_api_key", "") or "").strip()),
+        "strm_configured": bool(ol_url.startswith(("http://", "https://")) and ol_mount),
+        "enabled": {
+            "organize": bool(db.get_setting("media_organize_enabled", False)),
+            "scrape": bool(db.get_setting("media_scrape_enabled", False)),
+            "strm": bool(db.get_setting("media_strm_enabled", False)),
+            "dedupe": bool(db.get_setting("media_dedupe_enabled", False)),
+        },
+        "gate": transfer_gate.get_exclusive_status(),
+        "counts": {
+            "need_confirm": counts.get("need_confirm", 0),
+            "staged": counts.get("staged", 0),
+            "queued": counts.get("queued", 0),
+            "running": counts.get("running", 0),
+            "done": counts.get("done", 0),
+            "skipped": counts.get("skipped", 0),
+            "failed": counts.get("failed", 0),
+            "ignored": counts.get("ignored", 0),
+            "organize_rules": int(org_rules or 0),
+            "scrape_rules": int(scr_rules or 0),
+            "records": int(rec_cnt or 0),
+            "dedupe_rules": int(dedupe_rules_cnt or 0),
+            "strm_ready": int(strm_ready_cnt or 0),
+        },
+        "last_run": {
+            "organize": float(db.get_setting("media_organize_last_run", 0) or 0),
+            "scrape": float(db.get_setting("media_scrape_last_run", 0) or 0),
+            "strm": float(db.get_setting("media_strm_last_run", 0) or 0),
+            "dedupe": float(db.get_setting("dedupe_last_run", 0) or 0),
+        },
+        "schedule": {
+            "organize_enabled": bool(db.get_setting("media_organize_schedule_enabled", False)),
+            "organize_type": str(db.get_setting("media_organize_schedule_type", "interval") or "interval"),
+            "organize_hours": int(db.get_setting("media_organize_schedule_hours", 12) or 12),
+            "scrape_auto_on_new": bool(db.get_setting("media_scrape_auto_on_new", False)),
+        },
+    }
+
+
+def _norm_media_dir(raw: str, label: str, allow_empty: bool = False) -> str:
+    s = str(raw or "").strip()
+    if not s:
+        if allow_empty:
+            return ""
+        raise HTTPException(400, f"{label}不能为空")
+    if "\x00" in s or "\\" in s:
+        raise HTTPException(400, f"{label}包含非法字符")
+    segs = [seg for seg in s.split("/") if seg]
+    if not segs or any(seg in (".", "..") for seg in segs):
+        raise HTTPException(400, f"{label}不能为根目录 `/` 或包含 `.` / `..` 路径段")
+    return "/" + "/".join(segs)
+
+
+def _sync_media_rule_schedules() -> None:
+    org_cnt = (db.query("SELECT count(*) c FROM media_rules WHERE enabled=1 AND organize_enabled=1", one=True) or {}).get("c", 0)
+    if int(org_cnt or 0) <= 0 and db.get_setting("media_organize_schedule_enabled", False):
+        db.set_setting("media_organize_schedule_enabled", False)
+    scr_cnt = (db.query("SELECT count(*) c FROM media_rules WHERE enabled=1 AND scrape_enabled=1", one=True) or {}).get("c", 0)
+    if int(scr_cnt or 0) <= 0:
+        if db.get_setting("media_scrape_auto_on_new", False):
+            db.set_setting("media_scrape_auto_on_new", False)
+        if db.get_setting("media_strm_auto_on_scrape", False):
+            db.set_setting("media_strm_auto_on_scrape", False)
+
+
+@router.get("/rules")
+def list_rules():
+    return [dict(r) for r in db.query("SELECT * FROM media_rules ORDER BY id ASC")]
+
+
+@router.post("/rules")
+def create_rule(body: RuleIn):
+    src = _norm_media_dir(body.source_dir, "源监控目录")
+    tgt = _norm_media_dir(body.target_dir, "目标目录", allow_empty=True) or src
+    mt = body.media_type if body.media_type in ("auto", "movie", "tv") else "auto"
+    rid = db.insert(
+        "INSERT INTO media_rules(name,source_dir,target_dir,media_type,organize_enabled,scrape_enabled,enabled,created_at) "
+        "VALUES(?,?,?,?,?,?,?,?)",
+        (
+            (body.name or "").strip() or src.rsplit("/", 1)[-1],
+            src, tgt, mt,
+            1 if body.organize_enabled else 0,
+            1 if body.scrape_enabled else 0,
+            1 if body.enabled else 0,
+            time.time(),
+        ),
+    )
+    return {"ok": True, "id": rid}
+
+
+@router.put("/rules/{rule_id}")
+def update_rule(rule_id: int, body: RuleIn):
+    existing = db.query("SELECT id FROM media_rules WHERE id=?", (rule_id,), one=True)
+    if not existing:
+        raise HTTPException(404, "规则不存在")
+    src = _norm_media_dir(body.source_dir, "源监控目录")
+    tgt = _norm_media_dir(body.target_dir, "目标目录", allow_empty=True) or src
+    mt = body.media_type if body.media_type in ("auto", "movie", "tv") else "auto"
+    db.execute(
+        "UPDATE media_rules SET name=?, source_dir=?, target_dir=?, media_type=?, "
+        "organize_enabled=?, scrape_enabled=?, enabled=? WHERE id=?",
+        (
+            (body.name or "").strip() or src.rsplit("/", 1)[-1],
+            src, tgt, mt,
+            1 if body.organize_enabled else 0,
+            1 if body.scrape_enabled else 0,
+            1 if body.enabled else 0,
+            rule_id,
+        ),
+    )
+    _sync_media_rule_schedules()
+    return {"ok": True}
+
+
+@router.delete("/rules/{rule_id}")
+def delete_rule(rule_id: int):
+    db.execute("DELETE FROM media_rules WHERE id=?", (rule_id,))
+    _sync_media_rule_schedules()
+    return {"ok": True}
+
+
+@router.get("/settings")
+def get_settings():
+    s = media_worker.get_media_settings()
+    s["tmdb_configured"] = bool(str(s.pop("tmdb_api_key", "") or "").strip())
+    s["media_emby_api_key_configured"] = bool(str(s.pop("media_emby_api_key", "") or "").strip())
+    s["next_runs"] = media_worker.compute_media_organize_next_runs()
+    return s
+
+
+@router.put("/settings")
+def save_settings(body: MediaSettingsIn):
+    data = body.model_dump(exclude_none=True)
+    if "media_conflict_policy" in data and data["media_conflict_policy"] not in ("skip", "replace_if_better", "keep_both"):
+        raise HTTPException(400, "非法冲突处理策略")
+    eff_policy = data.get("media_conflict_policy", db.get_setting("media_conflict_policy", "skip"))
+    eff_arch = str(db.get_setting("wash_archive_dir", "") or "").strip()
+    if eff_policy == "replace_if_better" and not eff_arch.strip("/"):
+        raise HTTPException(400, "选择「高画质替换」前，请先在「系统设置 → 洗版升级」配置旧版归档目录")
+    for tpl_key, tpl_kind in (("media_organize_template_movie", "movie"), ("media_organize_template_tv", "tv")):
+        if tpl_key in data:
+            try:
+                data[tpl_key] = validate_organize_template(data[tpl_key], kind=tpl_kind)
+            except ValueError as e:
+                raise HTTPException(400, str(e)) from e
+    if "media_extra_min_mb" in data:
+        data["media_extra_min_mb"] = max(0, min(2048, int(data["media_extra_min_mb"])))
+    if "media_scrape_confidence_threshold" in data:
+        data["media_scrape_confidence_threshold"] = max(50, min(99, int(data["media_scrape_confidence_threshold"])))
+    if "media_scrape_margin_threshold" in data:
+        data["media_scrape_margin_threshold"] = max(0, min(40, int(data["media_scrape_margin_threshold"])))
+    if "media_scrape_wait_seconds" in data:
+        data["media_scrape_wait_seconds"] = max(0, min(600, int(data["media_scrape_wait_seconds"])))
+    if "media_organize_schedule_type" in data:
+        st = str(data["media_organize_schedule_type"] or "").strip()
+        if st not in ("interval", "fixed_times"):
+            raise HTTPException(400, "定时整理调度模式只能为 interval 或 fixed_times")
+        data["media_organize_schedule_type"] = st
+    if "media_organize_schedule_hours" in data:
+        data["media_organize_schedule_hours"] = max(1, min(168, int(data["media_organize_schedule_hours"])))
+    if "media_organize_fixed_times" in data:
+        ft = data["media_organize_fixed_times"]
+        if isinstance(ft, str):
+            try:
+                ft = json.loads(ft)
+            except Exception as e:
+                raise HTTPException(400, "定时整理固定时间点格式不正确") from e
+        if not isinstance(ft, list):
+            raise HTTPException(400, "定时整理固定时间点必须是列表")
+        clean = []
+        for item in ft:
+            m = re.match(r"^([01]?\d|2[0-3]):([0-5]\d)$", str(item).strip())
+            if not m:
+                continue
+            clean.append(f"{int(m.group(1)):02d}:{int(m.group(2)):02d}")
+        data["media_organize_fixed_times"] = sorted(set(clean))
+    if "media_op_delay_min" in data:
+        data["media_op_delay_min"] = max(0.3, min(30.0, float(data["media_op_delay_min"])))
+    if "media_op_delay_max" in data:
+        dmin = float(data.get("media_op_delay_min", db.get_setting("media_op_delay_min", 0.8)) or 0.8)
+        data["media_op_delay_max"] = max(dmin, min(60.0, float(data["media_op_delay_max"])))
+    elif "media_op_delay_min" in data:
+        dmax = float(db.get_setting("media_op_delay_max", 2.0) or 2.0)
+        if data["media_op_delay_min"] > dmax:
+            data["media_op_delay_max"] = max(data["media_op_delay_min"], min(60.0, dmax))
+    eff_sched_on = bool(data.get("media_organize_schedule_enabled", db.get_setting("media_organize_schedule_enabled", False)))
+    eff_sched_type = str(data.get("media_organize_schedule_type", db.get_setting("media_organize_schedule_type", "interval")) or "interval")
+    if eff_sched_on and eff_sched_type == "fixed_times":
+        eff_times = data.get("media_organize_fixed_times", db.get_setting("media_organize_fixed_times", []))
+        if not eff_times:
+            raise HTTPException(400, "定时整理为「每天固定时间点」模式时，至少需保留一个时间点")
+    if "media_local_meta_dir" in data:
+        raw_dir = str(data["media_local_meta_dir"] or "").strip()
+        if "\x00" in raw_dir:
+            raise HTTPException(400, "元数据目录包含非法空字符")
+        if raw_dir:
+            resolved_dir = Path(raw_dir).expanduser().resolve()
+            data_dir_resolved = config.DATA_DIR.resolve()
+            if (
+                len(resolved_dir.parts) <= 1
+                or resolved_dir.is_relative_to(_APP_BACKEND_DIR)
+                or _APP_BACKEND_DIR.is_relative_to(resolved_dir)
+                or resolved_dir.is_relative_to(data_dir_resolved)
+                or data_dir_resolved.is_relative_to(resolved_dir)
+            ):
+                raise HTTPException(400, "本地元数据目录不允许设为系统根目录、程序目录或系统数据目录")
+            resolved_dir.mkdir(parents=True, exist_ok=True)
+            data["media_local_meta_dir"] = str(resolved_dir)
+        else:
+            data["media_local_meta_dir"] = ""
+
+    validate_and_normalize_strm_settings(data)
+    validate_media_schedule_settings(data)
+
+    for k, v in data.items():
+        db.set_setting(k, v)
+    normalized = {
+        k: data[k]
+        for k in (
+            "media_strm_openlist_url",
+            "media_strm_openlist_mount",
+            "media_strm_pan_root",
+            "media_emby_url",
+        )
+        if k in data
+    }
+    return {
+        "ok": True,
+        "next_runs": media_worker.compute_media_organize_next_runs(),
+        "normalized": normalized,
+    }

@@ -203,6 +203,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Close, InfoFilled, RefreshRight, Search } from '@element-plus/icons-vue'
 import { api, errMsg, saveOk } from '../../api'
+import { alertWarning } from '../../composables/confirmDialog'
 
 const props = defineProps({
   tmdbKey: { type: String, default: '' },
@@ -269,6 +270,7 @@ const showKindFilter = computed(
   () => mode.value === 'search' || ['trending', 'on_air', 'upcoming', 'top_rated'].includes(activeCat.value),
 )
 const canLoadMore = computed(() => {
+  if (filteredItems.value.length === 0) return false
   if (mode.value === 'search') return searchItems.value.length > 0 && searchPage.value < searchTotalPages.value
   return browseItems.value.length > 0 && browsePage.value < browseTotalPages.value
 })
@@ -293,7 +295,7 @@ const hasActiveFilters = computed(
 
 const filteredItems = computed(() => {
   let list = mode.value === 'search' ? [...searchItems.value] : [...browseItems.value]
-  if (kindFilter.value) list = list.filter((it) => it.kind === kindFilter.value)
+  if (showKindFilter.value && kindFilter.value) list = list.filter((it) => it.kind === kindFilter.value)
   if (hideSubscribed.value) list = list.filter((it) => !matchedSub(it))
   if (sortBy.value === 'rating') {
     list.sort((a, b) => (b.rating || 0) - (a.rating || 0) || (b.popularity || 0) - (a.popularity || 0))
@@ -347,7 +349,7 @@ const loadBrowse = async (reset = true) => {
 let searchSeq = 0
 const doSearch = async (reset = true) => {
   const q = reset ? searchWord.value.trim() : searchTerm.value
-  if (q.length < 2) { ElMessage.warning('请输入至少 2 个字符的片名'); return }
+  if (q.length < 2) { alertWarning({ title: '搜索词过短', message: '请输入至少 2 个字符的片名' }); return }
   const page = reset ? 1 : searchPage.value + 1
   const seq = ++searchSeq
   searching.value = true
@@ -368,6 +370,8 @@ const doSearch = async (reset = true) => {
 
 const loadMore = () => (mode.value === 'search' ? doSearch(false) : loadBrowse(false))
 const switchCat = (key) => {
+  searchSeq += 1
+  searching.value = false
   activeCat.value = key
   mode.value = 'browse'
   kindFilter.value = ''
@@ -382,9 +386,12 @@ const resetFilters = () => {
   if (needReload) loadBrowse(true)
 }
 const exitSearch = () => {
+  searchSeq += 1
+  searching.value = false
   searchWord.value = ''
   searchTerm.value = ''
   searchItems.value = []
+  kindFilter.value = ''
   mode.value = 'browse'
 }
 
@@ -394,7 +401,7 @@ const startEditKey = () => {
 }
 const saveTmdbKey = async () => {
   const key = tmdbKeyInput.value.trim()
-  if (!key) { ElMessage.warning('请输入 TMDB API Key'); return }
+  if (!key) { alertWarning({ title: '请完善输入', message: '请输入 TMDB API Key' }); return }
   savingKey.value = true
   try {
     await api.put('/api/settings', { tmdb_api_key: key })

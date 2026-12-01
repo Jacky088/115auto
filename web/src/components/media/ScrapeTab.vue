@@ -1,21 +1,33 @@
 <template>
   <div>
-  <!-- 步骤 1：确认刮削目录与 TMDB 配置 -->
-  <div class="step-card mb16">
-    <div class="step-header">
-      <div class="step-title-wrap">
-        <span class="step-badge">步骤 1</span>
-        <div>
-          <div class="step-title">确认刮削媒体目录（已整理媒体库）</div>
-          <div class="step-desc">直接针对已规范归档的影视库目录进行 TMDB 联网刮削，生成本地元数据（.nfo 与海报），不改变原存放层级。</div>
+  <div class="media-pipeline">
+
+  <!-- 节点 1：刮削媒体目录 -->
+  <div class="pipe-node">
+    <div class="pipe-dot">1</div>
+    <div class="pipe-box">
+      <div class="pipe-head has-body">
+        <div class="pipe-title">刮削媒体目录</div>
+        <div class="step-ops">
+          <template v-if="status.tmdb_configured">
+            <el-tag size="small" type="success" effect="plain">TMDB 已就绪</el-tag>
+            <el-tooltip
+              placement="top"
+              effect="dark"
+              content="已使用你个人配置的 TMDB API Key；如遇刮削偶发超时，可在「系统设置」检查代理或更换个人 Key"
+            >
+              <el-icon class="info-tip-icon" :size="14" tabindex="0"><InfoFilled /></el-icon>
+            </el-tooltip>
+          </template>
+          <el-button v-else link type="warning" size="small" @click="$router.push('/subscriptions')">去订阅追剧配置 TMDB API →</el-button>
+          <el-button type="success" size="small" @click="openScrapeRuleDialog()">+ 添加刮削目录</el-button>
         </div>
       </div>
-      <div class="step-ops">
-        <el-tag v-if="status.tmdb_configured" size="small" type="success" effect="plain">TMDB 已就绪</el-tag>
-        <el-button v-else link type="warning" size="small" @click="$router.push('/settings')">去设置 TMDB Key →</el-button>
-        <el-button type="success" size="small" @click="openScrapeRuleDialog()">+ 添加刮削目录</el-button>
+
+      <div v-if="!status.tmdb_configured" class="tip-box is-warn mb12" style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap">
+        <span>🔑 媒体刮削需填写你个人专属的 TMDB API Key（可在 themoviedb.org 免费申请），避免公共接口限流或超时。</span>
+        <el-button type="primary" plain size="small" @click="$router.push('/subscriptions')">去订阅追剧填写 →</el-button>
       </div>
-    </div>
 
     <div v-if="scrapeRules.length" class="active-rules-table">
       <el-table :data="scrapeRules" size="small" stripe>
@@ -39,98 +51,123 @@
     <div v-else class="empty-rules-box">
       <span>当前暂无刮削媒体目录。请点击右上角「+ 添加刮削目录」选择已整理好的影视库目录。</span>
     </div>
+    </div>
   </div>
 
-  <!-- 步骤 2：运行媒体刮削 -->
-  <div class="step-card mb16">
-    <div class="step-header">
-      <div class="step-title-wrap">
-        <span class="step-badge">步骤 2</span>
-        <div>
-          <div class="step-title">运行媒体刮削</div>
-          <div class="step-desc">智能加权召回、TMDB 在线比对。高匹配项自动完成，低置信度或多候选条目即时挂起交由下方核对。</div>
-        </div>
-      </div>
-      <div class="step-actions">
-        <span class="step-meta">
-          待确认 {{ status.counts.need_confirm || 0 }} · 已选待提交 {{ status.counts.staged || 0 }}
-          <template v-if="status.last_run.scrape"> · 上次：{{ fmtTime(status.last_run.scrape) }}</template>
-        </span>
-        <el-tooltip :content="scrapeBtnTip" :disabled="!scrapeBtnDisabled" placement="top">
-          <span>
-            <el-button
-              type="success"
-              size="default"
-              :disabled="scrapeBtnDisabled"
-              :loading="startingScrape || status.gate.scrape_running"
-              @click="runScrape"
-            >
-              🎬 运行媒体刮削
-            </el-button>
+  <!-- 节点 2：执行控制 -->
+  <div class="pipe-node">
+    <div class="pipe-dot">2</div>
+    <div class="pipe-box">
+      <div class="pipe-head">
+        <div class="pipe-title">执行控制</div>
+        <div class="step-actions">
+          <el-tag
+            v-if="status.schedule?.scrape_auto_on_new"
+            type="success"
+            effect="plain"
+            size="small"
+            style="cursor: pointer"
+            @click="switchTab('settings')"
+          >
+            ✨ 自动增量已开启
+          </el-tag>
+          <template v-else>
+            <el-tag type="info" effect="plain" size="small">自动增量未开启</el-tag>
+            <el-button link type="primary" size="small" @click="switchTab('settings')">开启自动 →</el-button>
+          </template>
+          <span class="step-meta">
+            待确认 {{ status.counts.need_confirm || 0 }} · 已选待提交 {{ status.counts.staged || 0 }}
+            <template v-if="status.last_run.scrape"> · 上次：{{ fmtTime(status.last_run.scrape) }}</template>
           </span>
-        </el-tooltip>
+          <el-tooltip :content="scrapeBtnTip" :disabled="!scrapeBtnDisabled" placement="top">
+            <span>
+              <el-button
+                type="success"
+                size="default"
+                :disabled="scrapeBtnDisabled"
+                :loading="startingScrape || status.gate.scrape_running"
+                @click="runScrape"
+              >
+                🎬 运行媒体刮削
+              </el-button>
+            </span>
+          </el-tooltip>
+        </div>
       </div>
-    </div>
 
-    <!-- 刮削运行中的进度展示与安全中断 -->
-    <div v-if="status.gate.active_mode === 'scrape'" class="running-banner">
-      <div class="rb-left">
-        <el-tag type="success" effect="dark" size="small">媒体刮削执行中</el-tag>
-        <span class="rb-phase">{{ phaseLabel }}</span>
-        <span class="rb-label">{{ activeProgressLabel }}</span>
+      <div v-if="!scrapeEnabled" class="tip-box is-warn mt12" style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap">
+        <span>⚠️ 「媒体刮削」功能总开关已关闭，手动刮削、提交入队与新片自动增量刮削均已停用。</span>
+        <el-button type="primary" plain size="small" @click="switchTab('settings')">前往开启 →</el-button>
       </div>
-      <div class="rb-right">
-        <el-progress
-          v-if="progressPercent > 0"
-          :percentage="progressPercent"
-          :stroke-width="10"
-          style="width: 180px"
-        />
-        <el-button type="danger" size="small" plain :loading="stopping" @click="stopMedia">
-          安全中断（处理完当前文件后停止）
-        </el-button>
+      <div v-if="status.gate.active_mode === 'scrape'" class="running-banner">
+        <div class="rb-left">
+          <el-tag type="success" effect="dark" size="small">媒体刮削执行中</el-tag>
+          <span class="rb-phase">{{ phaseLabel }}</span>
+          <span class="rb-label">{{ activeProgressLabel }}</span>
+        </div>
+        <div class="rb-right">
+          <el-progress
+            v-if="progressPercent > 0"
+            :percentage="progressPercent"
+            :stroke-width="10"
+            style="width: 180px"
+          />
+          <el-button type="danger" size="small" plain :loading="stopping" @click="stopMedia">
+            安全中断（处理完当前文件后停止）
+          </el-button>
+        </div>
       </div>
     </div>
   </div>
 
-  <!-- 步骤 3：刮削核对与结果管理（纯属刮削闭环） -->
-  <div class="step-card">
-    <div class="step-header">
-      <div class="step-title-wrap">
-        <span class="step-badge">步骤 3</span>
-        <div>
-          <div class="step-title">刮削核对与结果管理</div>
-          <div class="step-desc">对低置信度条目进行人工选片核对；已选定条目批量提交生效；已完成条目可查阅本地生成的 NFO 与海报。</div>
-        </div>
+  <!-- 节点 3：待核对与提交队列 -->
+  <div class="pipe-node">
+    <div class="pipe-dot">3</div>
+    <div class="pipe-box pipe-ledger">
+      <div class="pipe-head has-body">
+        <div class="pipe-title">待核对与提交队列</div>
       </div>
-    </div>
 
     <!-- 统一暂存 & 提交控制台 -->
     <div class="commit-bar">
       <div class="cb-stats">
         <el-radio-group v-model="taskFilter" size="small" @change="onTaskFilterChange">
-          <el-radio-button value="pending_group">待处理与队列 ({{ (status.counts.need_confirm||0) + (status.counts.staged||0) + (status.counts.queued||0) + (status.counts.running||0) }})</el-radio-button>
           <el-radio-button value="need_confirm">待确认 ({{ status.counts.need_confirm || 0 }})</el-radio-button>
-          <el-radio-button value="staged">已选待提交 ({{ status.counts.staged || 0 }})</el-radio-button>
-          <el-radio-button value="done">已完成 ({{ status.counts.done || 0 }})</el-radio-button>
+          <el-radio-button value="commit_group">待提交执行 ({{ (status.counts.staged || 0) + (status.counts.queued || 0) + (status.counts.running || 0) }})</el-radio-button>
           <el-radio-button value="failed">失败 ({{ status.counts.failed || 0 }})</el-radio-button>
-          <el-radio-button value="skipped">已跳过 ({{ status.counts.skipped || 0 }})</el-radio-button>
-          <el-radio-button value="all">全部记录</el-radio-button>
         </el-radio-group>
       </div>
       <div class="cb-actions">
-        <el-button
-          v-if="(status.counts.need_confirm || 0) > 0"
-          size="small"
-          plain
-          :loading="batchStaging"
-          @click="batchStageTop1"
-        >
-          ✨ 批量暂存首选项 (≥50分)
-        </el-button>
-        <el-button size="small" :loading="clearingTasks" @click="clearFinishedTasks">清理已完结</el-button>
         <el-tooltip
-          :content="!status.running ? '顶栏系统开关已停止，暂不允许提交执行' : ((status.counts.staged||0)===0 ? '请先在下方至少点选一部影视（状态变为「已选待提交」），再点击此按钮统一入队执行' : '当前有互斥任务正在执行，请稍候')"
+          v-if="taskFilter === 'need_confirm'"
+          content="暂无待确认任务"
+          :disabled="(status.counts.need_confirm || 0) > 0"
+          placement="top"
+        >
+          <span>
+            <el-button
+              size="small"
+              plain
+              :disabled="(status.counts.need_confirm || 0) === 0"
+              :loading="batchStaging"
+              @click="batchStageTop1"
+            >
+              ✨ 批量暂存首选项 (≥50分)
+            </el-button>
+          </span>
+        </el-tooltip>
+        <el-button
+          v-if="taskFilter === 'need_confirm' && (status.counts.staged || 0) > 0"
+          size="small"
+          type="primary"
+          plain
+          @click="goCommitTab"
+        >
+          待提交执行 ({{ status.counts.staged }}) →
+        </el-button>
+        <el-tooltip
+          v-if="taskFilter === 'commit_group'"
+          :content="!status.running ? '顶栏系统开关已停止，暂不允许提交执行' : (!scrapeEnabled ? '「媒体刮削」总开关已关闭，请先在「策略与设置」中开启' : ((status.counts.staged||0)===0 ? '请先在「待确认」中选片暂存，再点击此按钮统一入队执行' : '当前有互斥任务正在执行，请稍候'))"
           :disabled="!commitDisabled"
           placement="top"
         >
@@ -146,195 +183,50 @@
             </el-button>
           </span>
         </el-tooltip>
+        <el-tooltip
+          v-if="taskFilter === 'failed'"
+          content="暂无失败任务"
+          :disabled="(status.counts.failed || 0) > 0"
+          placement="top"
+        >
+          <span>
+            <el-button
+              size="small"
+              type="danger"
+              plain
+              :disabled="(status.counts.failed || 0) === 0"
+              :loading="clearingTasks"
+              @click="clearFailedTasks"
+            >
+              清理失败项
+            </el-button>
+          </span>
+        </el-tooltip>
       </div>
     </div>
 
     <div v-if="!tasks.length" class="empty-box">
-      当前筛选条件下暂无刮削任务记录。确认上方刮削目录后，点击「运行媒体刮削」即可开始扫描匹配。
+      当前暂无待核对或待提交的刮削任务。新刮削结果可在下方「最近一轮刮削战报」或「记录查询 → 刮削记录」查看。
     </div>
 
     <div v-else class="task-list">
-      <div
+      <ScrapeTaskCard
         v-for="t in pagedTasks"
         :key="t.id"
-        class="task-card"
-        :class="'is-' + t.status"
-      >
-        <div class="tc-head">
-          <div class="tc-title-row">
-            <span class="tc-id">#{{ t.id }}</span>
-            <el-tag size="small" :type="taskStatusType(t.status)" effect="dark">
-              {{ taskStatusText(t) }}
-            </el-tag>
-            <el-tag v-if="groupedItems(t).length > 1" size="small" type="warning" effect="plain">
-              📦 合并 {{ groupedItems(t).length }} 集
-            </el-tag>
-            <el-tag v-if="t.select_source" size="small" type="info" effect="plain">🌐 已点选候选</el-tag>
-            <span class="tc-orig" :title="t.orig_path">
-              {{ t.orig_name }}<template v-if="groupedItems(t).length > 1"> 等共 {{ groupedItems(t).length }} 集</template>
-            </span>
-          </div>
-          <div class="tc-ops">
-            <el-button
-              v-if="t.status === 'need_confirm' || t.status === 'staged'"
-              size="small"
-              plain
-              @click="openManualSearch(t)"
-            >
-              🔎 手动搜 TMDB
-            </el-button>
-            <el-button
-              v-if="t.status === 'staged'"
-              size="small"
-              type="warning"
-              plain
-              @click="unstageTask(t)"
-            >
-              ↩ 撤销暂存
-            </el-button>
-            <el-button
-              v-if="t.status === 'need_confirm' || t.status === 'staged'"
-              size="small"
-              plain
-              @click="ignoreTask(t)"
-            >忽略</el-button>
-            <el-button
-              v-if="t.status === 'failed'"
-              size="small"
-              type="primary"
-              plain
-              @click="retryTask(t)"
-            >🔄 重试</el-button>
-            <el-button
-              v-if="t.local_meta_dir"
-              size="small"
-              type="primary"
-              plain
-              @click="openMetaModal(t)"
-            >
-              📄 本地 NFO/海报
-            </el-button>
-          </div>
-        </div>
-
-        <div class="tc-meta">
-          <span>原路径：<code>{{ t.orig_path }}</code></span>
-          <span v-if="t.parsed && t.parsed.title">
-            · 解析词：<b>{{ t.parsed.title }}</b>
-            <template v-if="t.parsed.year">({{ t.parsed.year }})</template>
-            <template v-if="t.parsed.episode"> · S{{ String(t.parsed.season ?? 1).padStart(2,'0') }}E{{ String(t.parsed.episode).padStart(2,'0') }}</template>
-            <template v-if="t.parsed.resolution"> · {{ t.parsed.resolution }}</template>
-          </span>
-          <span v-if="t.target_name && t.status === 'done'">
-            → 落盘：<code>{{ t.target_path }}/{{ t.target_name }}</code>
-          </span>
-          <span v-if="t.error && t.status === 'failed'" class="tc-err"> · 错误：{{ t.error }}</span>
-          <el-button
-            v-if="groupedItems(t).length > 1"
-            link
-            type="primary"
-            size="small"
-            class="group-toggle-btn"
-            @click="toggleGroupExpand(t.id)"
-          >
-            {{ expandedGroups[t.id] ? '收起剧集清单 ▴' : `展开本组 ${groupedItems(t).length} 集清单 ▾` }}
-          </el-button>
-        </div>
-
-        <!-- 同剧合并剧集清单（按需展开核对全组集数） -->
-        <div v-if="groupedItems(t).length > 1 && expandedGroups[t.id]" class="group-files-box">
-          <div v-for="(gi, gidx) in groupedItems(t)" :key="gi.file_id || gidx" class="gf-row">
-            <span class="gf-idx">{{ gidx + 1 }}.</span>
-            <span class="gf-name" :title="gi.orig_path">{{ gi.orig_name }}</span>
-            <el-tag v-if="gi.parsed && gi.parsed.episode != null" size="small" effect="plain">
-              S{{ String(gi.parsed.season ?? 1).padStart(2,'0') }}E{{ String(gi.parsed.episode).padStart(2,'0') }}
-            </el-tag>
-            <span v-if="fmtSizeMb(gi.size)" class="gf-size">{{ fmtSizeMb(gi.size) }}</span>
-          </div>
-        </div>
-
-        <!-- 已暂存提示横幅 -->
-        <div v-if="t.status === 'staged'" class="staged-banner">
-          🟡 已选定：<b>{{ t.selected_title }}</b>
-          <template v-if="t.selected_year"> ({{ t.selected_year }})</template>
-          <span>
-            [{{ t.selected_kind === 'tv' ? '剧集' : '电影' }} ·
-            <a
-              v-if="t.selected_tmdb_id"
-              :href="tmdbUrl(t.selected_kind, t.selected_tmdb_id)"
-              target="_blank"
-              rel="noopener noreferrer"
-              class="tmdb-link"
-            >tmdb={{ t.selected_tmdb_id }} ↗</a>]
-          </span>
-          — 等待点击右上角「🚀 提交队列」生效（点击其他候选可直接改选）
-          <el-button
-            v-if="t.parsed && t.parsed.title && t.selected_tmdb_id"
-            size="small"
-            type="primary"
-            plain
-            style="margin-left: 8px"
-            :loading="batchApplyingId === t.id"
-            @click="batchApplySameTitle(t)"
-          >
-            同剧一键套用此 TMDB
-          </el-button>
-        </div>
-
-        <!-- 候选卡片点选区（need_confirm 或 staged 时展示；其余状态只读折叠） -->
-        <div v-if="(t.status === 'need_confirm' || t.status === 'staged') && t.candidates && t.candidates.length" class="cand-grid">
-          <div
-            v-for="(c, idx) in t.candidates"
-            :key="c.tmdb_id + '-' + idx"
-            class="cand-item"
-            :class="{ selected: t.selected_tmdb_id === c.tmdb_id && t.status === 'staged' }"
-            @click="selectCandidate(t, idx)"
-          >
-            <img
-              v-if="c.poster_path"
-              :src="`/api/tmdb/poster?path=${encodeURIComponent(c.poster_path)}`"
-              class="cand-poster"
-              loading="lazy"
-            />
-            <div v-else class="cand-poster cand-no-poster">无海报</div>
-            <div class="cand-info">
-              <div>
-                <div class="cand-top">
-                  <el-tag size="small" :type="c.kind === 'tv' ? 'success' : 'primary'" effect="plain">
-                    {{ c.kind === 'tv' ? '剧' : '影' }}
-                  </el-tag>
-                  <span class="cand-name" :title="c.title">{{ c.title }}</span>
-                  <span v-if="c.year" class="cand-yr">({{ c.year }})</span>
-                  <span v-if="c.rating > 0" class="cand-rating">★{{ Number(c.rating).toFixed(1) }}</span>
-                </div>
-                <div v-if="c.original_title && c.original_title !== c.title" class="cand-orig-title" :title="c.original_title">
-                  原名：{{ c.original_title }}
-                </div>
-              </div>
-              <div class="cand-sub">
-                <a
-                  :href="tmdbUrl(c.kind, c.tmdb_id)"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  class="tmdb-link"
-                  title="在新标签打开 TMDB 详情页核对"
-                  @click.stop
-                >
-                  TMDB: {{ c.tmdb_id }} ↗
-                </a>
-                <span class="cand-score" :class="{ high: c.score >= 85 }">{{ Number(c.score || 0).toFixed(0) }} 分</span>
-              </div>
-              <div v-if="c.overview" class="cand-over" :title="c.overview">{{ c.overview }}</div>
-              <div v-if="c.reasons && c.reasons.length" class="cand-reasons" :title="c.reasons.join('；')">
-                {{ c.reasons.slice(0, 2).join(' · ') }}
-              </div>
-            </div>
-          </div>
-        </div>
-        <div v-else-if="t.status === 'need_confirm' && (!t.candidates || !t.candidates.length)" class="no-cand-tip">
-          未从 TMDB 召回高相似候选，请点击右侧「🔎 手动搜 TMDB」指定正确条目。
-        </div>
-      </div>
+        :t="t"
+        :expanded="!!expandedGroups[t.id]"
+        :batch-applying="batchApplyingId === t.id"
+        :fmt-size-mb="fmtSizeMb"
+        :tmdb-url="tmdbUrl"
+        @manual-search="openManualSearch"
+        @unstage="unstageTask"
+        @ignore="ignoreTask"
+        @retry="retryTask"
+        @open-meta="openMetaModal"
+        @toggle-expand="toggleGroupExpand"
+        @batch-apply="batchApplySameTitle"
+        @select-candidate="selectCandidate"
+      />
     </div>
 
     <!-- 刮削结果分页栏（与整理结果完全对齐） -->
@@ -350,73 +242,24 @@
         size="small"
       />
     </div>
+    </div>
+  </div>
+
+  <!-- 节点 4：最近一轮刮削战报 -->
+  <ScrapeReportCard :report="latestReport" :loading="reportLoading" @refresh="loadLatestReport" />
   </div>
 
   <!-- 手动搜索 TMDB 弹窗 -->
-  <el-dialog v-model="manualDialog.open" title="手动搜索 TMDB 并暂存绑定" width="min(640px, calc(100vw - 36px))" align-center>
-    <div class="mb12 meta-hint">
-      待绑定文件：<b>{{ manualDialog.task?.orig_name }}</b>（选定后置为「已选待提交」，需点「提交队列」才执行）
-    </div>
-    <div class="manual-search-bar mb12">
-      <el-input v-model="manualDialog.q" placeholder="输入片名或剧名关键字，按回车搜索..." @keyup.enter="searchManualTmdb" />
-      <el-select v-model="manualDialog.kind" style="width:105px" fit-input-width>
-        <el-option value="multi" label="全部" />
-        <el-option value="tv" label="剧集" />
-        <el-option value="movie" label="电影" />
-      </el-select>
-      <el-input v-model="manualDialog.year" placeholder="年份" style="width:90px" />
-      <el-button type="primary" :loading="manualDialog.loading" @click="searchManualTmdb">搜索</el-button>
-    </div>
-    <div v-if="!manualDialog.results.length && !manualDialog.loading" class="empty-box">
-      请输入片名或剧名搜索 TMDB；在结果列表中点击右侧「选定暂存」即可加入待提交候选。
-    </div>
-    <div class="manual-results">
-      <div v-for="r in manualDialog.results" :key="r.kind + '-' + r.tmdb_id" class="mr-row">
-        <img v-if="r.poster_path" :src="`/api/tmdb/poster?path=${encodeURIComponent(r.poster_path)}`" class="cand-poster" />
-        <div v-else class="cand-poster cand-no-poster">无海报</div>
-        <div class="mr-info">
-          <div>
-            <el-tag size="small" :type="r.kind === 'tv' ? 'success' : 'primary'">{{ r.kind === 'tv' ? '剧' : '影' }}</el-tag>
-            <b class="mx8">{{ r.title }}</b>
-            <span v-if="r.year" class="cand-yr mx8">({{ r.year }})</span>
-            <span v-if="r.rating > 0" class="cand-rating mx8">★{{ Number(r.rating).toFixed(1) }}</span>
-            <a
-              :href="tmdbUrl(r.kind, r.tmdb_id)"
-              target="_blank"
-              rel="noopener noreferrer"
-              class="tmdb-link"
-              style="font-size:12px"
-            >
-              TMDB:{{ r.tmdb_id }} ↗
-            </a>
-          </div>
-          <div v-if="r.original_title && r.original_title !== r.title" class="cand-orig-title">
-            原名：{{ r.original_title }}
-          </div>
-          <div class="mr-over">{{ r.overview || '暂无简介' }}</div>
-        </div>
-        <el-button type="primary" size="small" @click="pickManualResult(r)">选定暂存</el-button>
-      </div>
-    </div>
-  </el-dialog>
+  <ScrapeManualDialog
+    :dialog="manualDialog"
+    :rebinding="rebinding"
+    :tmdb-url="tmdbUrl"
+    @search="searchManualTmdb"
+    @pick="pickManualResult"
+  />
 
-  <!-- 本地元数据 NFO / 海报预览弹窗 -->
-  <el-dialog v-model="metaDialog.open" title="本地持久化 NFO 与海报详情（零 115 上传）" width="min(760px, calc(100vw - 36px))" align-center>
-    <div v-if="metaDialog.data" class="meta-view">
-      <div class="mb12" style="font-size:12px;color:var(--text-muted)">
-        存储位置：<code>{{ metaDialog.data.meta_dir }}</code>
-      </div>
-      <div class="meta-imgs mb12" v-if="metaDialog.data.has_poster || metaDialog.data.has_fanart">
-        <img v-if="metaDialog.data.has_poster" :src="`/api/media/poster/local?task_id=${metaDialog.taskId}&file=poster.jpg`" class="meta-poster" />
-        <img v-if="metaDialog.data.has_fanart" :src="`/api/media/poster/local?task_id=${metaDialog.taskId}&file=fanart.jpg`" class="meta-fanart" />
-      </div>
-      <el-collapse v-if="metaDialog.data.nfos && metaDialog.data.nfos.length">
-        <el-collapse-item v-for="n in metaDialog.data.nfos" :key="n.path" :title="n.path">
-          <pre class="nfo-code">{{ n.content }}</pre>
-        </el-collapse-item>
-      </el-collapse>
-    </div>
-  </el-dialog>
+  <!-- 本地元数据 NFO / 海报 / STRM 预览弹窗 -->
+  <ScrapeMetaDialog v-model="metaDialog.open" :task-id="metaDialog.taskId" :data="metaDialog.data" />
   </div>
 </template>
 
@@ -424,6 +267,10 @@
 import { computed, inject, ref, watch } from 'vue'
 import { api, errMsg, fmtTime, toast } from '../../api'
 import { confirmAction } from '../../composables/confirmDialog'
+import ScrapeReportCard from './ScrapeReportCard.vue'
+import ScrapeMetaDialog from './ScrapeMetaDialog.vue'
+import ScrapeManualDialog from './ScrapeManualDialog.vue'
+import ScrapeTaskCard from './ScrapeTaskCard.vue'
 
 const {
   status,
@@ -443,12 +290,15 @@ const {
   delRule,
   fmtSizeMb,
   tmdbUrl,
+  switchTab,
 } = inject('mediaCtx')
 
-const taskFilter = ref('pending_group')
+const taskFilter = ref('need_confirm')
 const taskPage = ref(1)
 const taskPageSize = ref(10)
 const tasks = ref([])
+const latestReport = ref({ empty: true })
+const reportLoading = ref(false)
 const startingScrape = ref(false)
 const committing = ref(false)
 
@@ -458,66 +308,48 @@ const pagedTasks = computed(() => {
 })
 watch(taskPageSize, () => { taskPage.value = 1 })
 
-const scrapeBtnDisabled = computed(() => !status.value.running || isBusy.value || !status.value.tmdb_configured || activeScrapeRules.value.length === 0)
+const scrapeEnabled = computed(() => !!status.value.enabled?.scrape)
+const scrapeBtnDisabled = computed(() => !status.value.running || !scrapeEnabled.value || isBusy.value || !status.value.tmdb_configured || activeScrapeRules.value.length === 0)
 const commitDisabled = computed(() =>
   !status.value.running
+  || !scrapeEnabled.value
   || (status.value.counts.staged || 0) === 0
-  || ['organize', 'auto_move', 'dedupe'].includes(status.value.gate.active_mode)
+  || ['organize', 'auto_move', 'strm', 'dedupe'].includes(status.value.gate.active_mode)
 )
 const scrapeBtnTip = computed(() => {
   if (!status.value.running) return '顶栏系统处于停止状态，请先启动系统'
-  if (!status.value.tmdb_configured) return '请先在「系统设置」配置 TMDB API Key'
+  if (!scrapeEnabled.value) return '「媒体刮削」总开关已关闭，请先在「策略与设置」中开启'
+  if (!status.value.tmdb_configured) return '请先在「订阅追剧」配置 TMDB API Key'
   if (activeScrapeRules.value.length === 0) return '暂无启用的刮削目录规则，请先点击上方添加'
   if (isBusy.value) return '已有独占整理或刮削任务运行中（严格互斥），请等待结束'
   return ''
 })
 
-function taskStatusText(t) {
-  return {
-    need_confirm: '待确认',
-    staged: '已选待提交',
-    queued: '排队执行中',
-    running: '正在落盘',
-    done: '已完成',
-    skipped: '已跳过',
-    failed: '失败',
-    ignored: '已忽略',
-    no_match: '未匹配到影片',
-    pending: '待处理',
-    canceled: '已取消',
-  }[t.status] || t.status
-}
-
-function taskStatusType(s) {
-  return {
-    need_confirm: 'info',
-    staged: 'warning',
-    queued: 'primary',
-    running: 'primary',
-    done: 'success',
-    skipped: 'info',
-    failed: 'danger',
-    ignored: 'info',
-  }[s] || 'info'
-}
-
 const expandedGroups = ref({})
-
-function groupedItems(t) {
-  return Array.isArray(t?.parsed?._grouped_items) ? t.parsed._grouped_items : []
-}
 
 function toggleGroupExpand(taskId) {
   expandedGroups.value[taskId] = !expandedGroups.value[taskId]
 }
 
 let taskLoadSeq = 0
+async function loadLatestReport() {
+  reportLoading.value = true
+  try {
+    const { data } = await api.get('/api/media/scrape/latest-report')
+    latestReport.value = data || { empty: true }
+  } catch { /* ignore */ }
+  finally { reportLoading.value = false }
+}
+
 async function loadTasks() {
   const seq = ++taskLoadSeq
   try {
-    const { data } = await api.get('/api/media/tasks', {
-      params: { status: taskFilter.value, task_kind: 'scrape', limit: 150 },
-    })
+    const [{ data }] = await Promise.all([
+      api.get('/api/media/tasks', {
+        params: { status: taskFilter.value, task_kind: 'scrape', limit: 150 },
+      }),
+      loadLatestReport(),
+    ])
     if (seq !== taskLoadSeq) return
     tasks.value = data
     const maxPage = Math.max(1, Math.ceil((data?.length || 0) / taskPageSize.value))
@@ -530,6 +362,11 @@ async function loadTasks() {
 async function onTaskFilterChange() {
   taskPage.value = 1
   await loadTasks()
+}
+
+async function goCommitTab() {
+  taskFilter.value = 'commit_group'
+  await onTaskFilterChange()
 }
 
 async function runScrape() {
@@ -659,34 +496,35 @@ async function commitStaged() {
 }
 
 const clearingTasks = ref(false)
-async function clearFinishedTasks() {
+async function clearFailedTasks() {
   if (clearingTasks.value) return
-  const isAllHistory = taskFilter.value === 'failed'
   if (!await confirmAction({
-    title: isAllHistory ? '清理所有已完结和失败的刮削记录？' : '清理已完结和已忽略的刮削记录？',
-    message: '未处理任务将保留。',
+    title: '清理所有失败的刮削任务？',
+    message: '仅清理「失败」队列任务，已完成的历史刮削记录将继续保留在「记录查询 → 刮削记录」。',
     confirmText: '清理',
     danger: true,
   })) return
   clearingTasks.value = true
   try {
-    await api.delete('/api/media/tasks/clear', { params: { scope: isAllHistory ? 'all_history' : 'finished' } })
-    toast.success('已清理历史完结记录')
+    await api.delete('/api/media/tasks/clear', { params: { scope: 'failed' } })
+    toast.success('已清理失败任务')
     await Promise.all([loadStatus(), loadTasks()])
   } catch (e) { toast.error(errMsg(e)) }
   finally { clearingTasks.value = false }
 }
 
 // ---------- 手动搜索 TMDB ----------
-const manualDialog = ref({ open: false, task: null, q: '', kind: 'multi', year: '', loading: false, results: [] })
+const manualDialog = ref({ open: false, mode: 'stage', task: null, q: '', kind: 'multi', year: '', loading: false, results: [] })
+const rebinding = ref(false)
 
-function openManualSearch(task) {
+function openManualSearch(task, mode = 'stage') {
   manualDialog.value = {
     open: true,
+    mode,
     task,
-    q: task.parsed?.title || task.orig_name.replace(/\.[^.]+$/, ''),
-    kind: task.media_type === 'tv' ? 'tv' : 'multi',
-    year: task.parsed?.year || '',
+    q: task.selected_title || task.parsed?.title || task.orig_name.replace(/\.[^.]+$/, ''),
+    kind: (task.selected_kind || task.media_type) === 'tv' ? 'tv' : 'multi',
+    year: task.selected_year || task.parsed?.year || '',
     loading: false,
     results: [],
   }
@@ -712,6 +550,29 @@ async function searchManualTmdb() {
 
 async function pickManualResult(r) {
   if (!manualDialog.value.task) return
+  if (manualDialog.value.mode === 'rebind') {
+    if (rebinding.value) return
+    if (!await confirmAction({
+      title: `确认纠偏改绑为「${r.title}${r.year ? ` (${r.year})` : ''}」？`,
+      message: '将把 115 网盘内已落盘文件迁移至新片名目录、清理旧错误本地元数据并重建 NFO/海报/STRM。',
+      confirmText: '确认改绑',
+      type: 'warning',
+    })) return
+    rebinding.value = true
+    try {
+      const { data } = await api.post(`/api/media/tasks/${manualDialog.value.task.id}/rebind`, {
+        tmdb_id: r.tmdb_id,
+        kind: r.kind,
+      })
+      toast.success(data.msg || '纠偏改绑完成')
+      manualDialog.value.open = false
+      await Promise.all([loadStatus(), loadTasks()])
+    } catch (e) { toast.error(errMsg(e)) }
+    finally { rebinding.value = false }
+    return
+  }
+  if (rebinding.value) return
+  rebinding.value = true
   try {
     const { data } = await api.post(`/api/media/tasks/${manualDialog.value.task.id}/select`, {
       tmdb_id: r.tmdb_id,
@@ -721,6 +582,7 @@ async function pickManualResult(r) {
     manualDialog.value.open = false
     await Promise.all([loadStatus(), loadTasks()])
   } catch (e) { toast.error(errMsg(e)) }
+  finally { rebinding.value = false }
 }
 
 const metaDialog = ref({ open: false, taskId: 0, data: null })

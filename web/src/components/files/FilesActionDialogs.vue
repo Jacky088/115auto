@@ -4,7 +4,7 @@
     <el-dialog v-model="mkdirVisible" title="新建文件夹" :width="'min(420px, calc(100vw - 36px))'" align-center>
       <el-form label-position="top" @submit.prevent="saveMkdir">
         <el-form-item label="文件夹名称">
-          <el-input v-model="mkdirName" placeholder="输入文件夹名称" autofocus @keyup.enter="saveMkdir" />
+          <el-input v-model="mkdirName" :maxlength="255" placeholder="输入文件夹名称" autofocus />
         </el-form-item>
       </el-form>
       <template #footer>
@@ -17,7 +17,7 @@
     <el-dialog v-model="renameVisible" title="重命名" :width="'min(420px, calc(100vw - 36px))'" align-center>
       <el-form label-position="top" @submit.prevent="saveRename">
         <el-form-item label="新名称">
-          <el-input v-model="renameForm.name" placeholder="输入新名称" autofocus @keyup.enter="saveRename" />
+          <el-input v-model="renameForm.name" :maxlength="255" placeholder="输入新名称" autofocus />
         </el-form-item>
       </el-form>
       <template #footer>
@@ -32,6 +32,7 @@
 import { reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api, errMsg, saveOk } from '../../api'
+import { alertWarning } from '../../composables/confirmDialog'
 
 const props = defineProps({
   cid: { type: String, default: '0' },
@@ -44,7 +45,7 @@ const mkdirVisible = ref(false)
 const mkdirName = ref('')
 
 const renameVisible = ref(false)
-const renameForm = reactive({ id: '', name: '' })
+const renameForm = reactive({ id: '', name: '', origName: '' })
 
 const openMkdir = () => {
   mkdirName.value = ''
@@ -55,13 +56,20 @@ const openRename = (row) => {
   if (!row) return
   renameForm.id = String(row.id)
   renameForm.name = row.name
+  renameForm.origName = String(row.name || '').trim()
   renameVisible.value = true
 }
 
 const saveMkdir = async () => {
+  if (busy.value) return
   const name = mkdirName.value.trim()
   if (!name) {
-    ElMessage.warning('请输入文件夹名称')
+    alertWarning({ title: '请完善输入', message: '请输入文件夹名称' })
+    return
+  }
+  if (/[/\\]/.test(name)) {
+    mkdirName.value = ''
+    alertWarning({ title: '名称格式不合法', message: '文件夹名称不能包含 / 或 \\' })
     return
   }
   busy.value = true
@@ -79,9 +87,19 @@ const saveMkdir = async () => {
 }
 
 const saveRename = async () => {
+  if (busy.value) return
   const name = renameForm.name.trim()
   if (!name) {
-    ElMessage.warning('请输入新名称')
+    alertWarning({ title: '请完善输入', message: '请输入新名称' })
+    return
+  }
+  if (/[/\\]/.test(name)) {
+    renameForm.name = ''
+    alertWarning({ title: '名称格式不合法', message: '名称不能包含 / 或 \\' })
+    return
+  }
+  if (name === renameForm.origName) {
+    renameVisible.value = false
     return
   }
   busy.value = true

@@ -6,6 +6,7 @@ import datetime
 import json
 import random
 import re
+import threading
 import time
 
 from ... import database as db
@@ -103,6 +104,61 @@ _pending_scheduled_organize = False
 _pending_scheduled_scrape = False
 _scheduled_ready_at = 0.0
 
+_AUTO_SCRAPE_LOCK = threading.Lock()
+_auto_scrape_first_at: float = 0.0
+_auto_scrape_deadline: float = 0.0
+_auto_scrape_retry_count: int = 0
+_auto_scrape_paths: set[str] = set()
+
+
+def notify_new_media_for_scrape(target_path: str = "", old_replaced_file_id: str = ""):
+    """转存、洗版、云下载或目录整理产生新影片后唤醒防抖自动刮削，并顺手清理被洗版淘汰的旧元数据。"""
+    if old_replaced_file_id:
+        try:
+            from . import meta_gc
+            meta_gc.cleanup_replaced_media_task(str(old_replaced_file_id))
+        except Exception:
+            pass
+    if not bool(db.get_setting("media_scrape_auto_on_new", False)):
+        return
+    global _auto_scrape_first_at, _auto_scrape_deadline
+    now = time.monotonic()
+    tp = str(target_path or "").strip().rstrip("/")
+    with _AUTO_SCRAPE_LOCK:
+        if _auto_scrape_first_at <= 0.0:
+            _auto_scrape_first_at = now
+        _auto_scrape_deadline = min(_auto_scrape_first_at + 300.0, now + 45.0)
+        if tp:
+            _auto_scrape_paths.add(tp)
+
+
+def _match_scrape_rule_ids(paths: set[str]) -> list[int] | None:
+    """将变更的 115 路径匹配到启用的刮削规则 ID 列表（无路径时返回 None 表示扫描全部启用规则）。"""
+    rows = db.query("SELECT id, source_dir, target_dir FROM media_rules WHERE enabled=1 AND scrape_enabled=1")
+    if not rows:
+        return []
+    if not paths:
+        return None
+    matched: list[int] = []
+    for r in rows:
+        candidates = [
+            str(r["source_dir"] or "").strip().rstrip("/"),
+            str(r["target_dir"] or "").strip().rstrip("/"),
+        ]
+        hit = False
+        for rdir in candidates:
+            if not rdir:
+                continue
+            for p in paths:
+                if p == rdir or p.startswith(rdir + "/") or rdir.startswith(p + "/"):
+                    hit = True
+                    break
+            if hit:
+                break
+        if hit:
+            matched.append(int(r["id"]))
+    return matched
+
 async def media_organize_loop():
     """后台定时自动整理与刮削调度循环：
     1. 支持分别开启「定时整理」与「定时刮削」；
@@ -111,85 +167,118 @@ async def media_organize_loop():
     4. 若遇到转存队列或其它独占任务在运行，持续等待其到达终点，绝不并发、绝不丢弃计划。
     """
     global _last_media_fixed_trigger_minute, _pending_scheduled_organize, _pending_scheduled_scrape, _scheduled_ready_at
+    global _auto_scrape_first_at, _auto_scrape_deadline
     logstream.info("organize", "定时整理与刮削调度协程已启动")
     while True:
         try:
             await asyncio.sleep(15)
+            transfer_gate.check_exclusive_watchdog()
             if not is_system_running():
                 continue
 
-            org_enabled = bool(db.get_setting("media_organize_schedule_enabled", False))
-            scr_enabled = bool(db.get_setting("media_scrape_schedule_enabled", False))
-            if not org_enabled and not scr_enabled:
+            org_enabled = bool(db.get_setting("media_organize_enabled", False)) and bool(
+                db.get_setting("media_organize_schedule_enabled", False)
+            )
+            auto_on_new = bool(db.get_setting("media_scrape_enabled", False)) and bool(
+                db.get_setting("media_scrape_auto_on_new", False)
+            )
+            _pending_scheduled_scrape = False
+            if not org_enabled:
                 _pending_scheduled_organize = False
-                _pending_scheduled_scrape = False
                 _scheduled_ready_at = 0.0
-                continue
 
-            sched_type = str(db.get_setting("media_organize_schedule_type", "interval") or "interval")
-            now = time.time()
-            newly_triggered = False
+            if org_enabled:
+                sched_type = str(db.get_setting("media_organize_schedule_type", "interval") or "interval")
+                now = time.time()
+                newly_triggered = False
 
-            if sched_type == "fixed_times":
-                fixed_times_raw = db.get_setting("media_organize_fixed_times", '["06:00", "12:00", "18:00"]')
-                try:
-                    if isinstance(fixed_times_raw, str):
-                        fixed_times = json.loads(fixed_times_raw)
-                    elif isinstance(fixed_times_raw, list):
-                        fixed_times = fixed_times_raw
-                    else:
+                if sched_type == "fixed_times":
+                    fixed_times_raw = db.get_setting("media_organize_fixed_times", '["06:00", "12:00", "18:00"]')
+                    try:
+                        if isinstance(fixed_times_raw, str):
+                            fixed_times = json.loads(fixed_times_raw)
+                        elif isinstance(fixed_times_raw, list):
+                            fixed_times = fixed_times_raw
+                        else:
+                            fixed_times = []
+                    except Exception:
                         fixed_times = []
-                except Exception:
-                    fixed_times = []
 
-                cur_hm = time.strftime("%H:%M")
-                cur_min_key = time.strftime("%Y-%m-%d %H:%M")
-                if cur_hm in fixed_times and cur_min_key != _last_media_fixed_trigger_minute:
-                    _last_media_fixed_trigger_minute = cur_min_key
-                    if org_enabled:
+                    cur_hm = time.strftime("%H:%M")
+                    cur_min_key = time.strftime("%Y-%m-%d %H:%M")
+                    if cur_hm in fixed_times and cur_min_key != _last_media_fixed_trigger_minute:
+                        _last_media_fixed_trigger_minute = cur_min_key
                         _pending_scheduled_organize = True
                         newly_triggered = True
-                    if scr_enabled:
-                        _pending_scheduled_scrape = True
+                else:
+                    hours = max(1, min(168, int(db.get_setting("media_organize_schedule_hours", 12) or 12)))
+                    last_org = float(db.get_setting("media_organize_last_run", 0) or 0)
+                    if not _pending_scheduled_organize and (now - last_org >= hours * 3600):
+                        _pending_scheduled_organize = True
                         newly_triggered = True
-            else:
-                hours = max(1, min(168, int(db.get_setting("media_organize_schedule_hours", 12) or 12)))
-                last_org = float(db.get_setting("media_organize_last_run", 0) or 0)
-                if org_enabled and not _pending_scheduled_organize and (now - last_org >= hours * 3600):
-                    _pending_scheduled_organize = True
-                    newly_triggered = True
-                last_scr = float(db.get_setting("media_scrape_last_run", 0) or 0)
-                if scr_enabled and not _pending_scheduled_scrape and (now - last_scr >= hours * 3600):
-                    _pending_scheduled_scrape = True
-                    newly_triggered = True
 
-            if newly_triggered:
-                jitter_min = max(0, min(30, int(db.get_setting("schedule_jitter_min", 0) or 0))) if db.get_setting("schedule_enabled", False) else 0
-                _scheduled_ready_at = now + (random.uniform(0, jitter_min * 60) if jitter_min > 0 else 0.0)
+                if newly_triggered:
+                    jitter_min = max(0, min(30, int(db.get_setting("schedule_jitter_min", 0) or 0))) if db.get_setting("schedule_enabled", False) else 0
+                    _scheduled_ready_at = now + (random.uniform(0, jitter_min * 60) if jitter_min > 0 else 0.0)
 
-            # 仅在派发前检查允许时段与开工扰动：时段外触发会保留排队意图，开窗后自动顺延执行
-            if not transfer_gate.is_in_schedule_window() or time.time() < _scheduled_ready_at:
+            # 仅在派发前检查允许时段与风控冷却：时段外或冷却期内保留排队意图，结束后顺延执行
+            if not transfer_gate.is_in_schedule_window():
+                continue
+            if _mw().client.risk_cooldown_remaining() > 0:
                 continue
 
             # 严格排队与互斥执行：
-            # 1. 优先执行「定时整理」
-            if _pending_scheduled_organize:
+            # 1. 执行「定时整理」
+            if _pending_scheduled_organize and time.time() >= _scheduled_ready_at:
                 if transfer_gate.is_exclusive_busy():
                     # 门禁正忙（转存中、其它排空或独占中），保持排队等待
                     continue
                 _pending_scheduled_organize = False
                 logstream.info("organize", "⏰ 定时整理排队到达开启条件，开始执行...")
-                await _mw().execute_organize_queue(trigger="schedule")
+                org_res = await _mw().execute_organize_queue(trigger="schedule")
+                if not (isinstance(org_res, dict) and org_res.get("ok")):
+                    # 异常或风控熔断未推进 media_organize_last_run 时，若为间隔模式则推进冷却窗口，避免 15 秒死循环重放
+                    if str(db.get_setting("media_organize_schedule_type", "interval") or "interval") == "interval":
+                        await asyncio.to_thread(db.set_setting, "media_organize_last_run", time.time())
                 continue
 
-            # 2. 整理未排队或已完成，执行「定时刮削」
-            if _pending_scheduled_scrape:
+            # 2. 事件驱动防抖增量刮削（新影片转存 / 洗版 / 云下载 / 目录整理完成后，等待队列空闲启动）
+            if auto_on_new and _auto_scrape_deadline > 0 and time.monotonic() >= _auto_scrape_deadline:
                 if transfer_gate.is_exclusive_busy():
-                    # 门禁正忙（整理中、转存中等），排队等待
                     continue
-                _pending_scheduled_scrape = False
-                logstream.info("scrape", "⏰ 定时刮削排队到达开启条件，开始执行...")
-                await _mw().execute_scrape_queue(mode="scan_and_run")
+                queued_row = await asyncio.to_thread(
+                    db.query, "SELECT count(*) c FROM transfers WHERE status IN ('queued','running')", one=True,
+                )
+                if queued_row and int(queued_row["c"] or 0) > 0:
+                    continue
+                with _AUTO_SCRAPE_LOCK:
+                    pending_paths = set(_auto_scrape_paths)
+                    _auto_scrape_paths.clear()
+                    _auto_scrape_first_at = 0.0
+                    _auto_scrape_deadline = 0.0
+                rule_ids = await asyncio.to_thread(_match_scrape_rule_ids, pending_paths)
+                if rule_ids is None or len(rule_ids) > 0:
+                    logstream.info("scrape", "✨ 检测到新影片/洗版入库且转存队列空闲，自动启动增量媒体刮削...")
+                    res = await _mw().execute_scrape_queue(mode="scan_and_run", rule_ids=rule_ids, scan_paths=pending_paths or None)
+                    global _auto_scrape_retry_count
+                    if isinstance(res, dict) and res.get("ok"):
+                        _auto_scrape_retry_count = 0
+                    elif pending_paths:
+                        _auto_scrape_retry_count += 1
+                        risk_hit = bool(isinstance(res, dict) and res.get("risk_aborted"))
+                        cd = _mw().client.risk_cooldown_remaining()
+                        if _auto_scrape_retry_count >= 3:
+                            logstream.warn("scrape", "⚠️ 自动增量刮削连续重试失败已达上限，暂停自动重放（可稍后手动触发）")
+                            _auto_scrape_retry_count = 0
+                        else:
+                            backoff = max(180.0, float(cd) + 30.0) if (risk_hit or cd > 0) else (120.0 * _auto_scrape_retry_count)
+                            with _AUTO_SCRAPE_LOCK:
+                                _auto_scrape_paths.update(pending_paths)
+                                if not _auto_scrape_first_at:
+                                    _auto_scrape_first_at = time.monotonic()
+                                _auto_scrape_deadline = time.monotonic() + backoff
+                else:
+                    logstream.info("scrape", "ℹ️ 新入库路径未命中任何启用的刮削目录规则，跳过本次自动刮削")
         except asyncio.CancelledError:
             break
         except Exception as e:

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import random
 import re
+import threading
 import time
 
 from .. import database as db
@@ -97,6 +98,11 @@ def _is_space_error(err: str) -> bool:
     return any(k in s for k in _SPACE_MARKERS)
 
 
+def invalidate_space_probe(blocked: bool = True, reason: str = ""):
+    """写操作命中空间不足时立即刷新探测缓存，避免后续 300 秒继续放行任务。"""
+    _SPACE_PROBE.update(ts=time.time() if blocked else 0.0, blocked=blocked, reason=reason[:200])
+
+
 def _space_gate() -> tuple[bool, str]:
     """空间门闸：115 使用率过高时挂起整个队列（任务保持 queued，不判失败、不计重试）。
 
@@ -188,38 +194,43 @@ def _norm_entry_name(s: str) -> str:
 
 
 _dir_cache: dict[int, tuple[float, set[str]]] = {}
+_dir_cache_lock = threading.Lock()
 
 
 def _get_dir_names_cached(cid: int) -> set[str]:
     ttl = max(0, int(float(db.get_setting("dedup_cache_ttl_sec", 90) or 0)))
     now = time.time()
     cache_dict = getattr(_qw(), "_dir_cache", _dir_cache)
-    if ttl > 0 and cid in cache_dict:
-        ts, cached = cache_dict[cid]
-        if now - ts < ttl:
-            return cached
+    with _dir_cache_lock:
+        if ttl > 0 and cid in cache_dict:
+            ts, cached = cache_dict[cid]
+            if now - ts < ttl:
+                return set(cached)
     names = pan.list_file_names(cid, limit=5000)
     if ttl > 0:
-        # 防长期运行内存缓慢增长：超限时先清过期项，仍超限则整体重建
-        if len(cache_dict) > 512:
-            for k in [k for k, (ts, _) in cache_dict.items() if now - ts >= ttl]:
-                cache_dict.pop(k, None)
+        with _dir_cache_lock:
+            # 防长期运行内存缓慢增长：超限时先清过期项，仍超限则整体重建
             if len(cache_dict) > 512:
-                cache_dict.clear()
-        cache_dict[cid] = (now, names)
+                for k in [k for k, (ts, _) in cache_dict.items() if now - ts >= ttl]:
+                    cache_dict.pop(k, None)
+                if len(cache_dict) > 512:
+                    cache_dict.clear()
+            cache_dict[cid] = (now, names)
     return names
 
 
 def _add_to_dir_cache(cid: int, name: str):
     cache_dict = getattr(_qw(), "_dir_cache", _dir_cache)
-    if cid in cache_dict:
-        cache_dict[cid][1].add(name)
+    with _dir_cache_lock:
+        if cid in cache_dict:
+            cache_dict[cid][1].add(name)
 
 
 def _invalidate_dir_cache(cid: int):
     """转存落盘后主动失效该目录缓存，防并发或连续转存时的假阴性脏读。"""
     cache_dict = getattr(_qw(), "_dir_cache", _dir_cache)
-    cache_dict.pop(cid, None)
+    with _dir_cache_lock:
+        cache_dict.pop(cid, None)
 
 
 def _assert_still_running(job: dict):

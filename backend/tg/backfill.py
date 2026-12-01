@@ -33,7 +33,11 @@ def _parse_page(html: str):
 
 
 async def _fetch_before(client: httpx.AsyncClient, name: str, before: int) -> list[dict]:
-    resp = await client.get(f"https://t.me/s/{name}?before={before}", timeout=_TIMEOUT)
+    resp = await client.get(
+        f"https://t.me/s/{name}?before={before}",
+        headers={"User-Agent": "Mozilla/5.0"},
+        timeout=_TIMEOUT,
+    )
     if resp.status_code != 200:
         raise RuntimeError(f"HTTP {resp.status_code}")
     return await asyncio.to_thread(_parse_page, resp.text)
@@ -158,8 +162,7 @@ async def backfill_channel(client: httpx.AsyncClient, ch: dict, newest_min_id: i
                     else:
                         await asyncio.to_thread(_remember_message, name, m)
                 except Exception as e:
-                    logstream.error("backfill", f"[{name}] 补漏消息 {m['id']} 处理失败: {e}")
-                    await asyncio.to_thread(_remember_message, name, m)
+                    logstream.error("backfill", f"[{name}] 补漏消息 {m['id']} 处理失败（本轮跳过，不标记已处理）: {e}")
             else:
                 await asyncio.to_thread(_remember_message, name, m)
             processed += 1

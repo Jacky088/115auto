@@ -105,14 +105,16 @@ def _clamp_page(page: int, size: int, max_size: int) -> tuple[int, int]:
 
 
 def _clean_dir_action(v) -> str:
-    """未分类动作：skip，或 / 开头的 115 网盘子目录（拒绝根目录、..、空格）。"""
+    """未分类动作：skip，或 / 开头的 115 网盘子目录（拒绝根目录、.、..、反斜杠、空字符、空格）。"""
     s = str(v or "").strip()
     if not s or s == "skip":
         return "skip"
+    if "\x00" in s or "\\" in s:
+        raise HTTPException(400, "目录不能包含反斜杠或空字符")
     if not s.startswith("/") or not s.strip("/"):
         raise HTTPException(400, "未分类动作需为 skip 或 / 开头的网盘目录（如 /未整理）")
-    if any(p == ".." for p in s.split("/")) or any(ch.isspace() for ch in s):
-        raise HTTPException(400, "未分类目录不能包含 .. 或空格（如 /未整理）")
+    if any(p in (".", "..") for p in s.split("/") if p) or any(ch.isspace() for ch in s):
+        raise HTTPException(400, "未分类目录不能包含 .、.. 或空格（如 /未整理）")
     if len(s) > 200:
         raise HTTPException(400, "未分类目录过长，请控制在 200 个字符以内")
     return s.rstrip("/")

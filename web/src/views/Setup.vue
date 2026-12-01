@@ -182,7 +182,7 @@ import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api, errMsg } from '../api'
-import { confirmAction } from '../composables/confirmDialog'
+import { alertWarning, confirmAction } from '../composables/confirmDialog'
 import { resetWizardCache } from '../router'
 import CookieImportDialog from '../components/CookieImportDialog.vue'
 import UserbotLogin from '../components/UserbotLogin.vue'
@@ -340,9 +340,9 @@ watch(channelLines, (names) => {
   }
 }, { immediate: true })
 const addChannels = async () => {
-  if (wizardSubOnly.value === null) { ElMessage.warning('请先选择订阅模式（全盘转存 / 仅订阅）'); return }
+  if (wizardSubOnly.value === null) { alertWarning({ title: '请选择订阅模式', message: '请先选择订阅模式（全盘转存 / 仅订阅）' }); return }
   const rawLines = channelText.value.split('\n').map(l => l.trim()).filter(Boolean)
-  if (!rawLines.length) { ElMessage.warning('请至少输入一个监控频道'); return }
+  if (!rawLines.length) { alertWarning({ title: '请输入监控频道', message: '请至少输入一个监控频道' }); return }
   adding.value = true
   let ok = 0
   const fails = []
@@ -396,9 +396,10 @@ const startNow = async () => {
     ElMessage.success('系统已开始运行')
   } catch (e) {
     ElMessage.error(errMsg(e))
-  } finally {
     starting.value = false
+    return
   }
+  starting.value = false
   router.push('/dashboard')
 }
 const finish = async () => {

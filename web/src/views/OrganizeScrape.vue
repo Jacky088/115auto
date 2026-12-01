@@ -15,7 +15,7 @@
       show-icon
       :closable="false"
       class="mb16"
-      title="归档任务执行中，结束后再运行整理或刮削"
+      title="归档任务执行中，结束后再运行整理、刮削或 STRM"
     />
     <el-alert
       v-else-if="isMediaRunning && status.gate.active_mode !== activeTab"
@@ -49,6 +49,13 @@
             </span>
           </template>
           <ScrapeTab ref="scrapeTabRef" />
+        </el-tab-pane>
+
+        <el-tab-pane name="strm">
+          <template #label>
+            <span class="tab-label"><el-icon><StrmIcon /></el-icon><span>STRM 生成</span></span>
+          </template>
+          <StrmTab ref="strmTabRef" />
         </el-tab-pane>
 
         <el-tab-pane name="dedupe">
@@ -90,16 +97,19 @@ import { usePersistedTab } from '../composables/usePersistedTab'
 import '../components/media/media.css'
 import OrganizeTab from '../components/media/OrganizeTab.vue'
 import ScrapeTab from '../components/media/ScrapeTab.vue'
+import StrmTab from '../components/media/StrmTab.vue'
+import StrmIcon from '../components/media/StrmIcon.vue'
 import DedupeTab from '../components/media/DedupeTab.vue'
 import MediaSettingsTab from '../components/media/MediaSettingsTab.vue'
 import MediaRuleDialog from '../components/media/MediaRuleDialog.vue'
 
 const route = useRoute()
-const activeTab = usePersistedTab('media', ['organize', 'scrape', 'dedupe', 'settings'], 'organize', route)
+const activeTab = usePersistedTab('media', ['organize', 'scrape', 'strm', 'dedupe', 'settings'], 'organize', route)
 const pageLoading = ref(true)
 
 const organizeTabRef = ref(null)
 const scrapeTabRef = ref(null)
+const strmTabRef = ref(null)
 const dedupeTabRef = ref(null)
 const settingsTabRef = ref(null)
 const ruleDialogRef = ref(null)
@@ -113,6 +123,8 @@ const paginationLayout = computed(() => (isMobile.value ? 'prev, pager, next' : 
 const status = ref({
   running: false,
   tmdb_configured: false,
+  strm_configured: false,
+  enabled: { organize: false, scrape: false, strm: false, dedupe: false },
   gate: {
     active_mode: 'none',
     gate_state: 'idle',
@@ -120,12 +132,14 @@ const status = ref({
     exclusive_busy: false,
     organize_running: false,
     scrape_running: false,
+    strm_running: false,
     auto_move_running: false,
     drain_progress: {},
     media_progress: {},
   },
-  counts: { need_confirm: 0, staged: 0, queued: 0, running: 0, done: 0, organize_rules: 0, scrape_rules: 0, dedupe_rules: 0, records: 0 },
-  last_run: { organize: 0, scrape: 0, dedupe: 0 },
+  counts: { need_confirm: 0, staged: 0, queued: 0, running: 0, done: 0, organize_rules: 0, scrape_rules: 0, dedupe_rules: 0, records: 0, strm_ready: 0 },
+  last_run: { organize: 0, scrape: 0, strm: 0, dedupe: 0 },
+  schedule: { organize_enabled: false, organize_type: 'interval', organize_hours: 12, scrape_auto_on_new: false },
 })
 
 const rules = ref([])
@@ -137,10 +151,11 @@ const activeOrganizeRules = computed(() => organizeRules.value.filter(r => !!r.e
 const activeScrapeRules = computed(() => scrapeRules.value.filter(r => !!r.enabled))
 
 const isBusy = computed(() => !!(status.value.gate.exclusive_busy ?? status.value.gate.busy))
-const isMediaRunning = computed(() => ['organize', 'scrape', 'dedupe'].includes(status.value.gate.active_mode))
+const isMediaRunning = computed(() => ['organize', 'scrape', 'strm', 'dedupe'].includes(status.value.gate.active_mode))
 const mediaModeLabel = computed(() => ({
   organize: '目录整理',
   scrape: '媒体刮削',
+  strm: 'STRM 生成',
   dedupe: '重复清理',
 }[status.value.gate.active_mode] || status.value.gate.mode_label || '后台任务'))
 
@@ -270,6 +285,7 @@ provide('mediaCtx', {
   delRule,
   fmtSizeMb,
   tmdbUrl,
+  switchTab: (tab) => { activeTab.value = tab; onTabChange(tab) },
 })
 
 function onTabChange(tab) {
@@ -281,12 +297,17 @@ function onTabChange(tab) {
     loadRules()
     scrapeTabRef.value?.loadTasks()
     loadStatus()
+  } else if (tab === 'strm') {
+    strmTabRef.value?.loadLogs()
+    loadStatus()
   } else if (tab === 'dedupe') {
     dedupeTabRef.value?.loadDedupeRules()
     dedupeTabRef.value?.loadDedupeRecords()
     loadStatus()
   } else if (tab === 'settings') {
-    settingsTabRef.value?.loadSettings()
+    if (!settingsTabRef.value?.isDirty?.()) {
+      settingsTabRef.value?.loadSettings()
+    }
     loadStatus()
   }
 }
@@ -299,12 +320,15 @@ const mediaPoll = usePolling(async () => {
   const curPending = Number(status.value.counts?.running || 0) + Number(status.value.counts?.queued || 0)
   const finishedOrganize = prevPollMode === 'organize' && mode !== 'organize'
   const finishedScrape = (prevPollMode === 'scrape' && mode !== 'scrape') || (prevScrapePending > 0 && curPending === 0)
+  const finishedStrm = prevPollMode === 'strm' && mode !== 'strm'
   const finishedDedupe = prevPollMode === 'dedupe' && mode !== 'dedupe'
 
   if (activeTab.value === 'organize' && (mode === 'organize' || finishedOrganize || !organizeTabRef.value?.hasRecords())) {
     await organizeTabRef.value?.loadRecords()
   } else if (activeTab.value === 'scrape' && (mode === 'scrape' || curPending > 0 || finishedScrape)) {
     await scrapeTabRef.value?.loadTasks()
+  } else if (activeTab.value === 'strm' && (mode === 'strm' || finishedStrm || !strmTabRef.value?.hasLogs())) {
+    await strmTabRef.value?.loadLogs()
   } else if (activeTab.value === 'dedupe' && (mode === 'dedupe' || finishedDedupe || !dedupeTabRef.value?.hasRecords())) {
     await dedupeTabRef.value?.loadDedupeRecords()
   }
@@ -324,6 +348,7 @@ onMounted(async () => {
       loadRules(),
       organizeTabRef.value?.loadRecords(),
       scrapeTabRef.value?.loadTasks(),
+      strmTabRef.value?.loadLogs(),
       settingsTabRef.value?.loadSettings(),
       dedupeTabRef.value?.loadDedupeRules(),
       dedupeTabRef.value?.loadDedupeRecords(),

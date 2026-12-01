@@ -43,7 +43,10 @@ def organize_seasons(cid: int, min_files: int = 2) -> int:
         if target is None:
             resp = pan.pan_call(client.fs_mkdir, {"cname": sname, "pid": cid})
             if not resp.get("state"):
-                raise pan.Pan115Error(f"创建 {sname} 失败: {str(resp)[:200]}")
+                errno = resp.get("errno") or resp.get("errNo") or resp.get("code") or ""
+                msg = resp.get("error") or resp.get("msg") or str(resp)[:200]
+                pan.note_115_error(f"{msg} errno={errno}".strip() if errno else str(msg))
+                raise pan.Pan115Error(f"创建 {sname} 失败: {msg}")
             data = resp.get("data", {}) or {}
             new_id = pan._to_int(data.get("file_id") or data.get("cid") or resp.get("cid"), 0)
             if not new_id:
@@ -61,7 +64,7 @@ def organize_seasons(cid: int, min_files: int = 2) -> int:
     return moved
 
 
-def walk_media_tree(root_cid: int, root_path: str, max_depth: int = 4) -> dict:
+def walk_media_tree(root_cid: int, root_path: str, max_depth: int = 4, max_dirs: int = 1500) -> dict:
     """礼貌遍历 115 指定目录下的文件树（自动将 BDMV 原盘视为整体目录不拆散内部流文件）。
 
     返回 {"files": [...], "bdmv_dirs": [...], "dirs": [...]}
@@ -75,6 +78,8 @@ def walk_media_tree(root_cid: int, root_path: str, max_depth: int = 4) -> dict:
 
     scanned_dirs = 0
     while queue_dirs:
+        if scanned_dirs >= max_dirs or pan.risk_cooldown_remaining() > 0:
+            break
         cur_cid, cur_path, rel_parents, depth = queue_dirs.pop(0)
         if depth > max_depth:
             continue

@@ -85,7 +85,7 @@
           <template #default="{ row }">
             <el-tooltip placement="top" :disabled="row.media_type !== 'movie'"
                         content="电影库规则会跳过带集数标识（S01E01/第1集）的文件，避免重名影片错位归档">
-              <el-select v-model="row.media_type" size="small" style="width: 104px" fit-input-width
+              <el-select v-model="row.media_type" size="small" style="width: 104px"
                          @change="$emit('save-rule', row)">
                 <el-option label="自动" value="auto" />
                 <el-option label="电影库" value="movie" />
@@ -151,7 +151,7 @@
                   v-model="row.enabled"
                   :active-value="1"
                   :inactive-value="0"
-                  :disabled="!!(row.dir_match && !cloudValid(row))"
+                  :disabled="!!(row.dir_match && !cloudValid(row) && !row.enabled)"
                   @change="$emit('save-rule', row)"
                 />
               </span>

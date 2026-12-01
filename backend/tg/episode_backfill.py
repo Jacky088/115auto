@@ -224,10 +224,14 @@ async def _process_request(req: dict) -> None:
     pages = 0
     aborted = False  # 翻页异常中断：本轮不推进已搜索范围（下次可重搜这段历史）
     lowest_visited = message_id  # 本轮实际翻到的最早位置（含空页与找齐提前停止的场景）
-    async with httpx.AsyncClient(proxy=polling._proxy(), follow_redirects=True) as client:
+    async with httpx.AsyncClient(
+        proxy=polling._proxy(),
+        follow_redirects=True,
+        headers={"User-Agent": "Mozilla/5.0"},
+    ) as client:
         while pages < _MAX_PAGES:
-            if before <= searched_floor:
-                break  # 已翻到此前搜索过的最早位置，这段历史无需重翻
+            if before <= 1:
+                break
             try:
                 resp = await client.get(f"https://t.me/s/{channel}",
                                         params={"before": before}, timeout=20)
@@ -244,7 +248,7 @@ async def _process_request(req: dict) -> None:
                 lowest_visited = min(lowest_visited, before)  # 空页也算翻到该位置（已到频道最早消息）
                 break  # 已到频道最早消息
             ids = [m["id"] for m in posts]
-            if min(ids) >= before:
+            if max(ids) >= before:
                 # 防御：服务端偶尔忽略 before 参数。不推进已搜索范围，避免死循环
                 logstream.warn("backfill", f"[{channel}] 分页参数异常（before={before} 未生效），本轮终止")
                 aborted = True
@@ -252,7 +256,7 @@ async def _process_request(req: dict) -> None:
             pages += 1
             lowest_visited = min(lowest_visited, min(ids))
             for p in posts:
-                if p["id"] >= message_id or p["id"] <= searched_floor:
+                if p["id"] >= message_id:
                     continue
                 epn = _match_post(p["text"] or "", base, cur_season, cur_ep)
                 if epn is not None:
@@ -260,7 +264,11 @@ async def _process_request(req: dict) -> None:
             # 更早的每一集都找到了候选 → 无需继续翻
             if all(epn in found for epn in range(1, cur_ep)):
                 break
-            before = min(ids)
+            next_before = min(ids)
+            # 若此前已向下翻到过 searched_floor，跳过已扫描区间直接续扫更早历史
+            if searched_floor > 0 and next_before > searched_floor and before > searched_floor:
+                next_before = searched_floor
+            before = next_before
             await asyncio.sleep(_PAGE_SLEEP)
 
     # 只有自然结束（预算用尽/翻到频道头部/集数找齐）才推进已搜索范围：

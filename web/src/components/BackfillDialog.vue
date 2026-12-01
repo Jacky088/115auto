@@ -8,13 +8,13 @@
   >
     <el-form label-width="96px">
       <el-form-item label="剧名关键词">
-        <el-input v-model="form.keyword" placeholder="用于匹配频道历史帖子的剧名" />
+        <el-input v-model="form.keyword" maxlength="100" placeholder="用于匹配频道历史帖子的剧名" />
       </el-form-item>
 
       <!-- 转存记录模式：支持手动校准当前集数与频道 -->
       <template v-if="form.mode === 'transfer'">
         <el-form-item label="当前集数">
-          <el-input-number v-model="form.ep" :min="1" :max="9999" :precision="0" :value-on-clear="1" style="width: 130px" />
+          <el-input-number v-model="form.ep" :min="1" :max="999" :precision="0" :value-on-clear="1" style="width: 130px" />
           <span class="bf-line" style="margin-left: 8px">{{ epRange }}</span>
         </el-form-item>
         <el-form-item label="频道">
@@ -45,6 +45,7 @@
 import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api, errMsg, saveOk } from '../api'
+import { alertWarning } from '../composables/confirmDialog'
 
 const visible = ref(false)
 const loading = ref(false)
@@ -58,7 +59,7 @@ const form = ref({
 
 const epRange = computed(() => {
   const n = parseInt(form.value.ep, 10)
-  if (!n || n <= 1) return '（将补第 1 集）'
+  if (!n || n <= 1) return '（需 ≥ 2 集才可向前补全）'
   return `（将向前翻找第 1~${n - 1} 集）`
 })
 
@@ -97,11 +98,12 @@ const openForSubscription = (row) => {
 
 const submit = async () => {
   if (!form.value.keyword.trim()) {
-    ElMessage.warning('请填写剧名关键词')
+    alertWarning({ title: '请完善输入', message: '请填写剧名关键词' })
     return
   }
-  if (form.value.mode === 'transfer' && !form.value.ep) {
-    ElMessage.warning('请填写当前集数（标题未识别出集数时需手动填写）')
+  if (form.value.mode === 'transfer' && (!form.value.ep || form.value.ep < 2)) {
+    form.value.ep = 2
+    alertWarning({ title: '集数需大于 1', message: '当前集数需 ≥ 2（第 1 集没有更早的分集可补）' })
     return
   }
   loading.value = true

@@ -100,7 +100,7 @@
           class="search-input"
           clearable
           :placeholder="searchScope === 'dir' && cid !== '0' ? '搜索当前目录' : '搜索全盘文件'"
-          @keyup.enter="handleSearch"
+          @keyup.enter="!loading && handleSearch()"
           @clear="handleClearSearch"
         >
           <template #prefix><el-icon><Search /></el-icon></template>
@@ -137,6 +137,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
+import { alertWarning } from '../../composables/confirmDialog'
 import {
   Back,
   CopyDocument,
@@ -230,7 +231,7 @@ const toggleBookmark = () => {
     return
   }
   if (bookmarks.value.length >= 12) {
-    ElMessage.warning('最多收藏 12 个常用目录，请先移除不常用的')
+    alertWarning({ title: '收藏数量已达上限', message: '最多收藏 12 个常用目录，请先移除不常用的' })
     return
   }
   bookmarks.value.push({ id: curId, name: props.currentName, path: props.currentFullPath })

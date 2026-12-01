@@ -349,7 +349,7 @@ async def bot_command_loop():
                                     tid = int(parts[1])
                                     ep_hint = int(parts[2]) if len(parts) > 2 else 0
                                 except ValueError:
-                                    tid = 0
+                                    tid, ep_hint = 0, 0
                                 reply, kb = await asyncio.to_thread(
                                     _backfill_confirm, tid, ep_hint)
                                 payload = {"chat_id": chat_id, "text": reply}
@@ -460,20 +460,7 @@ async def bot_command_loop():
                                or upd.get("edited_message") or {})
                         msg_chat_id = str(msg.get("chat", {}).get("id", ""))
                         if msg_chat_id != chat_id:
-                            # notify 配置为群聊时，允许来自任意私聊的首次指令完成管理员绑定（TOFU）；
-                            # 绑定完成后指令仍仅在授权对话内执行
-                            if (str(msg.get("chat", {}).get("type") or "") == "private"
-                                    and not str(await asyncio.to_thread(db.get_setting, "tg_admin_id", "") or "").strip()):
-                                ok, _ = await asyncio.to_thread(_check_sender, msg)
-                                if ok:
-                                    try:
-                                        await client.post(
-                                            f"https://api.telegram.org/bot{token}/sendMessage",
-                                            json={"chat_id": msg_chat_id,
-                                                  "text": "✅ 管理员绑定成功，现在可在已配置的通知群聊/对话中使用 Bot 指令。"})
-                                    except Exception:
-                                        pass
-                            continue  # 非授权对话
+                            continue  # 非授权对话（禁止任意未授权私聊抢绑 tg_admin_id）
                         sender_ok, sender_hint = await asyncio.to_thread(_check_sender, msg)
                         if not sender_ok:
                             try:
@@ -594,8 +581,13 @@ async def bot_command_loop():
                         except Exception as e:
                             reply = f"指令执行失败: {e}"
                         try:
+                            send_payload = {"chat_id": chat_id, "text": reply}
+                            if text.startswith("/stop") and "确认请点按钮" in reply:
+                                send_payload["reply_markup"] = {
+                                    "inline_keyboard": [[{"text": "✅ 确认停止运行", "callback_data": "s:stopgo"}]]
+                                }
                             await client.post(f"https://api.telegram.org/bot{token}/sendMessage",
-                                              json={"chat_id": chat_id, "text": reply})
+                                              json=send_payload)
                         except Exception:
                             pass  # 回复发送失败不影响指令已执行，下轮继续
         except Exception as e:

@@ -17,6 +17,7 @@ MAX_PATTERN_LEN = 200
 # 形态 1：量词紧跟在「本身已带可变量词的组」之后（字面量括号写作 \) 带反斜杠，不会被误伤）。
 # 组尾是 +/*（可变长）必危险；组尾是 {n,m} 可变区间同样危险；精确 {n}（如 (?:S\d{2})+）无歧义膨胀，交由平衡扫描判定
 _NESTED_QUANT = re.compile(r"[+*]\)[+*{]|\{\d+,\d*\}\)[+*{]")
+_MULTI_WILDCARD = re.compile(r"(?:\.\*|\.\+|\[[^\]]+\][+*]).*(?:\.\*|\.\+|\[[^\]]+\][+*]).*(?:\.\*|\.\+|\[[^\]]+\][+*])")
 
 
 def _group_is_risky(body: str) -> bool:
@@ -29,7 +30,7 @@ def _group_is_risky(body: str) -> bool:
         return True
     if "|" in body:
         parts = body.split("|")
-        if any(p == "" for p in parts):
+        if any(p == "" or "\x00" in p for p in parts):
             return True
         firsts = [p[:1] for p in parts if p]
         if len(firsts) > 1 and len(set(firsts)) < len(firsts):
@@ -40,7 +41,7 @@ def _group_is_risky(body: str) -> bool:
 def _find_risky_quantified_group(pattern: str) -> bool:
     """平衡扫描顶层分组：检查「分组后紧跟量词」且分组体存在歧义膨胀空间的形态。"""
     cleaned = re.sub(r"\\[()]", "", pattern)          # 剥离字面量括号
-    cleaned = re.sub(r"\[(?:[^\]\\]|\\.)*\]", " ", cleaned)  # 剥离字符类
+    cleaned = re.sub(r"\[(?:[^\]\\]|\\.)*\]", "\x00", cleaned)  # 字符类替换为哨兵，避免与普通字面量混淆
     n = len(cleaned)
     i = 0
     while i < n:
@@ -82,6 +83,8 @@ def validate_pattern(pattern: str) -> str | None:
         return f"正则无效: {e}"
     if _NESTED_QUANT.search(pattern):
         return "正则包含嵌套量词（如 (a+)+），长文本下可能卡死分类引擎，请改写"
+    if _MULTI_WILDCARD.search(pattern):
+        return "正则包含过多连续无界通配（如 .*.*.*），长文本下可能引发回溯卡顿，请改写"
     if _find_risky_quantified_group(pattern):
         return ("正则包含「可回溯膨胀的分组+量词」组合（如 (a|aa)+ / (a?)+ ），"
                 "长文本下可能卡死分类引擎；请改写为有界形式（如 (?:a{1,3})）")

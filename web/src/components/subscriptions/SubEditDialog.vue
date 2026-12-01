@@ -26,10 +26,13 @@
           placeholder="例如：花絮, 预告, 解说, 抢先版（命中则跳过本订阅）"
         />
       </el-form-item>
-      <el-form-item v-if="qualityPolicyOn" label="最低画质">
-        <el-select v-model="form.min_quality" style="width: 180px">
+      <el-form-item label="最低画质">
+        <el-select v-model="form.min_quality" :disabled="!qualityPolicyOn" style="width: 180px">
           <el-option v-for="o in QUALITY_OPTS" :key="o.value" :label="o.label" :value="o.value" />
         </el-select>
+        <span v-if="!qualityPolicyOn" class="tip-inline" style="margin-left: 8px">
+          需先在「系统设置 → 洗版升级」开启质量策略
+        </span>
       </el-form-item>
       <el-form-item label="备注">
         <el-input v-model="form.note" maxlength="200" placeholder="可选备注说明" />
@@ -54,6 +57,7 @@
 import { reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api, errMsg, saveOk } from '../../api'
+import { alertWarning } from '../../composables/confirmDialog'
 
 const QUALITY_OPTS = [
   { label: '跟随全局', value: '' },
@@ -83,9 +87,9 @@ const form = reactive({
 })
 
 watch(
-  () => props.row,
-  (r) => {
-    if (!r) return
+  [() => props.modelValue, () => props.row],
+  ([open, r]) => {
+    if (!open || !r) return
     form.id = r.id || 0
     form.tmdb_id = r.tmdb_id || null
     form.keyword = r.keyword || ''
@@ -101,9 +105,23 @@ watch(
   { immediate: true },
 )
 
+const splitTerms = (raw) => [...new Set(String(raw || '').split(/[\n,，;；]+/).map((s) => s.trim()).filter(Boolean))]
+
 const save = async () => {
   if (!form.keyword.trim()) {
-    ElMessage.warning('主关键词不能为空')
+    alertWarning({ title: '请完善输入', message: '主关键词不能为空' })
+    return
+  }
+  const aliasList = splitTerms(form.aliases)
+  if (aliasList.length > 20 || aliasList.some((s) => s.length > 100)) {
+    form.aliases = ''
+    alertWarning({ title: '别名格式超限', message: '别名最多 20 条，且单条不超过 100 个字符' })
+    return
+  }
+  const excludeList = splitTerms(form.exclude_keywords)
+  if (excludeList.length > 20 || excludeList.some((s) => s.length > 100)) {
+    form.exclude_keywords = ''
+    alertWarning({ title: '排除词格式超限', message: '排除词最多 20 条，且单条不超过 100 个字符' })
     return
   }
   saving.value = true

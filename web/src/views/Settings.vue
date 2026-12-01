@@ -81,7 +81,7 @@
 
           <el-tab-pane name="api">
             <template #label><span class="tab-label"><el-icon><Key /></el-icon><span>开放接口</span></span></template>
-            <ApiSettings :f="f" />
+            <ApiSettings :f="f" @sync-f="syncF" />
           </el-tab-pane>
         </el-tabs>
 
@@ -93,10 +93,7 @@
 
     <!-- 未保存提醒浮动条：长表单滚到任何位置都能直接保存。
          放在 el-card 之外，避免卡片 backdrop-filter 成为 position:fixed 的包含块 -->
-    <div v-if="loaded && dirty" class="save-dock">
-      <span class="dock-hint">有未保存的更改</span>
-      <el-button type="primary" size="small" @click="save">保存设置</el-button>
-    </div>
+    <SaveDock :visible="loaded && dirty" @save="save" />
 
     <!-- 系统自检弹窗 -->
     <el-dialog v-model="doctorOpen" title="系统自检" width="min(760px, calc(100vw - 36px))" align-center>
@@ -130,10 +127,11 @@
 import { nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { api, errMsg, saveOk } from '../api'
-import { confirmAction } from '../composables/confirmDialog'
+import { api, errMsg, saveOk, SECRET_MASK } from '../api'
+import { alertWarning, confirmAction } from '../composables/confirmDialog'
 import { useUnsavedGuard } from '../composables/unsavedGuard'
 import { usePersistedTab } from '../composables/usePersistedTab'
+import SaveDock from '../components/SaveDock.vue'
 import TransferSettings from '../components/settings/TransferSettings.vue'
 import ScheduleSettings from '../components/settings/ScheduleSettings.vue'
 import NotifySettings from '../components/settings/NotifySettings.vue'
@@ -177,7 +175,7 @@ const SEARCH_INDEX = [
   { value: '轮询检索间隔', tab: 'transfer', keywords: ['轮询', '间隔', '秒', '分钟', '频控'] },
   { value: '转存与云下载执行间隔', tab: 'transfer', keywords: ['转存', '云下载', '执行', '延迟', '间隔', '频控'] },
   { value: '失败重试退避阶梯 (60s/300s/1800s)', tab: 'transfer', keywords: ['重试', '失败', '退避', '报错', '阶梯'] },
-  { value: '115 空间不足自动暂停', tab: 'transfer', keywords: ['空间', '暂停', '门禁', '门闸', '熔断', 'gb', 'tb', '容量'] },
+  { value: '115 空间不足自动暂停', tab: 'transfer', keywords: ['空间', '暂停', '空间保护', '空间预警', '熔断', 'gb', 'tb', '容量'] },
   { value: '每日转存上限 (1~50 笔/天)', tab: 'transfer', keywords: ['每日', '限额', '上限', '额度', '50'] },
   { value: '分享体积下限 (过滤微小资源)', tab: 'transfer', keywords: ['体积', '下限', '过滤', '小文件', 'gb'] },
   { value: '拟人化连存小憩 (防风控休息)', tab: 'transfer', keywords: ['小憩', '休息', '连存', '防风控', '笔数', '时间'] },
@@ -192,7 +190,7 @@ const SEARCH_INDEX = [
 
   // 风控管理 (schedule)
   { value: '定时计划与避让时间段 (静默防风控)', tab: 'schedule', keywords: ['定时', '计划', '避让', '深夜', '时间段', '起止', '跨零点'] },
-  { value: '开工随机扰动 (Jitter 随机微差)', tab: 'schedule', keywords: ['扰动', '随机', 'jitter', '微差', '防封'] },
+  { value: '开工随机扰动 (随机微差)', tab: 'schedule', keywords: ['扰动', '随机', 'jitter', '微差', '防封'] },
   { value: '运行健康巡检间隔（云下载任务检查）', tab: 'schedule', keywords: ['健康', '巡检', '离线', '检查', '间隔', '云下载'] },
   { value: '同名去重缓存时间 (秒)', tab: 'schedule', keywords: ['去重', '缓存', 'ttl', '秒'] },
 
@@ -200,13 +198,13 @@ const SEARCH_INDEX = [
   { value: '分享追更模式 (同一链接增量转存)', tab: 'wash', keywords: ['追更', '增量', '分享', '同链接', '集数', '加更'] },
   { value: '按文件名同名去重', tab: 'wash', keywords: ['去重', '同名', '查重', '文件名'] },
   { value: '智能画质洗版升级 (高画质替换低画质)', tab: 'wash', keywords: ['洗版', '画质', '4k', '1080p', '升级', '替换', '优质'] },
-  { value: '旧版文件归档目录（移入 115 回收站，可手动还原）', tab: 'wash', keywords: ['旧版', '归档', '回收站', '删除', '目录', '还原'] },
+  { value: '旧版归档目录（升级/替换时移入，不删除）', tab: 'wash', keywords: ['旧版', '归档', '回收站', '删除', '目录', '还原'] },
 
   // 备份恢复 (backup)
   { value: '定时自动备份至 Telegram Bot / WebDAV', tab: 'backup', keywords: ['自动备份', '定时', '计划', '天数', '时间', 'bot'] },
   { value: 'WebDAV 云端备份与恢复', tab: 'backup', keywords: ['webdav', '云端', '坚果云', 'alist', '备份', '恢复'] },
   { value: '导出轻量配置备份 (.json)', tab: 'backup', keywords: ['导出', '配置', '备份', 'json', '下载'] },
-  { value: '导出全量迁移包 (含媒体刮削与台账)', tab: 'backup', keywords: ['全量', '迁移包', '导出', '换机', '换服务器', 'bundle'] },
+  { value: '导出全量迁移包 (含媒体刮削与操作账本)', tab: 'backup', keywords: ['全量', '迁移包', '导出', '换机', '换服务器', 'bundle'] },
   { value: '恢复历史备份或全量迁移包', tab: 'backup', keywords: ['恢复', '还原', '导入', '上传', '覆盖'] },
 
   // 开放接口 (api)
@@ -233,11 +231,34 @@ const onSearchSelect = (item) => {
   activeTab.value = item.tab
   nextTick(() => {
     searchQuery.value = ''
-    const el = document.querySelector(`.settings-page .${item.tab}-settings-group`)
+    const pane = document.querySelector(`.settings-page #pane-${item.tab}`) ||
+      document.querySelector(`.settings-page .${item.tab}-settings-group`)
+    let target = null
+    if (pane) {
+      const term = item.value.toLowerCase()
+      const candidates = pane.querySelectorAll('.el-form-item, .subcard, .feature-switch-pill, .el-card')
+      for (const node of candidates) {
+        const label = node.querySelector('.el-form-item__label, .subcard-head, .feature-title, .el-card__header')
+        if (label && label.textContent.toLowerCase().includes(term)) {
+          target = node
+          break
+        }
+      }
+      if (!target) {
+        for (const node of candidates) {
+          const text = node.textContent.toLowerCase()
+          if (item.keywords?.some((kw) => text.includes(kw.toLowerCase()))) {
+            target = node
+            break
+          }
+        }
+      }
+    }
+    const el = target || document.querySelector(`.settings-page .${item.tab}-settings-group`) || pane
     if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'start' })
-      el.classList.add('tab-pane-highlight')
-      setTimeout(() => el.classList.remove('tab-pane-highlight'), 1800)
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      el.classList.add('setting-highlight-flash')
+      setTimeout(() => el.classList.remove('setting-highlight-flash'), 1800)
     }
   })
 }
@@ -250,8 +271,14 @@ const syncF = (patch) => {
   suppressWatch = true
   Object.assign(f.value, patch)
   nextTick(() => {
-    baselineSnapshot = takeSnapshot()
-    dirty.value = false
+    try {
+      const base = JSON.parse(baselineSnapshot)
+      Object.assign(base.f, patch)
+      baselineSnapshot = JSON.stringify(base)
+    } catch {
+      baselineSnapshot = takeSnapshot()
+    }
+    dirty.value = takeSnapshot() !== baselineSnapshot
     suppressWatch = false
   })
 }
@@ -405,7 +432,8 @@ const validateForm = () => {
   // 1. 每日转存上限 (1 ~ 50)
   const dl = Number(f.value.daily_limit)
   if (!Number.isInteger(dl) || dl < 1 || dl > 50) {
-    ElMessage.warning('每日转存上限必须是 1 ~ 50 之间的整数')
+    f.value.daily_limit = 50
+    alertWarning({ title: '参数设置无效', message: '每日转存上限必须是 1 ~ 50 之间的整数' })
     activeTab.value = 'transfer'
     return false
   }
@@ -413,7 +441,8 @@ const validateForm = () => {
   // 2. 分享体积下限 (>= 0)
   const ms = Number(f.value.min_size_gb)
   if (isNaN(ms) || ms < 0 || ms > 1000) {
-    ElMessage.warning('分享体积下限需为 ≥0 的数字')
+    f.value.min_size_gb = 0
+    alertWarning({ title: '参数设置无效', message: '分享体积下限需为 ≥0 的数字' })
     activeTab.value = 'transfer'
     return false
   }
@@ -423,18 +452,23 @@ const validateForm = () => {
     const sStart = String(f.value.schedule_start || '').trim()
     const sEnd = String(f.value.schedule_end || '').trim()
     if (!sStart || !sEnd) {
-      ElMessage.warning('定时计划的开始时间与结束时间不能为空')
+      f.value.schedule_enabled = false
+      alertWarning({ title: '参数设置无效', message: '定时计划的开始时间与结束时间不能为空' })
       activeTab.value = 'schedule'
       return false
     }
     if (sStart === sEnd) {
-      ElMessage.warning('计划起止时间不能相同')
+      f.value.schedule_end = ''
+      f.value.schedule_enabled = false
+      alertWarning({ title: '参数设置无效', message: '计划起止时间不能相同' })
       activeTab.value = 'schedule'
       return false
     }
     const jm = Number(f.value.schedule_jitter_min)
     if (!Number.isInteger(jm) || jm < 0 || jm > 30) {
-      ElMessage.warning('随机扰动需为 0~30 的整数')
+      f.value.schedule_jitter_min = 0
+      f.value.schedule_enabled = false
+      alertWarning({ title: '参数设置无效', message: '随机扰动需为 0~30 的整数' })
       activeTab.value = 'schedule'
       return false
     }
@@ -444,24 +478,32 @@ const validateForm = () => {
   if (f.value.batch_rest_enabled) {
     const rc = Number(f.value.batch_rest_count)
     if (!Number.isInteger(rc) || rc < 2 || rc > 20) {
-      ElMessage.warning('连存小憩笔数必须是 2 ~ 20 之间的整数')
+      f.value.batch_rest_count = 3
+      f.value.batch_rest_enabled = false
+      alertWarning({ title: '参数设置无效', message: '连存小憩笔数必须是 2 ~ 20 之间的整数' })
       activeTab.value = 'schedule'
       return false
     }
     const rmin = Number(f.value.batch_rest_min_min)
     const rmax = Number(f.value.batch_rest_max_min)
     if (!Number.isInteger(rmin) || rmin < 1 || rmin > 60) {
-      ElMessage.warning('最短小憩时间必须是 1 ~ 60 之间的整数（分钟）')
+      f.value.batch_rest_min_min = 2
+      f.value.batch_rest_enabled = false
+      alertWarning({ title: '参数设置无效', message: '最短小憩时间必须是 1 ~ 60 之间的整数（分钟）' })
       activeTab.value = 'schedule'
       return false
     }
     if (!Number.isInteger(rmax) || rmax < 1 || rmax > 60) {
-      ElMessage.warning('最长小憩时间必须是 1 ~ 60 之间的整数（分钟）')
+      f.value.batch_rest_max_min = 5
+      f.value.batch_rest_enabled = false
+      alertWarning({ title: '参数设置无效', message: '最长小憩时间必须是 1 ~ 60 之间的整数（分钟）' })
       activeTab.value = 'schedule'
       return false
     }
     if (rmin > rmax) {
-      ElMessage.warning(`小憩时间区间有误：最短小憩时间（${rmin} 分钟）不能大于最长小憩时间（${rmax} 分钟）`)
+      f.value.batch_rest_max_min = rmin
+      f.value.batch_rest_enabled = false
+      alertWarning({ title: '参数设置无效', message: `小憩时间区间有误：最短小憩时间（${rmin} 分钟）不能大于最长小憩时间（${rmax} 分钟）` })
       activeTab.value = 'schedule'
       return false
     }
@@ -475,7 +517,8 @@ const validateForm = () => {
           ? f.value.auto_backup_channels.split(',').map((x) => x.trim()).filter(Boolean)
           : [])
     if (channels.length === 0) {
-      ElMessage.warning('开启「定时自动备份」需至少选择一种备份途径（Telegram Bot / WebDAV / 本地存储）')
+      f.value.auto_backup_enabled = false
+      alertWarning({ title: '前置配置未完成', message: '开启「定时自动备份」需至少选择一种备份途径（Telegram Bot / WebDAV / 本地存储）' })
       activeTab.value = 'backup'
       return false
     }
@@ -483,19 +526,24 @@ const validateForm = () => {
       const token = String(f.value.notify_token || '').trim()
       const chatId = String(f.value.notify_chat_id || '').trim()
       if (!token || !chatId) {
-        ElMessage.warning('定时自动备份已勾选 Telegram Bot 途径，请先前往「消息通知」配置 Bot Token 与 Chat ID')
+        f.value.auto_backup_channels = channels.filter((c) => c !== 'tgbot')
+        f.value.auto_backup_enabled = false
+        alertWarning({ title: '前置配置未完成', message: '定时自动备份已勾选 Telegram Bot 途径，请先前往「消息通知」配置 Bot Token 与 Chat ID' })
         activeTab.value = 'notify'
         return false
       }
     }
     const bd = Number(f.value.auto_backup_days)
     if (!Number.isInteger(bd) || bd < 1 || bd > 365) {
-      ElMessage.warning('自动备份间隔必须是 1 ~ 365 天之间的整数')
+      f.value.auto_backup_days = 7
+      f.value.auto_backup_enabled = false
+      alertWarning({ title: '参数设置无效', message: '自动备份间隔必须是 1 ~ 365 天之间的整数' })
       activeTab.value = 'backup'
       return false
     }
     if (!f.value.auto_backup_time) {
-      ElMessage.warning('请选择自动备份的推送时间')
+      f.value.auto_backup_enabled = false
+      alertWarning({ title: '参数设置无效', message: '请选择自动备份的推送时间' })
       activeTab.value = 'backup'
       return false
     }
@@ -505,10 +553,20 @@ const validateForm = () => {
   if (f.value.wash_enabled) {
     const dir = String(f.value.wash_archive_dir || '').trim()
     if (!dir || dir === '/' || !dir.startsWith('/') || dir.split('/').includes('..')) {
-      ElMessage.warning('开启「洗版升级」必须先选择旧版归档目录（不能为根目录 /）')
+      f.value.wash_archive_dir = ''
+      f.value.wash_enabled = false
+      alertWarning({ title: '前置配置未完成', message: '开启「洗版升级」必须先选择旧版归档目录（不能为根目录 /）' })
       activeTab.value = 'wash'
       return false
     }
+  }
+
+  const proxyVal = String(f.value.proxy || '').trim()
+  if (proxyVal && proxyVal !== SECRET_MASK && !/^(https?|socks5h?|socks4):\/\/[^\s]+$/i.test(proxyVal)) {
+    f.value.proxy = ''
+    alertWarning({ title: 'TG 代理地址不合规', message: '代理地址需以 http(s):// 或 socks5:// 开头且不能包含空白字符' })
+    activeTab.value = 'transfer'
+    return false
   }
 
   return true
@@ -545,11 +603,19 @@ const save = async () => {
       poll_interval_min: poll.min, poll_interval_max: poll.max,
       transfer_interval_min: trans.min, transfer_interval_max: trans.max,
     })
+    if (String(f.value.proxy || '').trim() && f.value.proxy !== SECRET_MASK) {
+      suppressWatch = true
+      f.value.proxy = SECRET_MASK
+      transferRef.value?.resetProxyEdit?.()
+      await nextTick()
+      suppressWatch = false
+    }
     baselineSnapshot = takeSnapshot()
     dirty.value = false
     saveOk('设置已保存', '转存间隔、限额、开关等已即时生效')
   } catch (e) {
     ElMessage.error(errMsg(e))
+    await load()
   }
 }
 

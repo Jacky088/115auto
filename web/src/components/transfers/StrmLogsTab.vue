@@ -1,0 +1,105 @@
+<template>
+  <div>
+    <div class="toolbar">
+      <el-select v-model="action" clearable placeholder="全部动作" style="width: 130px" @change="loadFromFirst">
+        <el-option label="生成" value="generate" />
+        <el-option label="批量重建" value="rebuild" />
+        <el-option label="清理/替换" value="clean" />
+        <el-option label="替换" value="replace" />
+      </el-select>
+      <el-input
+        v-model="search"
+        clearable
+        placeholder="搜索片名 / .strm 路径 / 直链..."
+        style="width: 250px"
+        @keyup.enter="loadFromFirst"
+        @clear="loadFromFirst"
+      />
+      <el-button :loading="loading" @click="load">刷新</el-button>
+    </div>
+
+    <el-table :data="rows" size="small" v-loading="loading" stripe style="width: 100%" empty-text="暂无 STRM 生成或清理记录">
+      <el-table-column label="时间" width="150">
+        <template #default="{ row }">{{ fmtTime(row.created_at) }}</template>
+      </el-table-column>
+      <el-table-column label="动作" width="95">
+        <template #default="{ row }">
+          <el-tag :type="actionType(row.action)" size="small">{{ actionLabel(row.action) }}</el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column prop="title" label="影视目录" min-width="170" show-overflow-tooltip />
+      <el-table-column prop="strm_path" label="本地 .strm 路径" min-width="220" show-overflow-tooltip />
+      <el-table-column prop="strm_url" label="映射直链 URL" min-width="240" show-overflow-tooltip />
+      <el-table-column prop="detail" label="说明" width="150" show-overflow-tooltip />
+      <el-table-column label="操作" width="90" fixed="right">
+        <template #default="{ row }">
+          <el-button v-if="row.strm_url" link type="primary" size="small" @click="copyUrl(row.strm_url)">复制链接</el-button>
+        </template>
+      </el-table-column>
+    </el-table>
+
+    <el-pagination
+      v-if="total > 0"
+      class="pager"
+      v-model:current-page="page"
+      v-model:page-size="pageSize"
+      :total="total"
+      :page-sizes="[20, 30, 50]"
+      layout="total, sizes, prev, pager, next"
+      @current-change="load"
+      @size-change="loadFromFirst"
+    />
+  </div>
+</template>
+
+<script setup>
+import { onMounted, ref } from 'vue'
+import { ElMessage } from 'element-plus'
+import { api, errMsg, fmtTime } from '../../api'
+
+const rows = ref([])
+const total = ref(0)
+const page = ref(1)
+const pageSize = ref(30)
+const action = ref('')
+const search = ref('')
+const loading = ref(false)
+
+const actionLabel = (a) => ({ generate: '生成', rebuild: '批量重建', clean: '清理/替换', replace: '替换' }[a] || a)
+const actionType = (a) => ({ generate: 'success', rebuild: 'primary', clean: 'warning', replace: 'warning' }[a] || 'info')
+
+let loadSeq = 0
+async function load() {
+  const seq = ++loadSeq
+  loading.value = true
+  try {
+    const { data } = await api.get('/api/media/strm/logs', {
+      params: { action: action.value, search: search.value, page: page.value, page_size: pageSize.value },
+    })
+    if (seq !== loadSeq) return
+    rows.value = data.items || []
+    total.value = data.total || 0
+  } catch (e) {
+    if (seq === loadSeq) ElMessage.error(errMsg(e))
+  } finally {
+    if (seq === loadSeq) loading.value = false
+  }
+}
+
+function loadFromFirst() {
+  page.value = 1
+  load()
+}
+
+async function copyUrl(url) {
+  try {
+    await navigator.clipboard.writeText(url)
+    ElMessage.success('已复制 .strm 直链')
+  } catch {
+    ElMessage.info(url)
+  }
+}
+
+onMounted(load)
+defineExpose({ load })
+</script>

@@ -30,13 +30,12 @@
       </template>
 
       <div class="rules-filter-row">
-        <el-select v-model="catFilter" size="small" style="width: 140px">
+        <el-select v-model="catFilter" style="width: 140px">
           <el-option label="全部分类" value="" />
           <el-option v-for="c in ruleCategories" :key="c" :label="c" :value="c" />
         </el-select>
         <el-input
           v-model="ruleSearch"
-          size="small"
           clearable
           placeholder="搜索正则或说明…"
           style="width: 240px; max-width: 100%"
@@ -86,12 +85,18 @@
         <el-table-column label="操作" width="198" fixed="right">
           <template #default="{ row }">
             <div class="table-actions">
-              <el-button text size="small" :disabled="isFirst(row)" @click="moveRule(row, -1)">上移</el-button>
-              <el-button text size="small" :disabled="isLast(row)" @click="moveRule(row, 1)">下移</el-button>
+              <el-button text size="small" :disabled="Boolean(catFilter || ruleSearch) || isFirst(row)" @click="moveRule(row, -1)">上移</el-button>
+              <el-button text size="small" :disabled="Boolean(catFilter || ruleSearch) || isLast(row)" @click="moveRule(row, 1)">下移</el-button>
               <el-button type="danger" text @click="removeRule(row)">删除</el-button>
             </div>
           </template>
         </el-table-column>
+        <template #empty>
+          <el-empty :image-size="60" description="暂无匹配的规则">
+            <el-button v-if="catFilter || ruleSearch" size="small" @click="catFilter = ''; ruleSearch = ''">清空筛选</el-button>
+            <el-button v-else type="primary" size="small" @click="addRule()">添加第一条规则</el-button>
+          </el-empty>
+        </template>
       </el-table>
 
       <div class="btn-row end" style="margin-top: 14px">
@@ -125,6 +130,8 @@
         <el-button type="primary" @click="helpVisible = false">我知道了</el-button>
       </template>
     </el-dialog>
+
+    <SaveDock :visible="dirtyRules" hint="规则有未保存的更改" button-text="保存规则" @save="saveRules" />
   </div>
 </template>
 
@@ -133,8 +140,9 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { ArrowDown } from '@element-plus/icons-vue'
 import { api, errMsg, saveOk } from '../api'
-import { confirmAction } from '../composables/confirmDialog'
+import { alertWarning, confirmAction } from '../composables/confirmDialog'
 import { useUnsavedGuard } from '../composables/unsavedGuard'
+import SaveDock from '../components/SaveDock.vue'
 import BlacklistCard from '../components/rules/BlacklistCard.vue'
 import RuleSandboxCard from '../components/rules/RuleSandboxCard.vue'
 
@@ -182,7 +190,11 @@ const regexError = (pat) => {
   const s = String(pat || '').trim()
   if (!s) return ''
   try {
-    new RegExp(s, 'i')
+    // 兼容 Python 常见内联修饰 (?i) 与命名捕获组 (?P<name>...)，避免前端误拦
+    const jsCompatible = s
+      .replace(/\(\?[imsx]+\)/g, '')
+      .replace(/\(\?P<([^>]+)>/g, '(?<$1>')
+    new RegExp(jsCompatible, 'i')
     return ''
   } catch (e) {
     return `正则语法错误：${e.message}`
@@ -202,7 +214,7 @@ const loadRules = async () => {
     await nextTick()
     suppressWatch = false
     dirtyRules.value = false
-  } catch (e) { ElMessage.error(errMsg(e)) }
+  } catch (e) { alertWarning({ title: '规则保存失败', message: errMsg(e) }) }
 }
 
 const isFirst = (row) => rules.value.indexOf(row) <= 0
@@ -267,16 +279,19 @@ const saveRules = async () => {
   for (let i = 0; i < rules.value.length; i++) {
     const r = rules.value[i]
     const p = Number(r.priority)
-    if (!Number.isInteger(p) || p < 1) {
-      ElMessage.warning(`第 ${i + 1} 条规则的优先级必须是大于等于 1 的整数`)
+    if (!Number.isInteger(p) || p < 1 || p > 9999) {
+      r.priority = 10
+      alertWarning({ title: '规则配置无效', message: `第 ${i + 1} 条规则的优先级必须是 1 ~ 9999 之间的整数` })
       return
     }
     if (!r.pattern?.trim() || !r.category?.trim()) {
-      ElMessage.warning(`第 ${i + 1} 条规则的正则与分类不能为空`)
+      alertWarning({ title: '规则配置无效', message: `第 ${i + 1} 条规则的正则与分类不能为空` })
       return
     }
     if (regexError(r.pattern)) {
-      ElMessage.warning(`第 ${i + 1} 条规则的${regexError(r.pattern)}`)
+      const err = regexError(r.pattern)
+      r.pattern = ''
+      alertWarning({ title: '规则配置无效', message: `第 ${i + 1} 条规则的${err}` })
       return
     }
   }
@@ -284,7 +299,7 @@ const saveRules = async () => {
     await api.put('/api/rules', { rules: rules.value })
     dirtyRules.value = false
     saveOk('规则已保存', '匹配规则更改已生效')
-  } catch (e) { ElMessage.error(errMsg(e)) }
+  } catch (e) { alertWarning({ title: '规则保存失败', message: errMsg(e) }) }
 }
 
 const resetRules = async () => {
@@ -298,7 +313,7 @@ const resetRules = async () => {
     const { data } = await api.post('/api/rules/reset')
     await loadRules()
     saveOk('已恢复默认', `已载入 ${data.count} 条最新内置规则，缺失的默认分类目录已补齐`)
-  } catch (e) { ElMessage.error(errMsg(e)) }
+  } catch (e) { alertWarning({ title: '规则保存失败', message: errMsg(e) }) }
 }
 
 useUnsavedGuard(dirtyRules)

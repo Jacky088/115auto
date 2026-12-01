@@ -76,9 +76,12 @@
       </el-descriptions-item>
       <el-descriptions-item label="目标目录">
         <template v-if="testResult.blocked">-</template>
-        <template v-else-if="testResult.offline_target_dir && testResult.target_kind === 'offline'">
-          <span>{{ testResult.offline_target_dir }}</span>
-          <el-tag size="small" type="warning" style="margin-left: 6px">云下载目录</el-tag>
+        <template v-else-if="testResult.share_links > 0 && testResult.offline_links > 0">
+          <span>分享：{{ testResult.target_dir || '跳过' }}；云下载：{{ testResult.offline_target_dir || '跳过' }}</span>
+        </template>
+        <template v-else-if="testResult.target_kind === 'offline'">
+          <span>{{ testResult.offline_target_dir || '跳过（不云下载）' }}</span>
+          <el-tag v-if="testResult.offline_target_dir" size="small" type="warning" style="margin-left: 6px">云下载目录</el-tag>
         </template>
         <template v-else>{{ testResult.target_dir || '跳过（不转存、不云下载）' }}</template>
       </el-descriptions-item>
@@ -100,12 +103,13 @@ import { ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { InfoFilled } from '@element-plus/icons-vue'
 import { api, errMsg } from '../../api'
+import { alertWarning } from '../../composables/confirmDialog'
 
 defineEmits(['create-rule', 'add-blacklist'])
 
 const RULE_TYPE_LABEL = {
   keyword: '关键词', channel: '频道', file_pattern: '文件名正则',
-  size_limit: '分享体积下限', category: '分类',
+  min_size: '分享体积下限', size_limit: '分享体积下限', category: '分类',
 }
 const ruleTypeLabel = (t) => RULE_TYPE_LABEL[t] || t || '-'
 
@@ -115,7 +119,10 @@ const testing = ref(false)
 const testResult = ref(null)
 
 const runTest = async () => {
-  if (!testText.value.trim()) return
+  if (!testText.value.trim()) {
+    alertWarning({ title: '请完善输入', message: '请先输入要测试的消息文本' })
+    return
+  }
   testing.value = true
   try {
     testResult.value = (await api.post('/api/rules/test', {

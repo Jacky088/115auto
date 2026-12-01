@@ -160,9 +160,10 @@ class WebDAVClient:
         self.timeout = timeout
 
     def _client(self) -> httpx.Client:
+        rw_timeout = max(float(self.timeout), 300.0)
         return httpx.Client(
             auth=(self.username, self.password),
-            timeout=self.timeout,
+            timeout=httpx.Timeout(self.timeout, read=rw_timeout, write=rw_timeout),
             follow_redirects=False,
             verify=True,
         )
@@ -309,15 +310,23 @@ class WebDAVClient:
             raise ValueError("非法的文件名")
         target_url = self._build_url(f"{self.root_dir}/{clean_name}")
         local_dest.parent.mkdir(parents=True, exist_ok=True)
+        max_download = 2 * 1024 * 1024 * 1024
         with self._client() as client:
             with client.stream("GET", target_url) as resp:
                 if resp.status_code == 404:
                     raise FileNotFoundError(f"远端备份文件不存在: {clean_name}")
                 if resp.status_code >= 400:
                     raise RuntimeError(f"WebDAV 下载失败（HTTP {resp.status_code}）")
+                written = 0
                 with open(local_dest, "wb") as f:
                     for chunk in resp.iter_bytes(chunk_size=64 * 1024):
+                        written += len(chunk)
+                        if written > max_download:
+                            break
                         f.write(chunk)
+                if written > max_download:
+                    local_dest.unlink(missing_ok=True)
+                    raise RuntimeError("远端备份文件体积超过 2 GB 上限，已中止下载")
         return local_dest
 
     def list_backups(self) -> list[dict[str, Any]]:
@@ -328,26 +337,45 @@ class WebDAVClient:
         仅 404（目录尚未创建，首次使用）按空列表处理。
         """
         target_url = self._build_url(f"{self.root_dir}/")
+        max_xml = 10 * 1024 * 1024
+        buf = bytearray()
         try:
             with self._client() as client:
-                resp = client.request("PROPFIND", target_url, headers={"Depth": "1"})
+                if isinstance(client, httpx.Client):
+                    with client.stream("PROPFIND", target_url, headers={"Depth": "1"}) as resp:
+                        if resp.status_code == 404:
+                            return []
+                        if resp.status_code == 401:
+                            raise RuntimeError("WebDAV 认证失败（401）：请重新填写应用密码并点击「测试连接」")
+                        if resp.status_code not in (200, 207):
+                            raise RuntimeError(f"列出远端备份失败（HTTP {resp.status_code}）")
+                        for chunk in resp.iter_bytes(chunk_size=64 * 1024):
+                            buf.extend(chunk)
+                            if len(buf) > max_xml:
+                                raise RuntimeError("远端目录返回 XML 体积过大（>10 MB），已中止解析")
+                else:
+                    resp = client.request("PROPFIND", target_url, headers={"Depth": "1"})
+                    if resp.status_code == 404:
+                        return []
+                    if resp.status_code == 401:
+                        raise RuntimeError("WebDAV 认证失败（401）：请重新填写应用密码并点击「测试连接」")
+                    if resp.status_code not in (200, 207):
+                        raise RuntimeError(f"列出远端备份失败（HTTP {resp.status_code}）")
+                    if len(resp.content) > max_xml:
+                        raise RuntimeError("远端目录返回 XML 体积过大（>10 MB），已中止解析")
+                    buf.extend(resp.content)
+        except RuntimeError:
+            raise
         except Exception as e:
             logger.error("WebDAV 列取目录失败: %s", e)
             raise RuntimeError(f"连接 WebDAV 失败：{str(e)[:150]}") from e
 
-        if resp.status_code == 404:
-            return []
-        if resp.status_code == 401:
-            raise RuntimeError("WebDAV 认证失败（401）：请重新填写应用密码并点击「测试连接」")
-        if resp.status_code not in (200, 207):
-            raise RuntimeError(f"列出远端备份失败（HTTP {resp.status_code}）")
-
-        # 解析 XML 多状态响应（限制 10MB 防止畸形超大响应引发 OOM）
-        if len(resp.content) > 10 * 1024 * 1024:
-            raise RuntimeError("远端目录返回 XML 体积过大（>10 MB），已中止解析")
+        raw_xml = bytes(buf)
+        if b"<!DOCTYPE" in raw_xml.upper() or b"<!ENTITY" in raw_xml.upper():
+            raise RuntimeError("远端响应包含不安全的 XML 实体声明，已拒绝解析")
         items: list[dict[str, Any]] = []
         try:
-            root = ET.fromstring(resp.content)
+            root = ET.fromstring(raw_xml)
         except Exception as e:
             logger.error("解析 WebDAV PROPFIND XML 失败: %s", e)
             raise RuntimeError("远端备份目录返回内容无法解析（对方可能不是标准 WebDAV 服务）") from e

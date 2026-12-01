@@ -36,9 +36,9 @@ _risk_cooldown_until = 0.0
 _last_risk_err = ""
 _last_risk_at = 0.0
 _RISK_KEYWORDS = ("频繁", "风控", "验证码", "ip登录异常", "too many")
-# limit / 405 用词边界匹配：errno=405、HTTP 405、rate limit 命中；
+# limit / 405 / 429 / 990001 用词边界匹配：errno=405/429/990001、HTTP 405/429、rate limit 命中；
 # "abc405xx"（分享码）、"file size limitation" 等无关错误串不命中（子串匹配误升退避档）
-_RISK_WORD_RE = re.compile(r"(?<![0-9a-z])(?:limit|405)(?![0-9a-z])")
+_RISK_WORD_RE = re.compile(r"(?<![0-9a-z])(?:limit|405|429|990001)(?![0-9a-z])")
 _PACE_STEPS = (1, 2, 3, 5, 8)
 _COOLDOWN_STEPS = (0, 60, 180, 600, 1800)  # 各风控档位对应的自适应冷却秒数
 
@@ -129,6 +129,13 @@ _last_api_at = -1000.0
 _MIN_API_GAP = 0.25  # 任意两次串行 115 请求间的最小间隔（秒）
 _MAX_API_GAP = 2.0   # 含风控退避倍数后的单步上限（须 ≥ _MIN_API_GAP × 8 档，否则最高退避档被截断失效）
 
+# 轻量只读接口共享节流锁：check_login / space_info / 网页文件只读浏览共用，
+# 避免浏览器 F5 刷新时 Layout（状态/容量）与 Files（目录列表）同一毫秒并发撞车 115。
+_read_lock = threading.Lock()
+_last_read_at = -1000.0
+_MIN_READ_GAP = 0.20
+_MAX_READ_GAP = 1.60
+
 # 专用线程池：隔离阻塞型 115/网络后台任务，防止占满默认 asyncio 线程池
 # （小核容器上默认仅 5~6 个线程）而饿死 TG 频道轮询、Userbot 与本地 SQLite 读写。
 _pan_executor = ThreadPoolExecutor(max_workers=8, thread_name_prefix="pan115")
@@ -155,6 +162,20 @@ def pan_call(fn, *args, **kwargs):
         finally:
             _last_api_at = time.monotonic()
 
+
+def read_call(fn, *args, **kwargs):
+    """进程级 115 轻量只读请求节流入口：不阻塞于后台长任务锁，但防止 F5/多标签并发撞车。"""
+    global _last_read_at
+    with _read_lock:
+        gap = min(_MAX_READ_GAP, _MIN_READ_GAP * pace_factor())
+        wait = (_last_read_at + gap) - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            _last_read_at = time.monotonic()
+
 # 登录态/容量查询缓存：后台仪表盘与文件浏览会频繁调用，避免每次都打 115 接口
 _cache_lock = threading.Lock()
 _login_cache: tuple[float, dict] | None = None  # (过期时间, 结果)
@@ -163,6 +184,7 @@ _login_call_lock = threading.Lock()  # 缓存未命中时合并并发：同一�
 _space_call_lock = threading.Lock()
 _LOGIN_OK_TTL = 60      # 登录有效：60 秒内复用
 _LOGIN_BAD_TTL = 30     # 登录失效：30 秒内复用（便于恢复后尽快识别）
+_LOGIN_TRANSIENT_TTL = 3  # 临时频控/网络抖动：仅短缓存 3 秒，不误锁死后续请求
 _SPACE_TTL = 300        # 容量信息: 5 分钟
 # 容量查询的等锁上限：锁内是真实网络请求，若持锁线程卡住，
 # 无上限等待会让调用线程（含事件循环线程）被永久挂起，因此统一限时并降级。
@@ -268,9 +290,9 @@ def space_info(force: bool = False, timeout: int = 15) -> dict:
                 return cached[1]
         client = _get_client()
         try:
-            resp = client.user_space_info(timeout=timeout)
+            resp = read_call(client.user_space_info, timeout=timeout)
         except TypeError:
-            resp = client.user_space_info()
+            resp = read_call(client.user_space_info)
         if not resp.get("state"):
             raise Pan115Error(str(resp)[:200])
         data = resp.get("data", {}) or {}
@@ -297,6 +319,20 @@ def _get_cached_login(now: float, force: bool) -> dict | None:
     return None
 
 
+def _is_transient_login_err(resp: dict) -> bool:
+    """区分「115 临时频控/网关抖动」与「明确登录失效」，避免偶发错误锁死接口 30 秒。"""
+    raw = str(resp or "").lower()
+    if _hits_risk_keyword(raw):
+        return True
+    try:
+        errno = int(resp.get("errno") or resp.get("code") or 0)
+    except (TypeError, ValueError):
+        errno = 0
+    if errno in (405, 429, 500, 502, 503, 504, 990001):
+        return True
+    return any(k in raw for k in ("系统繁忙", "请稍后", "timeout", "timed out", "temporarily"))
+
+
 def check_login(force: bool = False) -> dict:
     """校验 cookie，返回 {ok, name, err, latency_ms, checked_at}。
     常规调用成功缓存 60s、失败缓存 30s；force=True 跳过缓存实时检测。
@@ -317,14 +353,17 @@ def check_login(force: bool = False) -> dict:
         try:
             client = _get_client()
             try:
-                resp = client.user_my_info(timeout=12)
+                resp = read_call(client.user_my_info, timeout=12)
             except TypeError:
-                resp = client.user_my_info()
+                resp = read_call(client.user_my_info)
             if resp.get("state"):
                 data = resp.get("data", {})
                 db.set_setting("cookie_ok", True)
                 result = {"ok": True, "name": data.get("user_name", "") or data.get("uname", "")}
                 ttl = _LOGIN_OK_TTL
+            elif _is_transient_login_err(resp):
+                result = {"ok": None, "err": f"115 接口临时繁忙: {str(resp)[:160]}", "transient": True}
+                ttl = _LOGIN_TRANSIENT_TTL
             else:
                 db.set_setting("cookie_ok", False)
                 result = {"ok": False, "err": str(resp)[:200]}
@@ -332,10 +371,11 @@ def check_login(force: bool = False) -> dict:
         except Exception as e:
             if isinstance(e, _NET_EXC_TYPES):
                 result = {"ok": None, "err": f"网络异常，无法确认 Cookie 状态: {e}", "network": True}
+                ttl = _LOGIN_TRANSIENT_TTL
             else:
                 db.set_setting("cookie_ok", False)
                 result = {"ok": False, "err": str(e)[:200]}
-            ttl = _LOGIN_BAD_TTL
+                ttl = _LOGIN_BAD_TTL
 
         latency = round((time.monotonic() - t0) * 1000)
         result["latency_ms"] = latency
@@ -410,7 +450,10 @@ def offline_download(url: str, cid: int) -> dict:
     client = _get_client()
     resp = pan_call(client.clouddownload_task_add_url, {"url": url, "wp_path_id": cid})
     if not resp.get("state"):
-        msg = resp.get("error", "") or str(resp)[:200]
+        errno = resp.get("errno") or resp.get("errNo") or resp.get("code") or ""
+        msg = resp.get("error", "") or resp.get("message", "") or str(resp)[:200]
+        full_err = f"{msg} errno={errno}".strip() if errno else msg
+        note_115_error(full_err)
         if "目录" in msg or "cid" in msg.lower() or "wp_path" in msg.lower():
             clear_dir_cache()
         raise Pan115Error(f"云下载任务提交失败: {msg}")
@@ -431,9 +474,12 @@ def task_list_all(max_pages: int = 20) -> list[dict]:
             resp = pan_call(client.clouddownload_task_list,
                             {"page": page, "page_size": 50, "stat": 0})
         except Exception as e:
+            note_115_error(str(e))
             raise Pan115Error(f"拉取云下载任务列表失败: {e}")
         if not resp.get("state"):
-            msg = resp.get("error", "") or str(resp)[:200]
+            errno = resp.get("errno") or resp.get("errNo") or resp.get("code") or ""
+            msg = resp.get("error", "") or resp.get("message", "") or str(resp)[:200]
+            note_115_error(f"{msg} errno={errno}".strip() if errno else msg)
             raise Pan115Error(f"拉取云下载任务列表失败: {msg}")
         tasks = resp.get("tasks") or []
         out.extend(tasks)
@@ -528,152 +574,16 @@ from .tree import (  # noqa: F401
 )
 
 
-def search_file(name: str, limit: int = 20) -> list[dict]:
-    """按文件名全盘搜索，返回 [{id, name, parent}]（找回误落其他目录的文件用）。"""
-    client = _get_client()
-    resp = pan_call(client.fs_search, {"search_value": name, "limit": limit})
-    if not resp.get("state"):
-        msg = str(resp.get("error") or resp.get("errno") or str(resp)[:200])
-        note_115_error(msg)
-        raise Pan115Error(f"搜索失败: {msg}")
-    note_115_ok()
-    out: list[dict] = []
-    for f in (resp.get("data") or []):
-        if not isinstance(f, dict):
-            continue
-        fname = _file_name(f)
-        fid = _file_id(f)
-        if not fname or not fid or _is_dir_item(f):
-            continue
-        parent = f.get("pid") or f.get("parent_id") or ""
-        out.append({"id": str(fid), "name": fname, "parent": str(parent)})
-    return out
-
-
-def copy_files_to(ids: list[str], cid: int) -> dict:
-    """把文件复制到目标目录（115 服务端秒复制，不动原位置）。"""
-    client = _get_client()
-    resp = pan_call(client.fs_copy, ids, pid=cid)
-    if not resp.get("state"):
-        msg = resp.get("error", "") or str(resp)[:200]
-        raise Pan115Error(f"复制失败: {msg}")
-    return resp
-
-
-def list_file_names(cid: int, limit: int = 500) -> set[str]:
-    """列出目录内的条目名集合（文件与目录，用于转存后反查确认）。
-
-    115 网页接口 fs_files 的条目字段是 n/s/fc/pc（而不是 file_name/file_size），
-    因此必须走 _file_name 兼容取值；旧实现只认 file_name，导致反查结果恒为空，
-    转存其实成功却一直被误判为失败并反复重试。
-    接口失败时抛出 Pan115Error，由调用方决定是否按「无法验证」放行，
-    而不是静默返回空集合造成假阴性。
-    """
-    client = _get_client()
-    names: set[str] = set()
-    offset = 0
-    while offset < limit:
-        page_size = min(500, limit - offset)
-        resp = pan_call(client.fs_files, {"cid": cid, "limit": page_size,
-                                          "offset": offset, "o": "user_ptime", "asc": 0,
-                                          "show_dir": 1})
-        if not resp.get("state"):
-            raise Pan115Error(f"列目录失败: {str(resp)[:200]}")
-        data = resp.get("data") or []
-        for f in data:
-            if not isinstance(f, dict):
-                continue
-            name = _file_name(f)
-            if name:
-                names.add(name)
-        if not data or len(data) < page_size:
-            break
-        count = int(resp.get("count") or 0)
-        offset += len(data)
-        if count and offset >= count:
-            break
-        if offset < limit:
-            time.sleep(0.4 * pace_factor())  # 多页翻页间隔，降低请求频率
-    return names
-
-
-# ---------- 整理刮削专用 115 底层读写与树扫描封装 ----------
-
-def _unwrap_write_resp(resp: dict, action_name: str) -> dict:
-    """统一校验 115 写接口响应并在风控出错时记入退避。"""
-    if not isinstance(resp, dict) or not resp.get("state"):
-        msg = (resp.get("error") or resp.get("msg") or str(resp)[:200]) if isinstance(resp, dict) else str(resp)[:200]
-        note_115_error(msg)
-        raise Pan115Error(f"{action_name}被 115 拒绝: {msg}")
-    note_115_ok()
-    return resp
-
-
-def _touch_scan_index(file_ids) -> None:
-    """写操作后把受影响条目所在目录标记为脏，下次预览走增量重扫（失败静默）。"""
-    try:
-        from ..worker import scan_index
-        scan_index.mark_dirty_for_file_ids([str(x) for x in file_ids if x])
-    except Exception:
-        pass
-
-
-def rename_entry(fid: str | int, new_name: str) -> None:
-    """重命名单个文件或文件夹（经 pan_call 串行并清目录缓存）。"""
-    client = _get_client()
-    name = (new_name or "").strip()
-    if not name or len(name.encode("utf-8")) > 255:
-        raise Pan115Error(f"目标文件名不合法或超长: {name[:60]}")
-    try:
-        resp = pan_call(client.fs_rename, (str(fid), name))
-        _unwrap_write_resp(resp, "重命名")
-        clear_dir_cache()
-        _touch_scan_index([fid])
-    except Pan115Error:
-        raise
-    except Exception as e:
-        note_115_error(str(e))
-        raise
-
-
-def move_entries(fids: list[str], target_cid: int) -> None:
-    """批量移动文件/文件夹到目标目录 cid（每批最多 30 个，串行节流）。"""
-    ids = [str(i) for i in fids if i]
-    if not ids:
-        return
-    client = _get_client()
-    for i in range(0, len(ids), 30):
-        chunk = ids[i:i + 30]
-        if i > 0:
-            time.sleep(0.4 * pace_factor())
-        try:
-            resp = pan_call(client.fs_move, chunk, pid=int(target_cid))
-            _unwrap_write_resp(resp, "移动")
-        except Pan115Error:
-            raise
-        except Exception as e:
-            note_115_error(str(e))
-            raise
-    clear_dir_cache()
-    _touch_scan_index(ids)
-
-
-def delete_entries(fids: list[str]) -> None:
-    """将指定文件/空目录移入 115 回收站（用于洗版清理旧版或清理空目录）。"""
-    ids = [str(i) for i in fids if i]
-    if not ids:
-        return
-    client = _get_client()
-    try:
-        resp = pan_call(client.fs_delete, ids)
-        _unwrap_write_resp(resp, "移入回收站")
-        clear_dir_cache()
-        _touch_scan_index(ids)
-    except Pan115Error:
-        raise
-    except Exception as e:
-        note_115_error(str(e))
-        raise
+from .entries import (  # noqa: E402, F401
+    _touch_scan_index,
+    _unwrap_write_resp,
+    copy_files_to,
+    delete_entries,
+    list_file_names,
+    move_entries,
+    rename_entry,
+    search_file,
+)
 
 
 # ---------- 向后兼容门面重导出（auth / auto_move） ----------

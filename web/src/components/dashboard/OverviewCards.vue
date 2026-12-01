@@ -18,7 +18,7 @@
             <span class="space-pct" :style="{ color: spaceColor }">{{ spaceRatioText }}%</span>
             <span class="space-pct-sub">已使用</span>
           </div>
-          <span class="space-free-pct">剩余 {{ spaceFreePct }}%</span>
+          <span class="space-free-pct">90% 保护线 · {{ fmtSize(space.total * 0.9) }}</span>
         </div>
 
         <div class="space-track" role="progressbar" :aria-valuenow="spaceRatio" aria-valuemin="0" aria-valuemax="100">
@@ -27,20 +27,21 @@
             :class="spaceLevel"
             :style="{ width: `${spaceBarWidth}%` }"
           ></div>
+          <span class="space-threshold" title="90% 空间保护阈值"></span>
         </div>
 
         <div class="space-metrics">
           <div class="space-metric">
             <span class="sm-label">已用空间</span>
-            <span class="sm-val">{{ fmtSize(space.use) }}</span>
+            <span class="sm-val">{{ splitSize(space.use).num }}<span class="sm-unit">{{ splitSize(space.use).unit }}</span></span>
           </div>
           <div class="space-metric">
             <span class="sm-label">剩余可用</span>
-            <span class="sm-val sm-val-free">{{ fmtSize(spaceFree) }}</span>
+            <span class="sm-val sm-val-free">{{ splitSize(spaceFree).num }}<span class="sm-unit">{{ splitSize(spaceFree).unit }}</span></span>
           </div>
           <div class="space-metric">
             <span class="sm-label">总容量</span>
-            <span class="sm-val">{{ fmtSize(space.total) }}</span>
+            <span class="sm-val">{{ splitSize(space.total).num }}<span class="sm-unit">{{ splitSize(space.total).unit }}</span></span>
           </div>
         </div>
       </div>
@@ -184,8 +185,12 @@ const spaceRatio = computed(() => {
   return Math.min(100, Math.max(0, r))
 })
 const spaceRatioText = computed(() => spaceRatio.value.toFixed(1))
-const spaceFreePct = computed(() => Math.max(0, 100 - spaceRatio.value).toFixed(1))
 const spaceBarWidth = computed(() => (spaceRatio.value > 0 ? Math.max(2, spaceRatio.value) : 0))
+const splitSize = (bytes) => {
+  const s = fmtSize(bytes)
+  const m = String(s).match(/^([\d.]+)\s*(.*)$/)
+  return m ? { num: m[1], unit: m[2] } : { num: s, unit: '' }
+}
 const spaceFree = computed(() => {
   if (props.space?.free) return Number(props.space.free)
   return Math.max(0, Number(props.space?.total || 0) - Number(props.space?.use || 0))
@@ -245,6 +250,9 @@ const renderPie = () => {
   }
   const total = currentBucket.value.total
   const totalText = total >= 10000 ? `${(total / 10000).toFixed(1)}w` : String(total)
+  const activeItem = hoveredIdx.value >= 0 ? items[hoveredIdx.value] : null
+  const centerText = activeItem ? `${activeItem.pctText}%` : totalText
+  const centerSub = activeItem ? `${activeItem.category} · ${activeItem.count}条` : currentRangeMeta.value.subtext
   pieChart.setOption({
     tooltip: {
       trigger: 'item',
@@ -252,19 +260,20 @@ const renderPie = () => {
       formatter: (p) => {
         const raw = items[p.dataIndex]
         const sz = raw && raw.size > 0 ? ` · ${fmtSize(raw.size)}` : ''
-        return `${p.name}：${p.value} 条（${p.percent}%）${sz}`
+        const safeName = echarts.format.encodeHTML(String(p.name || ''))
+        return `${safeName}：${p.value} 条（${p.percent}%）${sz}`
       },
     },
     title: {
-      text: totalText,
-      subtext: currentRangeMeta.value.subtext,
+      text: centerText,
+      subtext: centerSub,
       left: 'center',
       top: '36.5%',
       itemGap: 4,
       textStyle: {
-        fontSize: totalText.length >= 5 ? 18 : 23,
+        fontSize: centerText.length >= 5 ? 18 : 22,
         fontWeight: 700,
-        color: chartMainColor(),
+        color: activeItem ? activeItem.color : chartMainColor(),
       },
       subtextStyle: {
         fontSize: 11.5,
@@ -303,6 +312,28 @@ const retryRender = (tries = 5) => {
     renderRetryTimer = setTimeout(() => retryRender(tries - 1), 150)
   }
 }
+
+const updatePieCenter = () => {
+  if (!pieChart) return
+  const items = rankedItems.value
+  const total = currentBucket.value.total
+  const totalText = total >= 10000 ? `${(total / 10000).toFixed(1)}w` : String(total)
+  const activeItem = hoveredIdx.value >= 0 ? items[hoveredIdx.value] : null
+  const centerText = activeItem ? `${activeItem.pctText}%` : totalText
+  const centerSub = activeItem ? `${activeItem.category} · ${activeItem.count}条` : currentRangeMeta.value.subtext
+  pieChart.setOption({
+    title: {
+      text: centerText,
+      subtext: centerSub,
+      textStyle: {
+        fontSize: centerText.length >= 5 ? 18 : 22,
+        color: activeItem ? activeItem.color : chartMainColor(),
+      },
+    },
+  })
+}
+
+watch(hoveredIdx, () => updatePieCenter())
 
 const onRowEnter = (idx) => {
   hoveredIdx.value = idx
@@ -386,16 +417,19 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px 10px;
   min-height: 26px;
 }
 .ov-title-group {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  white-space: nowrap;
 }
 .ov-title {
   font-weight: 600;
+  white-space: nowrap;
 }
 
 .ov-empty {
@@ -472,12 +506,22 @@ html.dark .space-badge.danger { color: #f87171; background: rgba(239, 68, 68, .2
 }
 
 .space-track {
+  position: relative;
   height: 18px;
   border-radius: var(--r-pill);
   background: rgba(37, 107, 245, .10);
   box-shadow: inset 0 1px 2px rgba(31, 45, 90, .06);
   overflow: hidden;
   padding: 2px;
+}
+.space-threshold {
+  position: absolute;
+  left: 90%;
+  top: 2px;
+  bottom: 2px;
+  width: 1.5px;
+  background: rgba(239, 68, 68, 0.35);
+  pointer-events: none;
 }
 html.dark .space-track {
   background: rgba(148, 163, 184, .18);
@@ -513,20 +557,26 @@ html.dark .space-track {
   padding: 10px 12px;
   border-radius: var(--r-md);
   background: var(--subcard-bg);
-  border: 1.5px solid var(--saas-line);
+  border: 1px solid transparent;
 }
 .sm-label {
   font-size: var(--fs-caption);
   color: var(--saas-text-sub);
 }
 .sm-val {
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 700;
   color: var(--saas-text-main);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.sm-unit {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
+  margin-left: 3px;
 }
 .sm-val-free {
   color: #16a34a;
@@ -560,9 +610,15 @@ html.dark .sm-val-free {
   flex: 1;
   min-width: 0;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
   align-content: start;
+}
+@media (max-width: 1180px) {
+  .cat-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 480px) {
+  .cat-list { grid-template-columns: 1fr; }
 }
 .cat-row {
   display: flex;
@@ -571,7 +627,8 @@ html.dark .sm-val-free {
   padding: 8px 10px;
   border-radius: var(--r-sm);
   background: var(--subcard-bg);
-  border: 1px solid var(--saas-line);
+  border: 1px solid transparent;
+  cursor: pointer;
   transition: background .15s ease, border-color .15s ease;
 }
 .cat-row.hovered,
@@ -687,7 +744,24 @@ html.dark .cat-bar-track {
 }
 @media (max-width: 440px) {
   .cat-list {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .cat-row {
+    padding: 7px 8px;
+    gap: 5px;
+    min-width: 0;
+  }
+  .cat-name {
+    font-size: 12.5px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .cat-row-sub {
+    font-size: 11.5px;
+    gap: 4px;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 }
 </style>

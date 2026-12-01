@@ -476,58 +476,61 @@ async def apply_migration_bundle(
 ) -> dict:
     """校验证件与包结构 → 可选断开旧会话 → 提取本地元数据 → 原子替换库并刷新内存状态。"""
     db.ensure_restore_idle_guard()
-    stage_dir = zip_path.parent / "stage"
-    info = await asyncio.to_thread(inspect_migration_bundle, zip_path, stage_dir)
+    stage_dir = Path(tempfile.mkdtemp(prefix="stage_", dir=str(zip_path.parent)))
+    try:
+        info = await asyncio.to_thread(inspect_migration_bundle, zip_path, stage_dir)
 
-    will_restore_creds = bool(restore_credentials and info["has_credentials"])
-    will_restore_meta = bool(restore_meta and info["has_meta"])
+        will_restore_creds = bool(restore_credentials and info["has_credentials"])
+        will_restore_meta = bool(restore_meta and info["has_meta"])
 
-    from ..core import classifier
-    from ..pan115 import client as pan
-    from ..tg import userbot
+        from ..core import classifier
+        from ..pan115 import client as pan
+        from ..tg import userbot
 
-    if will_restore_creds:
-        await userbot.disconnect_for_restore()
+        if will_restore_creds:
+            await userbot.disconnect_for_restore()
 
-    target_meta_root = resolve_active_meta_root()
-    meta_files_restored = 0
-    if will_restore_meta:
-        def _extract_meta() -> int:
-            target_meta_root.mkdir(parents=True, exist_ok=True)
-            resolved_root = target_meta_root.resolve()
-            cnt = 0
-            total_meta_written = 0
-            with zipfile.ZipFile(zip_path, "r") as zf:
-                for zinfo in zf.infolist():
-                    if zinfo.is_dir():
-                        continue
-                    p = _validate_zip_member_path(zinfo.filename)
-                    if len(p.parts) < 2 or p.parts[0] != "media_meta":
-                        continue
-                    rel_parts = p.parts[1:]
-                    dest = (resolved_root / Path(*rel_parts)).resolve()
-                    if dest == resolved_root or not dest.is_relative_to(resolved_root):
-                        raise ValueError(f"元数据目标路径越界：{zinfo.filename}")
-                    tmp_dest = dest.with_name(f".restore_tmp_{dest.name}")
-                    written = _copy_zip_entry_limited(zf, zinfo, tmp_dest, 128 * 1024 * 1024)
-                    total_meta_written += written
-                    if total_meta_written > MAX_BUNDLE_UNCOMPRESSED_BYTES:
-                        tmp_dest.unlink(missing_ok=True)
-                        raise ValueError("解压本地元数据总体积超出安全上限")
-                    tmp_dest.replace(dest)
-                    cnt += 1
-            return cnt
+        target_meta_root = resolve_active_meta_root()
+        meta_files_restored = 0
+        if will_restore_meta:
+            def _extract_meta() -> int:
+                target_meta_root.mkdir(parents=True, exist_ok=True)
+                resolved_root = target_meta_root.resolve()
+                cnt = 0
+                total_meta_written = 0
+                with zipfile.ZipFile(zip_path, "r") as zf:
+                    for zinfo in zf.infolist():
+                        if zinfo.is_dir():
+                            continue
+                        p = _validate_zip_member_path(zinfo.filename)
+                        if len(p.parts) < 2 or p.parts[0] != "media_meta":
+                            continue
+                        rel_parts = p.parts[1:]
+                        dest = (resolved_root / Path(*rel_parts)).resolve()
+                        if dest == resolved_root or not dest.is_relative_to(resolved_root):
+                            raise ValueError(f"元数据目标路径越界：{zinfo.filename}")
+                        tmp_dest = dest.with_name(f".restore_tmp_{dest.name}")
+                        written = _copy_zip_entry_limited(zf, zinfo, tmp_dest, 128 * 1024 * 1024)
+                        total_meta_written += written
+                        if total_meta_written > MAX_BUNDLE_UNCOMPRESSED_BYTES:
+                            tmp_dest.unlink(missing_ok=True)
+                            raise ValueError("解压本地元数据总体积超出安全上限")
+                        tmp_dest.replace(dest)
+                        cnt += 1
+                return cnt
 
-        meta_files_restored = await asyncio.to_thread(_extract_meta)
+            meta_files_restored = await asyncio.to_thread(_extract_meta)
 
-    counts = await asyncio.to_thread(
-        db.restore_db_snapshot,
-        info["staged_db"],
-        will_restore_creds,
-        info["source_meta_root"],
-        target_meta_root if will_restore_meta else None,
-        remap_meta_path,
-    )
+        counts = await asyncio.to_thread(
+            db.restore_db_snapshot,
+            info["staged_db"],
+            will_restore_creds,
+            info["source_meta_root"],
+            target_meta_root if will_restore_meta else None,
+            remap_meta_path,
+        )
+    finally:
+        shutil.rmtree(stage_dir, ignore_errors=True)
 
     restored_cred_files: list[str] = []
     if will_restore_creds:

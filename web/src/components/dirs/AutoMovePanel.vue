@@ -27,7 +27,7 @@
         <div class="header-actions">
           <el-tooltip
             :disabled="systemRunning && computedAutoMoveEnabled && !isMediaMutexActive"
-            :content="!systemRunning ? '系统处于停止状态，请先在顶栏点击「开始运行」' : (isMediaMutexActive ? `当前正在执行「${activeMode === 'organize' ? '目录整理' : '媒体刮削'}」，请稍后再试` : '定时自动归档分流功能当前为关闭状态，请先开启左侧总开关')"
+            :content="!systemRunning ? '系统处于停止状态，请先在顶栏点击「开始运行」' : (isMediaMutexActive ? `当前正在执行「${({ organize: '目录整理', scrape: '媒体刮削', strm: 'STRM 生成', dedupe: '重复清理' }[activeMode] || '独占任务')}」，请稍后再试` : '定时自动归档分流功能当前为关闭状态，请先开启左侧总开关')"
             placement="top"
           >
             <span>
@@ -52,7 +52,7 @@
       show-icon
       :closable="false"
       style="margin-bottom: 14px"
-      :title="`互斥锁定中：当前正在执行「${activeMode === 'organize' ? '目录整理' : '媒体刮削'}」`"
+      :title="`互斥锁定中：当前正在执行「${({ organize: '目录整理', scrape: '媒体刮削', strm: 'STRM 生成', dedupe: '重复清理' }[activeMode] || '独占任务')}」`"
       description="整理或刮削执行中，结束后自动解除"
     />
 
@@ -167,7 +167,7 @@
           </span>
         </div>
 
-        <div class="schedule-risk-note">
+        <div class="tip-box is-neutral" style="margin-bottom: 10px">
           执行周期同时受防风控允许时段管辖，时段外触发将自动顺延，避免深夜高频写操作。
         </div>
 
@@ -205,7 +205,7 @@
         <div v-if="moveSettings.auto_move_schedule_type === 'interval'" class="config-form-item">
           <span class="config-label">间隔时长：</span>
           <div class="config-control">
-            <el-select v-model="moveSettings.auto_move_interval_hours" style="width: 170px" fit-input-width @change="saveMoveSettings">
+            <el-select v-model="moveSettings.auto_move_interval_hours" style="width: 170px" @change="saveMoveSettings">
               <el-option label="每 2 小时" :value="2" />
               <el-option label="每 4 小时" :value="4" />
               <el-option label="每 6 小时" :value="6" />
@@ -334,7 +334,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api, errMsg, saveOk } from '../../api'
 import { usePolling } from '../../composables/usePolling'
-import { confirmAction } from '../../composables/confirmDialog'
+import { alertWarning, confirmAction } from '../../composables/confirmDialog'
 import DirPicker from '../DirPicker.vue'
 import AutoMoveRulesTable from './AutoMoveRulesTable.vue'
 import AutoMoveRuleDialog from './AutoMoveRuleDialog.vue'
@@ -365,7 +365,7 @@ const moveSettings = ref({
 const gateState = ref('idle')
 const activeMode = ref('none')
 const exclusiveBusy = ref(false)
-const isMediaMutexActive = computed(() => exclusiveBusy.value && ['organize', 'scrape'].includes(activeMode.value))
+const isMediaMutexActive = computed(() => exclusiveBusy.value && ['organize', 'scrape', 'strm', 'dedupe'].includes(activeMode.value))
 const drainStatus = ref({ unfinished: 0, queued: 0, retrying: 0, running: 0, submitted: 0 })
 const nextRuns = ref([])
 const newFixedTime = ref('')
@@ -386,7 +386,7 @@ const computedAutoMoveEnabled = computed({
 
 const onToggleAutoMove = () => {
   if (!systemRunning.value) {
-    ElMessage.warning('系统当前处于停止状态，请先在顶栏点击「开始运行」开启系统！')
+    alertWarning({ title: '系统未运行', message: '系统当前处于停止状态，请先在顶栏点击「开始运行」开启系统！' })
     moveSettings.value.auto_move_enabled = false
     return
   }
@@ -395,14 +395,14 @@ const onToggleAutoMove = () => {
       const ft = moveSettings.value.auto_move_fixed_times || []
       if (!ft.length) {
         moveSettings.value.auto_move_enabled = false
-        ElMessage.warning('调度方式已设为每天固定时间点，但尚未配置执行时段，请先在下方添加时段后再开启！')
+        alertWarning({ title: '无法开启自动整理', message: '调度方式已设为每天固定时间点，但尚未配置执行时段，请先在下方添加时段后再开启！' })
         return
       }
     }
     const enabledRules = (moveRules.value || []).filter(r => r.enabled !== false && r.enabled !== 0)
     if (!enabledRules.length) {
       moveSettings.value.auto_move_enabled = false
-      ElMessage.warning('当前暂无启用的整理规则，请先在下方添加并启用至少一条整理规则后再开启！')
+      alertWarning({ title: '无法开启自动整理', message: '当前暂无启用的整理规则，请先在下方添加并启用至少一条整理规则后再开启！' })
       return
     }
   }
@@ -413,9 +413,12 @@ const checkSysState = async () => {
   try {
     const { data } = await api.get('/api/system/state')
     const running = !!data.running
+    const prev = systemRunning.value
     systemRunning.value = running
     if (!running) {
       moveSettings.value.auto_move_enabled = false
+    } else if (!prev) {
+      loadAutoMove()
     }
   } catch {}
 }
@@ -450,7 +453,7 @@ const loadAutoMove = async () => {
     nextRuns.value = data.next_runs || []
 
     if (gateState.value !== 'idle') {
-      runningMove.value = !['organize', 'scrape'].includes(activeMode.value)
+      runningMove.value = !['organize', 'scrape', 'strm', 'dedupe'].includes(activeMode.value)
       startAutoMovePolling()
     } else if (!runningMove.value) {
       stopAutoMovePolling()
@@ -483,7 +486,7 @@ const movePoll = usePolling(async () => {
         }
       }
     } else {
-      runningMove.value = !['organize', 'scrape'].includes(activeMode.value)
+      runningMove.value = !['organize', 'scrape', 'strm', 'dedupe'].includes(activeMode.value)
     }
   } catch (e) {
     console.debug('[auto-move]', e)
@@ -567,6 +570,7 @@ const saveMoveSettings = async () => {
     saveOk('整理设置已更新')
   } catch (e) {
     ElMessage.error(errMsg(e))
+    loadAutoMove()
   }
 }
 
@@ -574,11 +578,13 @@ const addFixedTime = () => {
   if (!newFixedTime.value) return
   const t = newFixedTime.value.trim()
   if (!/^([01]?\d|2[0-3]):([0-5]\d)$/.test(t)) {
-    ElMessage.warning('时间格式须为 HH:MM（如 06:00）')
+    newFixedTime.value = ''
+    alertWarning({ title: '时间格式无效', message: '时间格式须为 HH:MM（如 06:00）' })
     return
   }
   const cur = Array.isArray(moveSettings.value.auto_move_fixed_times) ? [...moveSettings.value.auto_move_fixed_times] : []
   if (cur.includes(t)) {
+    newFixedTime.value = ''
     ElMessage.info('该时间点已存在')
     return
   }
@@ -592,7 +598,7 @@ const addFixedTime = () => {
 const removeFixedTime = (t) => {
   const cur = (moveSettings.value.auto_move_fixed_times || []).filter(x => x !== t)
   if (moveSettings.value.auto_move_enabled && moveSettings.value.auto_move_schedule_type === 'fixed_times' && cur.length === 0) {
-    ElMessage.warning('总开关处于开启状态，固定时间点至少需保留一个！若要清空，请先关闭总开关')
+    alertWarning({ title: '无法清空时段', message: '总开关处于开启状态，固定时间点至少需保留一个！若要清空，请先关闭总开关' })
     return
   }
   moveSettings.value.auto_move_fixed_times = cur
@@ -662,7 +668,7 @@ const previewSingleRule = async (row) => {
 const runAutoMoveNow = async () => {
   if (runningMove.value) return
   if (!moveSettings.value.auto_move_enabled) {
-    ElMessage.warning('定时文件整理功能尚未开启，请先打开功能总开关！')
+    alertWarning({ title: '功能尚未开启', message: '定时文件整理功能尚未开启，请先打开功能总开关！' })
     return
   }
   runningMove.value = true

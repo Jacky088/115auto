@@ -1,18 +1,44 @@
 <template>
-  <div v-loading="pageLoading">
-    <div class="stat-grid page-card">
-      <el-card shadow="never" v-for="c in cards" :key="c.label" class="stat-card">
+  <div>
+    <div v-if="pageLoading" class="stat-grid page-card">
+      <el-card shadow="never" v-for="n in 4" :key="n" class="stat-card">
+        <el-skeleton animated :rows="1" />
+      </el-card>
+    </div>
+    <div v-else class="stat-grid page-card">
+      <el-card
+        shadow="never"
+        v-for="c in cards"
+        :key="c.label"
+        class="stat-card stat-card--clickable"
+        role="button"
+        tabindex="0"
+        @click="$router.push(c.to)"
+        @keydown.enter="$router.push(c.to)"
+        @keydown.space.prevent="$router.push(c.to)"
+      >
         <div class="stat-top">
           <div class="stat-icon" :style="{ background: c.chip, color: c.color }">
             <el-icon :size="18"><component :is="c.icon" /></el-icon>
           </div>
           <span class="stat-label">{{ c.label }}</span>
+          <span class="stat-arrow" aria-hidden="true">↗</span>
         </div>
-        <div class="stat-value" :style="{ color: c.color }">{{ c.value }}</div>
+        <div class="stat-main">
+          <div class="stat-value" :style="{ color: c.valueColor || c.color }">
+            <span>{{ c.value }}</span>
+            <span v-if="c.denom" class="stat-denom">{{ c.denom }}</span>
+          </div>
+          <span v-if="c.badge" class="stat-badge" :class="c.badgeTone">{{ c.badge }}</span>
+          <span v-else-if="c.sub" class="stat-sub">{{ c.sub }}</span>
+        </div>
+        <div v-if="c.progress !== undefined" class="stat-bar-track">
+          <div class="stat-bar-fill" :style="{ width: `${c.progress}%`, background: c.barColor }"></div>
+        </div>
       </el-card>
     </div>
     <!-- 第二行：115 空间（胶囊进度条 + 三项指标）+ 全历史分类占比（左紧凑圆环 + 右分类明细榜） -->
-    <RiskCooldownCard :risk="stats.risk_115 || {}" @recovered="load" />
+    <RiskCooldownCard :risk="stats.risk_115 || {}" @recovered="onRiskUpdated" />
     <OverviewCards
       :space="space"
       :space-loaded="spaceLoaded"
@@ -25,34 +51,57 @@
         <div class="toolbar" style="margin-bottom: 0">
           <span>最近转存（最新 20 条）</span>
           <el-button text type="primary" style="margin-left: auto"
-                     @click="$router.push('/transfers')">查看全部转存记录 →</el-button>
+                     @click="$router.push('/transfers?tab=records')">查看全部转存记录 →</el-button>
         </div>
       </template>
-      <el-table :data="recent" size="small" empty-text="暂无转存记录">
-        <el-table-column prop="created_at" label="时间" width="150">
-          <template #default="{ row }">{{ fmtTime(row.created_at) }}</template>
-        </el-table-column>
-        <el-table-column prop="title" label="标题" min-width="260" show-overflow-tooltip />
-        <el-table-column prop="category" label="分类" width="90" />
-        <el-table-column prop="kind" label="类型" width="80">
-          <template #default="{ row }">
-            <el-tag :type="row.kind === 'offline' ? 'warning'
-                            : (row.priority > 0 ? 'danger' : 'primary')" size="small">
-              {{ row.kind === 'offline' ? '云下载'
-                 : (row.priority > 0 ? '补全' : (row.increment ? '追更' : '分享')) }}
-            </el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column prop="target_dir" label="目标目录" min-width="150" show-overflow-tooltip />
-        <el-table-column prop="size" label="大小" width="90">
-          <template #default="{ row }">{{ row.size ? fmtSize(row.size) : '-' }}</template>
-        </el-table-column>
-        <el-table-column prop="status" label="状态" width="90">
-          <template #default="{ row }">
-            <el-tag :type="statusTag(row.status)" size="small">{{ statusLabel[row.status] || row.status }}</el-tag>
-          </template>
-        </el-table-column>
-      </el-table>
+      <template v-if="pageLoading">
+        <el-skeleton animated :rows="4" />
+      </template>
+      <template v-else>
+        <el-table :data="recent" size="small" class="pc-only-table" empty-text="暂无转存记录">
+          <el-table-column prop="created_at" label="时间" width="150">
+            <template #default="{ row }">{{ fmtTime(row.created_at) }}</template>
+          </el-table-column>
+          <el-table-column prop="title" label="标题" min-width="260" show-overflow-tooltip />
+          <el-table-column prop="category" label="分类" width="90" />
+          <el-table-column prop="kind" label="类型" width="80">
+            <template #default="{ row }">
+              <el-tag :type="row.kind === 'offline' ? 'warning'
+                              : (row.priority > 0 ? 'danger' : 'primary')" size="small">
+                {{ row.kind === 'offline' ? '云下载'
+                   : (row.priority > 0 ? '补全' : (row.increment ? '追更' : '分享')) }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="target_dir" label="目标目录" min-width="150" show-overflow-tooltip />
+          <el-table-column prop="size" label="大小" width="90">
+            <template #default="{ row }">{{ row.size ? fmtSize(row.size) : '-' }}</template>
+          </el-table-column>
+          <el-table-column prop="status" label="状态" width="90">
+            <template #default="{ row }">
+              <el-tag :type="statusTag(row.status)" size="small">{{ statusLabel[row.status] || row.status }}</el-tag>
+            </template>
+          </el-table-column>
+        </el-table>
+        <div class="mobile-card-list">
+          <el-empty v-if="!recent.length" :image-size="56" description="暂无转存记录" />
+          <div v-for="row in recent" :key="row.id || row.created_at + row.title" class="m-card-item">
+            <div class="m-card-head">
+              <div class="m-card-title">{{ row.title || '-' }}</div>
+              <el-tag :type="statusTag(row.status)" size="small">{{ statusLabel[row.status] || row.status }}</el-tag>
+            </div>
+            <div class="m-card-meta">
+              <el-tag :type="row.kind === 'offline' ? 'warning' : (row.priority > 0 ? 'danger' : 'primary')" size="small">
+                {{ row.kind === 'offline' ? '云下载' : (row.priority > 0 ? '补全' : (row.increment ? '追更' : '分享')) }}
+              </el-tag>
+              <span v-if="row.category">{{ row.category }}</span>
+              <span v-if="row.size">{{ fmtSize(row.size) }}</span>
+              <span>{{ fmtTime(row.created_at) }}</span>
+            </div>
+            <div v-if="row.target_dir" class="m-card-sub">目录：{{ row.target_dir }}</div>
+          </div>
+        </div>
+      </template>
     </el-card>
 
     <el-card shadow="never" class="page-card">
@@ -61,11 +110,11 @@
           <span>实时日志</span>
           <el-button @click="autoScroll = !autoScroll">{{ autoScroll ? '暂停滚动' : '自动滚动' }}</el-button>
           <el-tooltip content="仅清空当前窗口，不影响「系统日志」中的历史记录">
-            <el-button @click="lines = []">清屏</el-button>
+            <el-button @click="lines = []; modFilter = ''">清屏</el-button>
           </el-tooltip>
           <el-tag size="small" :type="wsOk ? 'success' : 'danger'">{{ wsOk ? '已连接' : '未连接' }}</el-tag>
           <el-button text type="primary" style="margin-left: auto" @click="$router.push('/history')">
-            历史日志 →
+            系统日志 →
           </el-button>
         </div>
       </template>
@@ -79,7 +128,7 @@
               @click="modFilter = m" @keydown.enter="modFilter = m" @keydown.space.prevent="modFilter = m">{{ moduleLabel(m) }}</span>
       </div>
       <div class="log-window" ref="logBox" @touchstart.passive="autoScroll = false">
-        <div v-for="(l, i) in shownLines" :key="i" class="log-line">
+        <div v-for="l in shownLines" :key="l._uid" class="log-line">
           <span style="color: var(--text-muted)">{{ ts(l.ts) }}</span>
           <span :class="'lv-' + l.level">[{{ l.level }}]</span>
           <span class="mod">{{ l.module }}</span>
@@ -122,6 +171,7 @@ const MODULE_LABELS = {
   auto_move: '归档整理',
   organize: '目录整理',
   scrape: '媒体刮削',
+  strm: 'STRM / Emby',
   dedupe: '重复清理',
   scan: '目录扫描',
   rules: '匹配规则',
@@ -143,11 +193,63 @@ const shownLines = computed(() => modFilter.value
 
 const cards = computed(() => {
   const s = stats.value
+  const ok = Number(s.today_success || 0)
+  const fail = Number(s.today_failed || 0)
+  const totalToday = ok + fail
+  const okRate = totalToday > 0 ? `${Math.round((ok / totalToday) * 100)}%` : null
+  const quota = Number(s.quota || 0)
+  const limit = Number(s.daily_limit || 0)
+  const quotaPct = limit > 0 ? Math.min(100, Math.round((quota / limit) * 100)) : 0
+  const quotaLeft = limit > 0 ? Math.max(0, limit - quota) : null
+  const barColor = quotaPct >= 95 ? '#ef4444' : quotaPct >= 80 ? '#f59e0b' : '#256bf5'
+  const queue = Number(s.queue || 0)
+  const channels = Number(s.channels || 0)
   return [
-    { label: '今日成功', value: s.today_success ?? '-', color: '#16a34a', chip: 'rgba(22,163,74,.12)', icon: 'CircleCheck' },
-    { label: '今日失败/拦截', value: s.today_failed ?? '-', color: '#ef4444', chip: 'rgba(239,68,68,.12)', icon: 'CircleClose' },
-    { label: '今日限额', value: `${s.quota ?? 0}/${s.daily_limit ?? '-'}`, color: '#2f6bff', chip: 'rgba(47,107,255,.12)', icon: 'Odometer' },
-    { label: '排队中 / 监控频道', value: `${s.queue ?? 0} / ${s.channels ?? 0}`, color: '#d97706', chip: 'rgba(217,119,6,.12)', icon: 'FolderOpened' },
+    {
+      label: '今日成功',
+      value: s.today_success ?? '-',
+      color: '#16a34a',
+      chip: 'rgba(22,163,74,.12)',
+      icon: 'CircleCheck',
+      badge: okRate ? `成功率 ${okRate}` : '暂无转存',
+      badgeTone: okRate ? 'is-ok' : 'is-muted',
+      to: '/transfers?status=success',
+    },
+    {
+      label: '今日失败/拦截',
+      value: s.today_failed ?? '-',
+      color: fail > 0 ? '#ef4444' : '#64748b',
+      valueColor: fail > 0 ? '#ef4444' : 'var(--saas-text-main)',
+      chip: fail > 0 ? 'rgba(239,68,68,.12)' : 'rgba(100,116,139,.10)',
+      icon: 'CircleClose',
+      badge: fail > 0 ? '需关注' : '运行平稳',
+      badgeTone: fail > 0 ? 'is-danger' : 'is-ok',
+      to: '/transfers?status=failed',
+    },
+    {
+      label: '今日限额',
+      value: s.quota ?? 0,
+      denom: `/${s.daily_limit ?? '-'}`,
+      color: '#256bf5',
+      chip: 'rgba(37,107,245,.12)',
+      icon: 'Odometer',
+      sub: quotaLeft !== null ? `余 ${quotaLeft} 次` : '',
+      progress: limit > 0 ? Math.max(quota > 0 ? 4 : 0, quotaPct) : 0,
+      barColor,
+      to: '/settings?tab=transfer',
+    },
+    {
+      label: '排队中',
+      value: s.queue ?? 0,
+      color: queue > 0 ? '#d97706' : '#64748b',
+      valueColor: queue > 0 ? '#d97706' : 'var(--saas-text-main)',
+      chip: queue > 0 ? 'rgba(217,119,6,.12)' : 'rgba(100,116,139,.10)',
+      icon: 'FolderOpened',
+      badge: `监控 ${channels} 频道`,
+      badgeTone: channels > 0 ? 'is-info' : 'is-muted',
+      sub: queue > 0 ? '处理中' : '队列空闲',
+      to: '/account',
+    },
   ]
 })
 
@@ -162,7 +264,9 @@ let ws = null
 let wsTimer = null
 let disposed = false
 let lastSeq = null        // 已显示的最大日志序号：后端重连补发时据此去重
+let lastBootId = null
 let replayWithoutSeq = false
+let logUid = 0
 const connectWs = () => {
   if (disposed) return
   const proto = location.protocol === 'https:' ? 'wss' : 'ws'
@@ -173,6 +277,12 @@ const connectWs = () => {
   ws.onmessage = (ev) => {
     let l
     try { l = JSON.parse(ev.data) } catch { return } // 丢弃异常帧，不中断消息处理
+    if (l.boot_id) {
+      if (lastBootId && l.boot_id !== lastBootId) {
+        lastSeq = null
+      }
+      lastBootId = l.boot_id
+    }
     if (typeof l.seq === 'number') {
       // 后端重连时会补发最近 100 条：seq <= lastSeq 的都是已显示过的，直接丢弃
       if (lastSeq !== null && l.seq <= lastSeq) return
@@ -181,32 +291,46 @@ const connectWs = () => {
       lines.value = [] // 旧后端无 seq：重连补发前先清屏，避免重复累积
     }
     replayWithoutSeq = false
+    l._uid = ++logUid
     lines.value.push(l)
     if (l.module && !logModules.value.includes(l.module)) logModules.value.push(l.module)
     if (lines.value.length > 400) lines.value.splice(0, lines.value.length - 400)
     if (autoScroll.value) nextTick(() => { if (logBox.value) logBox.value.scrollTop = logBox.value.scrollHeight })
   }
-  ws.onclose = () => {
+  ws.onclose = (ev) => {
     wsOk.value = false
+    if (ev?.code === 4001) return
     if (!disposed) wsTimer = setTimeout(connectWs, 3000)
   }
   ws.onerror = () => ws.close()
 }
 
 let loading = false
+let loadSeq = 0
 // 首屏加载遮罩：只在第一次拉取时显示，之后的定时刷新不闪遮罩
 const pageLoading = ref(true)
-const load = async () => {
-  if (loading) return // 上一轮未完成时跳过，防止定时器并发堆积
+const load = async (force = false) => {
+  if (loading && !force) return // 上一轮未完成时跳过，防止定时器并发堆积
+  const seq = ++loadSeq
   loading = true
   try {
     const [s, r] = await Promise.all([api.get('/api/dashboard/stats'), api.get('/api/dashboard/recent')])
+    if (seq !== loadSeq) return
     stats.value = s.data
     recent.value = r.data
   } catch { /* 网络抖动时保留上次数据，不打断定时刷新 */ } finally {
-    loading = false
-    pageLoading.value = false
+    if (seq === loadSeq) {
+      loading = false
+      pageLoading.value = false
+    }
   }
+}
+
+const onRiskUpdated = (riskData) => {
+  if (riskData && typeof riskData === 'object') {
+    stats.value = { ...stats.value, risk_115: riskData }
+  }
+  load(true)
 }
 
 // 115 空间单独加载，与统计/分类占比互不阻塞（后端另有 5 分钟缓存）
@@ -216,8 +340,12 @@ const loadSpace = async () => {
   spaceLoading = true
   try {
     const sp = await api.get('/api/account/115/status')
-    if (sp.data.space) space.value = sp.data.space
-  } catch { /* 未登录或读取失败时保持上次数据 */ } finally {
+    if (sp.data?.login && sp.data?.space) {
+      space.value = sp.data.space
+    } else {
+      space.value = { total: 0, use: 0, free: 0, ratio: 0 }
+    }
+  } catch { /* 网络抖动时保持上次数据 */ } finally {
     spaceLoading = false
     spaceLoaded.value = true
   }
@@ -250,17 +378,92 @@ onUnmounted(() => {
 .stat-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
 @media (max-width: 1100px) { .stat-grid { grid-template-columns: repeat(2, 1fr); } }
 @media (max-width: 480px) { .stat-grid { grid-template-columns: 1fr; } }
-.stat-card :deep(.el-card__body) { padding: 18px; }
-.stat-top { display: flex; align-items: center; gap: 10px; }
-.stat-icon {
-  width: 36px; height: 36px; border-radius: 12px; flex: none;
-  display: flex; align-items: center; justify-content: center;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .35), 0 3px 10px rgba(31, 45, 90, .08);
+.stat-card :deep(.el-card__body) { padding: 16px 18px; }
+.stat-card--clickable {
+  cursor: pointer;
+  transition: transform .18s cubic-bezier(.22, 1, .36, 1), border-color .18s ease, box-shadow .18s ease;
 }
-.stat-label { color: var(--saas-text-sub); font-size: var(--fs-body); }
+.stat-card--clickable:hover {
+  transform: translateY(-2px);
+  border-color: var(--el-color-primary-light-5) !important;
+  box-shadow: var(--glass-shadow-lg) !important;
+}
+.stat-top { display: flex; align-items: center; gap: 9px; }
+.stat-icon {
+  width: 32px; height: 32px; border-radius: 9px; flex: none;
+  display: flex; align-items: center; justify-content: center;
+}
+.stat-label {
+  color: var(--saas-text-sub);
+  font-size: var(--fs-body);
+  font-weight: 500;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.stat-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: var(--r-pill);
+  white-space: nowrap;
+}
+.stat-badge.is-ok { color: #16a34a; background: rgba(22, 163, 74, .10); }
+.stat-badge.is-danger { color: #ef4444; background: rgba(239, 68, 68, .12); }
+.stat-badge.is-info { color: var(--el-color-primary); background: rgba(37, 107, 245, .10); }
+.stat-badge.is-muted { color: var(--text-muted); background: var(--el-fill-color-light); }
+html.dark .stat-badge.is-ok { color: #4ade80; background: rgba(22, 163, 74, .18); }
+html.dark .stat-badge.is-danger { color: #f87171; background: rgba(239, 68, 68, .20); }
+html.dark .stat-badge.is-info { color: #8cb3fa; background: rgba(37, 107, 245, .20); }
+.stat-arrow {
+  font-size: 12px;
+  color: var(--text-muted);
+  opacity: 0;
+  transform: translate(-2px, 2px);
+  transition: opacity .16s ease, transform .16s ease;
+  margin-left: 2px;
+}
+.stat-card--clickable:hover .stat-arrow {
+  opacity: 1;
+  transform: translate(0, 0);
+  color: var(--el-color-primary);
+}
+.stat-main {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  margin-top: 12px;
+}
 .stat-value {
-  font-size: var(--fs-stat); font-weight: 700; margin-top: 10px; letter-spacing: .3px;
+  font-size: var(--fs-stat); font-weight: 700; letter-spacing: -.2px; line-height: 1.15;
   font-variant-numeric: tabular-nums;
+}
+.stat-denom {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text-muted);
+  margin-left: 1px;
+}
+.stat-sub {
+  font-size: var(--fs-caption);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.stat-bar-track {
+  margin-top: 10px;
+  height: 4px;
+  border-radius: var(--r-pill);
+  background: var(--el-fill-color-light);
+  overflow: hidden;
+}
+.stat-bar-fill {
+  height: 100%;
+  border-radius: var(--r-pill);
+  transition: width .45s cubic-bezier(.22, 1, .36, 1);
 }
 .module-chips { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
 .m-chip {

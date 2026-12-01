@@ -1,6 +1,7 @@
 """定时文件整理（自动分流）规则、预览任务与整理账本撤销路由。"""
 import asyncio
 import json
+import re
 import time
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -54,21 +55,31 @@ def get_auto_move_rules(_=Depends(require_user)):
     }
 
 
+def _norm_move_dir(raw: str, label: str) -> str:
+    s = str(raw or "").strip()
+    if not s or "\x00" in s or "\\" in s:
+        raise HTTPException(400, f"{label}不能为空或包含非法字符")
+    segs = [seg for seg in s.split("/") if seg]
+    if not segs or any(seg in (".", "..") for seg in segs):
+        raise HTTPException(400, f"{label}不能为根目录 `/` 或包含 `.` / `..`")
+    return "/" + "/".join(segs)
+
+
 @router.post("/auto-move/rules")
 def save_auto_move_rule(body: dict, _=Depends(require_user)):
-    source_dir = str(body.get("source_dir", "")).strip().rstrip("/")
-    target_dir = str(body.get("target_dir", "")).strip().rstrip("/")
-    if not source_dir or not target_dir:
-        raise HTTPException(400, "源目录和目标目录不能为空")
+    source_dir = _norm_move_dir(body.get("source_dir", ""), "源目录")
+    target_dir = _norm_move_dir(body.get("target_dir", ""), "目标目录")
+    if source_dir == target_dir or target_dir.startswith(source_dir + "/") or source_dir.startswith(target_dir + "/"):
+        raise HTTPException(400, "源目录与目标目录不能相同或互为父子目录")
 
     mode = str(body.get("mode", "default")).strip().lower()
     if mode not in ("default", "library", "exact"):
-        mode = "default"
+        raise HTTPException(400, "整理模式只能为 default / library / exact")
 
     # 媒体类型守卫：movie 规则跳过带集数标识文件（剧集留给剧集规则），auto 为历史行为
     media_type = str(body.get("media_type", "auto")).strip().lower()
     if media_type not in ("auto", "movie", "tv"):
-        media_type = "auto"
+        raise HTTPException(400, "媒体类型只能为 auto / movie / tv")
 
     # 按父目录名匹配（云下载模式）保存校验：源目录必须是当前配置的云下载目录，
     # 防止把整目录匹配语义误用在普通目录上（结构性保证，不靠用户自觉）
@@ -104,6 +115,12 @@ def save_auto_move_rule(body: dict, _=Depends(require_user)):
     mode_desc = "总库分流" if mode == "library" else ("精确匹配" if mode == "exact" else "跟随全局")
     type_desc = {"movie": "，电影库", "tv": "，剧集库"}.get(media_type, "")
     logstream.info("auto_move", f"已保存整理规则 [{source_dir} ➔ {target_dir} / {mode_desc}{type_desc}] (关键词: {keyword or '自动'})")
+    if not enabled:
+        rem = db.query("SELECT count(*) c FROM auto_move_rules WHERE enabled=1", one=True)
+        if not rem or int(rem["c"]) == 0:
+            if bool(db.get_setting("auto_move_enabled", False)):
+                db.set_setting("auto_move_enabled", False)
+                logstream.warn("auto_move", "所有整理规则已停用，定时文件整理总开关已自动关闭")
     return {"ok": True}
 
 
@@ -166,22 +183,45 @@ def update_auto_move_settings(body: dict, _=Depends(require_user)):
 
     if "auto_move_enabled" in body:
         db.set_setting("auto_move_enabled", bool(body["auto_move_enabled"]))
-    if "auto_move_schedule_type" in body and body["auto_move_schedule_type"] in ("interval", "fixed_times"):
-        db.set_setting("auto_move_schedule_type", body["auto_move_schedule_type"])
+    if "auto_move_schedule_type" in body:
+        st = str(body["auto_move_schedule_type"] or "").strip()
+        if st not in ("interval", "fixed_times"):
+            raise HTTPException(400, "调度模式只能为 interval 或 fixed_times")
+        db.set_setting("auto_move_schedule_type", st)
     if "auto_move_interval_hours" in body:
-        db.set_setting("auto_move_interval_hours", max(int(body["auto_move_interval_hours"] or 6), 1))
+        raw_h = body["auto_move_interval_hours"]
+        try:
+            hours = 6 if (raw_h is None or raw_h == "") else int(raw_h)
+        except (ValueError, TypeError) as e:
+            raise HTTPException(400, "auto_move_interval_hours 必须是整数") from e
+        if not (1 <= hours <= 168):
+            raise HTTPException(400, "整理间隔必须在 1 ~ 168 小时之间")
+        db.set_setting("auto_move_interval_hours", hours)
     if "auto_move_fixed_times" in body:
         ft = body["auto_move_fixed_times"]
-        if isinstance(ft, list):
-            db.set_setting("auto_move_fixed_times", json.dumps(ft))
-        elif isinstance(ft, str):
-            db.set_setting("auto_move_fixed_times", ft)
+        if isinstance(ft, str):
+            try:
+                ft = json.loads(ft)
+            except Exception as e:
+                raise HTTPException(400, "固定时间点格式不正确") from e
+        if not isinstance(ft, list):
+            raise HTTPException(400, "固定时间点必须是列表")
+        clean_ft = []
+        for item in ft:
+            m = re.match(r"^([01]?\d|2[0-3]):([0-5]\d)$", str(item).strip())
+            if not m:
+                raise HTTPException(400, f"固定时间点格式无效: {item}")
+            clean_ft.append(f"{int(m.group(1)):02d}:{int(m.group(2)):02d}")
+        db.set_setting("auto_move_fixed_times", json.dumps(sorted(set(clean_ft))))
     if "auto_move_scan_subdirs" in body:
         db.set_setting("auto_move_scan_subdirs", bool(body["auto_move_scan_subdirs"]))
     if "auto_move_notify" in body:
         db.set_setting("auto_move_notify", bool(body["auto_move_notify"]))
-    if "auto_move_mode" in body and body["auto_move_mode"] in ("library", "exact"):
-        db.set_setting("auto_move_mode", body["auto_move_mode"])
+    if "auto_move_mode" in body:
+        mm = str(body["auto_move_mode"] or "").strip()
+        if mm not in ("library", "exact"):
+            raise HTTPException(400, "整理模式只能为 library 或 exact")
+        db.set_setting("auto_move_mode", mm)
     if "auto_move_season_folder" in body:
         db.set_setting("auto_move_season_folder", bool(body["auto_move_season_folder"]))
     if "auto_move_fuzzy_t2s" in body:
@@ -208,8 +248,8 @@ async def run_auto_move_now(body: dict | None = None, _=Depends(require_user)):
 
     excl = transfer_gate.get_exclusive_status()
     active_mode = excl.get("active_mode", "none")
-    if excl.get("exclusive_busy") and active_mode in ("organize", "scrape", "dedupe"):
-        mode_cn = {"organize": "媒体整理", "scrape": "媒体刮削", "dedupe": "重复清理"}.get(active_mode, "独占任务")
+    if excl.get("exclusive_busy") and active_mode in ("organize", "scrape", "strm", "dedupe"):
+        mode_cn = {"organize": "媒体整理", "scrape": "媒体刮削", "strm": "STRM 生成", "dedupe": "重复清理"}.get(active_mode, "独占任务")
         raise HTTPException(
             409,
             f"当前正在执行「{mode_cn}」，同一时刻仅允许运行一个独占任务，请等待其完成或安全中断后再执行分流归档！",
@@ -331,7 +371,10 @@ async def undo_auto_move_records(body: dict, _=Depends(require_user)):
     撤销会把文件移回源目录；若不停用规则，下一轮定时整理命中后会再次移走——
     前端在确认弹窗中向用户说明该后果并由用户勾选是否停用。
     """
-    record_id = int(body.get("record_id") or 0)
+    try:
+        record_id = int(body.get("record_id") or 0)
+    except (ValueError, TypeError) as e:
+        raise HTTPException(400, "record_id 必须是整数") from e
     batch_id = str(body.get("batch_id") or "").strip()
     stop_rule_ids = body.get("stop_rule_ids")
     if stop_rule_ids is not None and not isinstance(stop_rule_ids, list):

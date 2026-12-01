@@ -36,19 +36,27 @@ def _list_dir(pid: int = 0) -> dict[str, int]:
             pan.note_115_error(msg)
             raise pan.Pan115Error(f"fs_files 失败: {msg}")
         data = resp.get("data") or []
+        saw_file = False
         for f in data:
             if not isinstance(f, dict):
                 continue
             fid, name = pan._file_id(f), pan._file_name(f)
-            if not pan._is_dir_item(f) or not fid or not name:
+            if not pan._is_dir_item(f):
+                saw_file = True
+                continue
+            if not fid or not name:
                 continue
             cid = _to_int(fid, -1)
             if cid >= 0:
                 dirs[name] = cid
         total = _to_int(resp.get("count"), 0)
-        offset += len(data)
-        if not data:
+        folder_total = _to_int(resp.get("folder_count"), -1)
+        if not isinstance(data, list) or not data:
             break
+        # fc_mix=0 时目录排在文件前，遇到文件或已收齐 folder_count 即可提前停止翻页
+        if saw_file or (folder_total >= 0 and len(dirs) >= folder_total):
+            break
+        offset += len(data)
         if total and offset >= total:
             break
         if offset > 500_000:  # count 偶发缺失时防止失控翻页的兜底上限
@@ -134,7 +142,10 @@ def mkdirs(path: str) -> int:
         else:
             resp = pan.pan_call(client.fs_mkdir, {"cname": name, "pid": pid})
             if not resp.get("state"):
-                raise pan.Pan115Error(f"创建目录 {name} 失败: {str(resp)[:200]}")
+                errno = resp.get("errno") or resp.get("errNo") or resp.get("code") or ""
+                msg = resp.get("error") or resp.get("msg") or str(resp)[:200]
+                pan.note_115_error(f"{msg} errno={errno}".strip() if errno else str(msg))
+                raise pan.Pan115Error(f"创建目录 {name} 失败: {msg}")
             data = resp.get("data", {}) or {}
             new_cid = _to_int(data.get("file_id") or data.get("cid") or resp.get("cid"), 0)
             if not new_cid:
@@ -150,7 +161,7 @@ def mkdirs(path: str) -> int:
 
 def ensure_subdir(base_cid: int, rel_dir: str) -> int:
     """从已知目录 base_cid 出发逐级查找或创建相对子目录，返回末级 cid。"""
-    cur = int(base_cid)
+    cur = _to_int(base_cid, 0)
     segs = [s.strip() for s in (rel_dir or "").strip("/").split("/") if s.strip()]
     if not segs:
         return cur
@@ -168,13 +179,15 @@ def ensure_subdir(base_cid: int, rel_dir: str) -> int:
             if name in children:
                 cur = children[name]
                 continue
+            errno = resp.get("errno") or resp.get("errNo") or resp.get("code") or ""
             msg = resp.get("error") or resp.get("msg") or str(resp)[:200]
-            pan.note_115_error(msg)
+            pan.note_115_error(f"{msg} errno={errno}".strip() if errno else str(msg))
             raise pan.Pan115Error(f"创建子目录「{name}」失败: {msg}")
         data = resp.get("data") or {}
         new_cid = data.get("cid") or data.get("file_id") or data.get("id") or resp.get("cid")
-        if new_cid:
-            cur = int(str(new_cid))
+        parsed_cid = _to_int(new_cid, 0) if new_cid is not None else 0
+        if parsed_cid > 0:
+            cur = parsed_cid
         else:
             cur = _list_dir(cur).get(name, 0)
             if not cur:

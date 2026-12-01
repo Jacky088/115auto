@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import os
 import posixpath
+import random
 import time
 
 from ... import database as db
-from ...core import logstream
+from ...core import logstream, transfer_gate
 from ...core.media_parser import (
     ParsedMedia,
     SUBTITLE_EXTENSIONS,
@@ -20,6 +21,7 @@ from ...core.media_parser import (
 from ...pan115.client import strip_duplicate_suffix
 from .. import scan_index
 from .common import (
+    _is_risk_error,
     _load_db_transfer_hints,
     _match_hint_for_parsed,
     _should_skip_extra,
@@ -39,6 +41,7 @@ def _scan_rules_sync(
     include_tmdb_hint_only: bool = False,
     stats_out: dict | None = None,
     ctx=None,
+    scan_paths: list[str] | set[str] | None = None,
 ) -> tuple[list[dict], list[dict]]:
     """同步扫描启用中的 `media_rules` 在 115 上的媒体条目，在 `run_pan_thread` 中调用。
 
@@ -74,18 +77,48 @@ def _scan_rules_sync(
             logstream.warn(mode_col.split("_")[0], f"规则「{rule.get('name') or src_dir}」{root_msg}")
             continue
         try:
-            src_cid = _mw().client.resolve_dir_cid(src_dir)
-            if not src_cid:
-                logstream.warn("organize" if mode_col == "organize_enabled" else "scrape",
-                               f"规则「{rule.get('name') or src_dir}」源目录在 115 上不存在，跳过")
-                continue
-            if ctx is not None:
-                tree = scan_index.walk_media_tree(int(src_cid), src_dir, max_depth=4, ctx=ctx)
-                if tree.get("truncated"):
-                    ctx.truncated = True
-            else:
-                tree = _mw().client.walk_media_tree(int(src_cid), src_dir, max_depth=4)
+            scan_targets: list[str] = [src_dir]
+            if scan_paths:
+                sub_hits = []
+                for sp in scan_paths:
+                    sp_clean = "/" + str(sp or "").strip("/")
+                    if sp_clean == src_dir:
+                        sub_hits = [src_dir]
+                        break
+                    if sp_clean.startswith(src_dir + "/"):
+                        sub_hits.append(sp_clean)
+                if sub_hits:
+                    scan_targets = sorted(set(sub_hits))
+
+            merged_bdmv: list[dict] = []
+            merged_files: list[dict] = []
+            merged_dirs: list[dict] = []
+            scan_ok_for_rule = True
+            for tgt_dir in scan_targets:
+                tgt_cid = _mw().client.resolve_dir_cid(tgt_dir)
+                if not tgt_cid:
+                    logstream.warn("organize" if mode_col == "organize_enabled" else "scrape",
+                                   f"规则「{rule.get('name') or tgt_dir}」目录在 115 上不存在，跳过")
+                    scan_ok_for_rule = False
+                    continue
+                if ctx is not None:
+                    sub_tree = scan_index.walk_media_tree(int(tgt_cid), tgt_dir, max_depth=4, ctx=ctx)
+                    if sub_tree.get("truncated"):
+                        ctx.truncated = True
+                        scan_ok_for_rule = False
+                else:
+                    sub_tree = _mw().client.walk_media_tree(int(tgt_cid), tgt_dir, max_depth=4)
+                merged_bdmv.extend(sub_tree.get("bdmv_dirs") or [])
+                merged_files.extend(sub_tree.get("files") or [])
+                merged_dirs.extend(sub_tree.get("dirs") or [])
+            tree = {"bdmv_dirs": merged_bdmv, "files": merged_files, "dirs": merged_dirs}
+            src_cid = _mw().client.resolve_dir_cid(src_dir) or 0
+            if scan_ok_for_rule and stats_out is not None:
+                stats_out.setdefault("scanned_ok_rules", set()).add(int(rule["id"]))
+                stats_out.setdefault("scanned_ok_paths", set()).update(scan_targets)
         except Exception as e:
+            if _is_risk_error(e):
+                raise
             logstream.warn("organize" if mode_col == "organize_enabled" else "scrape",
                            f"扫描规则目录 {src_dir} 失败: {e}")
             continue
@@ -233,6 +266,36 @@ def _scan_rules_sync(
         if ctx is not None and ctx.truncated:
             stats_out["truncated"] = True
     return rules, items
+
+
+def _collect_target_live_ids_sync(rules: list[dict], ok_rule_ids: set[int]) -> tuple[set[str], set[int]]:
+    """对非原地刮削规则（target_dir != source_dir）额外扫描目标影视库目录，收集存活 file_id 以支持 1:1 孤儿清理。"""
+    live_ids: set[str] = set()
+    reconciled_rids: set[int] = set()
+    for rule in rules or []:
+        rid = int(rule["id"])
+        if rid not in ok_rule_ids:
+            continue
+        src_dir = "/" + str(rule["source_dir"] or "").strip("/")
+        tgt_dir = "/" + str(rule.get("target_dir") or src_dir).strip("/")
+        if tgt_dir == src_dir:
+            reconciled_rids.add(rid)
+            continue
+        try:
+            tgt_cid = _mw().client.resolve_dir_cid(tgt_dir)
+            if not tgt_cid:
+                continue
+            tree = _mw().client.walk_media_tree(int(tgt_cid), tgt_dir, max_depth=4)
+            for b in tree.get("bdmv_dirs") or []:
+                if b.get("id"):
+                    live_ids.add(str(b["id"]))
+            for v in tree.get("files") or []:
+                if v.get("id"):
+                    live_ids.add(str(v["id"]))
+            reconciled_rids.add(rid)
+        except Exception as e:
+            logstream.warn("scrape", f"对账目标影视库目录 {tgt_dir} 失败，已跳过清理防误删: {e}")
+    return live_ids, reconciled_rids
 
 
 # ---------- 公共 115 文件移动重命名与冲突处理（整理与刮削复用） ----------
@@ -495,6 +558,7 @@ def _apply_media_placement_sync(
                     dest_existing_names=dest_names,
                 )
                 sub_moved += 1
+                time.sleep(random.uniform(0.2, 0.45) * _mw().client.pace_factor())
                 db.insert(
                     "INSERT INTO organized_records(task_id,file_id,parent_cid,sha1,size,orig_path,orig_name,"
                     "dest_cid,dest_path,dest_name,action,tmdb_id,batch_id,undone,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,0,?)",
@@ -529,19 +593,31 @@ def _apply_media_placement_sync(
 
 
 def _clean_empty_dirs_sync(candidate_cids: list[str], protect_cids: set[str]) -> int:
-    """在批末安全清理已搬空的子目录（绝不删除规则根目录自身）。"""
-    removed = 0
+    """在批末安全清理已搬空的子目录（绝不删除规则根目录自身，收集后统一 30 项分批删）。"""
+    empty_cids: list[str] = []
     seen: set[str] = set()
     for cid in candidate_cids:
+        if transfer_gate.is_cancel_requested() or _mw().client.risk_cooldown_remaining() > 0:
+            break
         scid = str(cid or "").strip()
         if not scid or scid in seen or scid in protect_cids:
             continue
         seen.add(scid)
         try:
+            if len(seen) > 1:
+                time.sleep(random.uniform(0.15, 0.35) * _mw().client.pace_factor())
             entries = _mw().client.list_entries(int(scid), limit=50)
             if not entries:
-                _mw().client.delete_entries([scid])
-                removed += 1
+                empty_cids.append(scid)
         except Exception as e:
+            if _is_risk_error(e):
+                logstream.warn("organize", f"清理空目录探测触发 115 风控，安全中止: {e}")
+                break
             logstream.warn("organize", f"清理空目录 {scid} 失败（不影响整理结果）: {e}")
-    return removed
+    if empty_cids and not transfer_gate.is_cancel_requested() and _mw().client.risk_cooldown_remaining() <= 0:
+        try:
+            _mw().client.delete_entries(empty_cids)
+            return len(empty_cids)
+        except Exception as e:
+            logstream.warn("organize", f"批量清理 {len(empty_cids)} 个空目录失败（不影响整理结果）: {e}")
+    return 0

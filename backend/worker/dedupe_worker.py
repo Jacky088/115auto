@@ -19,7 +19,7 @@ from ..pan115 import client
 from . import scan_index
 
 MAX_SCAN_DEPTH = 8
-DELETE_BATCH_SIZE = 100
+DELETE_BATCH_SIZE = 30
 _SKIP_DIR_NAMES = {"@eadir", ".ds_store", "__macosx", "_待清理旧版"}
 _ACTIVE_TASK_REF: dict[str, asyncio.Task | None] = {"dedupe": None}
 _TASK_LOCK = asyncio.Lock()
@@ -38,13 +38,17 @@ def is_system_running() -> bool:
     return str(db.get_setting("running", False)).lower() == "true"
 
 
-def _walk_files_sync(root_cid: int, root_path: str, include_subdirs: bool) -> list[dict]:
-    """礼貌遍历目录下全部文件条目（含 sha1），返回扁平文件清单。"""
+def _walk_files_sync(root_cid: int, root_path: str, include_subdirs: bool, max_dirs: int = 1500) -> list[dict]:
+    """礼貌遍历目录下全部文件条目（含 sha1），带目录数上限与冷却期检查。"""
     root = "/" + str(root_path or "").strip("/")
     queue: list[tuple[int, str, int]] = [(int(root_cid), root, 0)]
     files: list[dict] = []
+    scanned_dirs = 0
     while queue:
+        if scanned_dirs >= max_dirs or client.risk_cooldown_remaining() > 0:
+            break
         cid, cur_path, depth = queue.pop(0)
+        scanned_dirs += 1
         entries = client.list_entries(cid, limit=5000)
         for e in entries:
             name = str(e.get("name") or "").strip()
@@ -92,6 +96,7 @@ def _scan_rules_sync(rule_ids: list[int] | None = None, require_enabled: bool = 
     grouped: dict[str, list[dict]] = {}
     seen_file_ids: set[str] = set()
     blocked: list[dict] = []
+    scanned_subtrees: list[tuple[str, bool]] = []
 
     for rule in rules:
         src_dir = "/" + str(rule.get("source_dir") or "").strip("/")
@@ -99,6 +104,13 @@ def _scan_rules_sync(rule_ids: list[int] | None = None, require_enabled: bool = 
         if not ok_root:
             blocked.append({"rule_id": int(rule["id"]), "source_dir": src_dir, "msg": root_msg})
             logstream.warn("dedupe", f"清理规则「{rule.get('name') or src_dir}」{root_msg}")
+            continue
+        subdirs = bool(int(rule.get("include_subdirs") or 0))
+        # 若父目录已按递归子目录模式扫描，跳过被完全包含的嵌套子规则避免重复扫描
+        if ctx is None and any(
+            p_sub and (src_dir == p_dir or src_dir.startswith(p_dir.rstrip("/") + "/"))
+            for p_dir, p_sub in scanned_subtrees
+        ):
             continue
         try:
             src_cid = client.resolve_dir_cid(src_dir)
@@ -108,7 +120,6 @@ def _scan_rules_sync(rule_ids: list[int] | None = None, require_enabled: bool = 
             min_bytes = max(0, int(rule.get("min_size_mb") or 0)) * 1024 * 1024
             if ctx is not None:
                 # 索引路径：先增量补齐索引，再用 SQL 分组（不把全盘文件攒进内存）
-                subdirs = bool(int(rule.get("include_subdirs") or 0))
                 _, cut = scan_index.walk_files(
                     int(src_cid), src_dir, subdirs, MAX_SCAN_DEPTH, ctx, collect=False)
                 if cut:
@@ -127,9 +138,12 @@ def _scan_rules_sync(rule_ids: list[int] | None = None, require_enabled: bool = 
                     grouped.setdefault(g["sha1"], []).extend(fresh)
                 continue
             files = _walk_files_sync(
-                int(src_cid), src_dir, bool(int(rule.get("include_subdirs") or 0)),
+                int(src_cid), src_dir, subdirs,
             )
+            scanned_subtrees.append((src_dir, subdirs))
         except Exception as e:
+            if client._hits_risk_keyword(str(e).lower()):
+                raise
             logstream.warn("dedupe", f"扫描重复清理目录 {src_dir} 失败: {e}")
             continue
 
@@ -193,11 +207,26 @@ async def preview_dedupe(rule_ids: list[int] | None = None, ctx=None) -> dict:
 
 def start_dedupe(rule_ids: int | list[int], delete_items: list[dict]) -> dict:
     """生成批次号并后台启动清理任务，立即返回 batch_id 供前端轮询。"""
+    if not bool(db.get_setting("media_dedupe_enabled", False)):
+        return {"ok": False, "msg": "「重复清理」总开关已关闭，请先在「策略与设置」中开启"}
+    cd = client.risk_cooldown_remaining()
+    if cd > 0:
+        return {"ok": False, "msg": f"115 风控冷却中，请 {cd} 秒后再试"}
+    if _TASK_LOCK.locked():
+        return {"ok": False, "msg": "重复清理正在执行中，请勿重复发起"}
     t = _ACTIVE_TASK_REF.get("dedupe")
     if t and not t.done():
         return {"ok": False, "msg": "重复清理已在执行中，请等待当前批次结束"}
+    ok, busy_msg = transfer_gate.try_begin_exclusive("dedupe")
+    if not ok:
+        return {"ok": False, "msg": busy_msg or "当前有互斥任务正在执行中，请稍后再试"}
     batch_id = f"ded_{uuid.uuid4().hex[:10]}"
-    task = asyncio.create_task(_run_dedupe(rule_ids, delete_items, batch_id))
+    try:
+        task = asyncio.create_task(_run_dedupe(rule_ids, delete_items, batch_id, gate_acquired=True))
+    except Exception:
+        transfer_gate.clear_cancel()
+        transfer_gate.resume_all()
+        raise
     _ACTIVE_TASK_REF["dedupe"] = task
     return {"ok": True, "batch_id": batch_id, "msg": "已发起重复文件清理：正在排空转存队列后移入回收站"}
 
@@ -244,23 +273,39 @@ def _select_valid_deletions(groups: list[dict], delete_items: list[dict]) -> tup
     return filtered, stale, protected
 
 
-async def _run_dedupe(rule_ids: int | list[int], delete_items: list[dict], batch_id: str) -> dict:
+async def _run_dedupe(
+    rule_ids: int | list[int],
+    delete_items: list[dict],
+    batch_id: str,
+    gate_acquired: bool = False,
+) -> dict:
     """执行重复清理：重新扫描校验 → 分批移入 115 回收站 → 逐条落账。"""
     if _TASK_LOCK.locked():
+        if gate_acquired:
+            transfer_gate.clear_cancel()
+            transfer_gate.resume_all()
         return {"ok": False, "msg": "重复清理正在执行中，请勿重复发起"}
     rids = [int(rule_ids)] if isinstance(rule_ids, int) else [int(x) for x in rule_ids if int(x) > 0]
     if not rids:
+        if gate_acquired:
+            transfer_gate.clear_cancel()
+            transfer_gate.resume_all()
         return {"ok": False, "msg": "未指定有效的清理规则"}
-    ok, busy_msg = transfer_gate.try_begin_exclusive("dedupe")
-    if not ok:
-        logstream.warn("dedupe", busy_msg)
-        return {"ok": False, "msg": busy_msg}
+    if not gate_acquired:
+        ok, busy_msg = transfer_gate.try_begin_exclusive("dedupe")
+        if not ok:
+            logstream.warn("dedupe", busy_msg)
+            return {"ok": False, "msg": busy_msg}
 
     deleted = 0
     failed = 0
     stale = 0
     protected = 0
     total_valid = 0
+    freed_bytes = 0
+    deleted_items: list[dict] = []
+    fail_items: list[tuple[str, str]] = []
+    outcome = "done"
     outcome_msg = ""
     ok_flag = True
     started_at = time.monotonic()
@@ -310,12 +355,17 @@ async def _run_dedupe(rule_ids: int | list[int], delete_items: list[dict], batch
                         deleted += len(chunk)
                         consec_fail = 0
                         status, note = "deleted", ""
+                        for rec in chunk:
+                            freed_bytes += int(rec.get("size") or 0)
+                            deleted_items.append({"file_name": rec["file_name"], "size": int(rec.get("size") or 0)})
                     except Exception as e:
                         failed += len(chunk)
                         consec_fail += 1
                         status, note = "failed", str(e)[:300]
                         risk_hit = client._hits_risk_keyword(str(e).lower())
                         logstream.warn("dedupe", f"批量移入回收站失败（{len(chunk)} 项）: {e}")
+                        for rec in chunk:
+                            fail_items.append((rec["file_name"], note))
                     for rec in chunk:
                         rec_rid = int(rec.get("rule_id") or rids[0])
                         if status == "deleted":
@@ -329,6 +379,7 @@ async def _run_dedupe(rule_ids: int | list[int], delete_items: list[dict], batch
                         )
                     if risk_hit or consec_fail >= 3:
                         ok_flag = False
+                        outcome = "risk_aborted" if risk_hit else "error"
                         outcome_msg = "触发 115 风控或连续失败，已熔断中止剩余批次"
                         logstream.error("dedupe", f"⚠️ 重复清理{outcome_msg}")
                         break
@@ -349,10 +400,12 @@ async def _run_dedupe(rule_ids: int | list[int], delete_items: list[dict], batch
                 )
     except DedupeCancelled as e:
         ok_flag = False
+        outcome = "cancelled"
         outcome_msg = str(e)
         logstream.warn("dedupe", f"⏸ {e}")
     except Exception as e:
         ok_flag = False
+        outcome = "error"
         outcome_msg = str(e)
         logstream.error("dedupe", f"重复清理异常: {logstream.exc(e)}")
     finally:
@@ -362,6 +415,23 @@ async def _run_dedupe(rule_ids: int | list[int], delete_items: list[dict], batch
         transfer_gate.resume_all()
 
     elapsed = int(round(time.monotonic() - started_at))
+    if bool(await asyncio.to_thread(db.get_setting, "media_dedupe_notify", True)):
+        from . import jobs
+        from .media_worker.reports import _build_dedupe_tg_report
+        tg_text = _build_dedupe_tg_report(
+            outcome=outcome,
+            batch_id=batch_id,
+            elapsed_sec=elapsed,
+            deleted_cnt=deleted,
+            failed_cnt=failed,
+            freed_bytes=freed_bytes,
+            deleted_items=deleted_items,
+            fail_items=fail_items,
+            error_msg=outcome_msg,
+            system_running=is_system_running(),
+        )
+        if tg_text:
+            jobs.enqueue_tg_message(tg_text, gap_sec=1.0)
     return {
         "ok": ok_flag,
         "batch_id": batch_id,

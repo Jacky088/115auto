@@ -38,3 +38,24 @@ export async function confirmAction({
     return false
   }
 }
+
+/**
+ * 全站统一醒目提醒弹窗（用于阻塞性前置校验、参数不合规等必须明确告知用户的场景；
+ * 胶囊/顶部轻提示仅用于「已保存」「登录成功」「删除成功」等结果性结论）。
+ */
+export async function alertWarning({
+  title = '无法继续操作',
+  message = '',
+  confirmText = '我知道了',
+  type = 'warning',
+}) {
+  try {
+    await ElMessageBox.alert(message || title, message ? title : '提示', {
+      type,
+      confirmButtonText: confirmText,
+      confirmButtonType: 'primary',
+    })
+  } catch {
+    // 关闭弹窗忽略
+  }
+}

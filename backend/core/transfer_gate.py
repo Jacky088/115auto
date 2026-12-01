@@ -19,6 +19,7 @@ _MODE_LABELS = {
     "auto_move": "自动分流归档",
     "organize": "目录整理",
     "scrape": "媒体刮削",
+    "strm": "STRM 生成",
     "dedupe": "重复清理",
 }
 
@@ -116,20 +117,25 @@ def is_cancel_requested() -> bool:
 def set_media_progress(info: dict | None) -> None:
     """更新当前整理/刮削执行的实时进度摘要。"""
     global _media_progress
-    _media_progress = dict(info) if info else {}
+    if info:
+        d = dict(info)
+        d.setdefault("updated_at", time.time())
+        _media_progress = d
+    else:
+        _media_progress = {}
 
 
-def try_begin_exclusive(mode: str) -> tuple[bool, str]:
-    """原子申请占用独占执行权（auto_move | organize | scrape | dedupe）。
+def try_begin_exclusive(mode: str, require_running: bool = True) -> tuple[bool, str]:
+    """原子申请占用独占执行权（auto_move | organize | scrape | strm | dedupe）。
 
     强制约束：
-    1. 顶部全局系统运行开关必须为开启；
+    1. 顶部全局系统运行开关必须为开启（除非 require_running=False，如台账撤销）；
     2. 任一时刻仅允许一个独占模块运行（整理与刮削、自动分流彼此完全互斥）。
     """
     global _active_mode, _state, _cancel_requested, _media_progress
-    if mode not in ("auto_move", "organize", "scrape", "dedupe"):
+    if mode not in ("auto_move", "organize", "scrape", "strm", "dedupe"):
         return False, f"无效的独占模式: {mode}"
-    if str(db.get_setting("running", False)).lower() != "true":
+    if require_running and str(db.get_setting("running", False)).lower() != "true":
         return False, "系统处于停止状态，请先点击顶栏「运行」启动系统"
     with _mode_lock:
         if _active_mode != "none" or _state != "idle":
@@ -138,7 +144,8 @@ def try_begin_exclusive(mode: str) -> tuple[bool, str]:
         _active_mode = mode
         _state = "draining"
         _cancel_requested = False
-        _media_progress = {"mode": mode, "phase": "draining", "started_at": time.time()}
+        now = time.time()
+        _media_progress = {"mode": mode, "phase": "draining", "started_at": now, "updated_at": now}
         return True, ""
 
 
@@ -146,6 +153,22 @@ def release_exclusive(mode: str | None = None) -> None:
     """释放独占占用（异常兜底时使用）。"""
     if mode is None or _active_mode == mode:
         resume_all()
+
+
+def check_exclusive_watchdog(max_idle_seconds: float = 7200.0) -> bool:
+    """看门狗：若独占任务超过 max_idle_seconds 无任何进度更新，强制中断并复位门闸防永久卡死。"""
+    if not is_exclusive_busy():
+        return False
+    last_ts = float(_media_progress.get("updated_at") or _media_progress.get("started_at") or 0.0)
+    if last_ts <= 0:
+        return False
+    if time.time() - last_ts > max_idle_seconds:
+        cur_mode = _MODE_LABELS.get(_active_mode, _active_mode)
+        logstream.error("system", f"🚨 看门狗检测到「{cur_mode}」超过 {int(max_idle_seconds // 60)} 分钟无进度推进，已强制复位门闸恢复主队列")
+        request_cancel()
+        resume_all()
+        return True
+    return False
 
 
 def _reset_gate_on_drain_abort() -> None:
@@ -177,6 +200,7 @@ def get_exclusive_status() -> dict:
         "exclusive_busy": busy,
         "organize_running": (_active_mode == "organize" and busy),
         "scrape_running": (_active_mode == "scrape" and busy),
+        "strm_running": (_active_mode == "strm" and busy),
         "auto_move_running": (_active_mode == "auto_move" and busy),
         "cancel_requested": _cancel_requested,
         "cutoff_id": _cutoff_id,
@@ -343,7 +367,7 @@ async def prepare_and_drain_transfers(max_wait_seconds: float = 3600.0, mode: st
         _cutoff_id = int(row["m"] or 0) if row else 0
 
     mode_name = _MODE_LABELS.get(_active_mode, "文件整理")
-    log_mod = _active_mode if _active_mode in ("organize", "scrape", "dedupe") else "auto_move"
+    log_mod = _active_mode if _active_mode in ("organize", "scrape", "strm", "dedupe") else "auto_move"
     start_time = time.time()
     last_log_time = 0.0
 
@@ -441,7 +465,7 @@ async def prepare_and_drain_transfers(max_wait_seconds: float = 3600.0, mode: st
 def resume_all():
     """独占任务完全结束后调用：释放独占模式锁，恢复转存工作器与新任务接收门闸。"""
     global _state, _active_mode, _cutoff_id, _cancel_requested, _media_progress
-    log_mod = _active_mode if _active_mode in ("organize", "scrape", "dedupe") else "auto_move"
+    log_mod = _active_mode if _active_mode in ("organize", "scrape", "strm", "dedupe") else "auto_move"
     with _mode_lock:
         _state = "idle"
         _active_mode = "none"

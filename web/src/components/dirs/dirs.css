@@ -85,10 +85,11 @@ html.dark .dirs-page .page-tip {
   display: flex;
   align-items: flex-start;
   gap: 12px;
-  background: rgba(37, 107, 245, 0.06);
-  border: 1px solid rgba(37, 107, 245, 0.20);
-  border-radius: var(--radius-sm, 8px);
-  padding: 12px 14px;
+  background: rgba(37, 107, 245, 0.05);
+  border: 1px solid rgba(37, 107, 245, 0.14);
+  border-left: 3px solid var(--el-color-primary, #256bf5);
+  border-radius: var(--r-md, 7px);
+  padding: 11px 14px;
   margin-bottom: 14px;
 }
 .dirs-page .notice-icon {
@@ -134,6 +135,8 @@ html.dark .dirs-page .page-tip {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
   margin: 0 -16px 2px;
   padding: 11px 16px;
   background: var(--subcard-head-bg);
@@ -166,16 +169,6 @@ html.dark .dirs-page .page-tip {
   padding: 2px 8px;
   border-radius: var(--r-md);
   border: 1px solid rgba(217, 119, 6, 0.2);
-}
-.dirs-page .schedule-risk-note {
-  font-size: var(--fs-caption);
-  color: var(--el-text-color-secondary);
-  background: rgba(217, 119, 6, 0.04);
-  border-radius: var(--r-sm);
-  padding: 5px 8px;
-  margin-top: 4px;
-  margin-bottom: 8px;
-  line-height: 1.4;
 }
 
 .dirs-page .config-form-item {

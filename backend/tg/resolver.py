@@ -84,13 +84,17 @@ async def _url_safe(url: str) -> bool:
         return False
     if not ips:
         return False
+    norm_ips = [
+        ip.ipv4_mapped if (isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped) else ip
+        for ip in ips
+    ]
     if any(ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_unspecified
-           for ip in ips):
+           for ip in norm_ips):
         return False
-    non_fakeip = [ip for ip in ips if ip not in _FAKEIP_NET]
+    non_fakeip = [ip for ip in norm_ips if ip not in _FAKEIP_NET]
     if not non_fakeip:
         return True  # 全部是 Fake-IP：代理接管解析与连接
-    return any(not (ip.is_private or ip.is_reserved) for ip in non_fakeip)
+    return all(not (ip.is_private or ip.is_reserved) for ip in non_fakeip)
 
 
 async def _fetch_page(client: httpx.AsyncClient, url: str) -> str:
@@ -108,25 +112,25 @@ async def _fetch_page(client: httpx.AsyncClient, url: str) -> str:
         if not await _url_safe(current):
             logstream.warn("resolver", f"重定向目标指向内网或非法地址，已终止: {current.split('?')[0][:80]}")
             return ""
-        resp = await client.get(current, timeout=15, follow_redirects=False,
-                                headers={"User-Agent": _UA})
-        if resp.status_code in (301, 302, 303, 307, 308):
-            loc = resp.headers.get("location")
-            if not loc:
+        async with client.stream("GET", current, timeout=15, follow_redirects=False,
+                               headers={"User-Agent": _UA}) as resp:
+            if resp.status_code in (301, 302, 303, 307, 308):
+                loc = resp.headers.get("location")
+                if not loc:
+                    return ""
+                current = urljoin(current, loc)
+                continue
+            if resp.status_code >= 500:
+                raise RuntimeError(f"中间页服务端错误 HTTP {resp.status_code}")
+            if resp.status_code != 200:
                 return ""
-            current = urljoin(current, loc)
-            continue
-        if resp.status_code >= 500:
-            raise RuntimeError(f"中间页服务端错误 HTTP {resp.status_code}")
-        if resp.status_code != 200:
-            return ""
-        # 流式读取并在上限处截断：恶意/异常页面返回超大响应体时不会整个读入内存打爆 NAS
-        buf = bytearray()
-        async for chunk in resp.aiter_bytes(16384):
-            buf.extend(chunk)
-            if len(buf) >= _MAX_BYTES:
-                break
-        return bytes(buf[:_MAX_BYTES]).decode("utf-8", errors="ignore")
+            # 流式读取并在上限处截断：恶意/异常页面返回超大响应体时不会整个读入内存打爆 NAS
+            buf = bytearray()
+            async for chunk in resp.aiter_bytes(16384):
+                buf.extend(chunk)
+                if len(buf) >= _MAX_BYTES:
+                    break
+            return bytes(buf[:_MAX_BYTES]).decode("utf-8", errors="ignore")
     return ""
 
 

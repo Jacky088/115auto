@@ -80,8 +80,8 @@
                   <el-dropdown-item command="move_to">移动到…</el-dropdown-item>
                   <el-dropdown-item command="copy">复制</el-dropdown-item>
                   <el-dropdown-item command="cut">剪切</el-dropdown-item>
-                  <el-dropdown-item command="rename">重命名</el-dropdown-item>
-                  <el-dropdown-item command="delete" divided class="danger-dropdown-item">删除</el-dropdown-item>
+                  <el-dropdown-item command="rename" :disabled="busy">重命名</el-dropdown-item>
+                  <el-dropdown-item command="delete" divided class="danger-dropdown-item" :disabled="busy">删除</el-dropdown-item>
                 </el-dropdown-menu>
               </template>
             </el-dropdown>
@@ -109,6 +109,7 @@
         :page-size="size"
         :page-sizes="[20, 50, 100]"
         :current-page="page"
+        :disabled="loading"
         @current-change="onCurrentChange"
         @size-change="$emit('size-change', $event)"
       />
@@ -125,6 +126,7 @@ import { formatDirStatSize, rowIconClass, rowIconName } from './fileIcons'
 defineProps({
   items: { type: Array, default: () => [] },
   loading: { type: Boolean, default: false },
+  busy: { type: Boolean, default: false },
   emptyDesc: { type: String, default: '当前目录为空' },
   dirStats: { type: Object, default: () => ({}) },
   dirStatLoading: { type: Object, default: () => ({}) },
@@ -163,5 +165,6 @@ const tableRef = ref(null)
 defineExpose({
   sort: (prop, order) => tableRef.value?.sort(prop, order),
   clearSort: () => tableRef.value?.clearSort(),
+  clearSelection: () => tableRef.value?.clearSelection(),
 })
 </script>

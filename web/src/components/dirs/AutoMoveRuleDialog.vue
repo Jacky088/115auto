@@ -28,18 +28,22 @@
         </div>
       </el-form-item>
       <el-form-item label="云下载模式">
-        <div style="display: flex; flex-direction: column; gap: 4px; width: 100%">
-          <el-checkbox v-model="newRuleForm.dir_match" :disabled="!sourceIsCloudDir">
-            <span class="info-tip-label">
-              <span>按父目录名匹配</span>
-              <el-tooltip placement="top" effect="dark">
-                <template #content>
-                  云下载专用：按任务子目录名匹配（保留纯英文正片），自动过滤广告与 &lt;10MB 小文件，散落单文件与字幕不移动；仅限源目录为云下载目录时可用。
-                </template>
-                <el-icon class="info-tip-icon" :size="14" tabindex="0"><InfoFilled /></el-icon>
-              </el-tooltip>
-            </span>
-          </el-checkbox>
+        <div style="display: flex; flex-direction: column; gap: 6px; width: 100%">
+          <div class="feature-switch-pill" :class="{ 'is-active': newRuleForm.dir_match, 'is-disabled': !sourceIsCloudDir }">
+            <div class="feature-meta">
+              <span class="feature-name">
+                <span>按父目录名匹配</span>
+                <el-tooltip placement="top" effect="dark">
+                  <template #content>
+                    云下载专用：按任务子目录名匹配（保留纯英文正片），自动过滤广告与 &lt;10MB 小文件，散落单文件与字幕不移动；仅限源目录为云下载目录时可用。
+                  </template>
+                  <el-icon class="info-tip-icon" :size="14" tabindex="0"><InfoFilled /></el-icon>
+                </el-tooltip>
+              </span>
+              <span class="feature-hint">仅限源目录为云下载目录时可用</span>
+            </div>
+            <el-switch v-model="newRuleForm.dir_match" :disabled="!sourceIsCloudDir" />
+          </div>
           <span v-if="sourceIsCloudDir" style="color: var(--el-color-success); font-size: var(--fs-caption)">
             已匹配云下载目录 {{ normPath(newRuleForm.source_dir) }}
           </span>
@@ -52,19 +56,23 @@
         </div>
       </el-form-item>
       <el-form-item label="英文片名">
-        <div style="display: flex; flex-direction: column; gap: 4px; width: 100%">
-          <el-checkbox v-model="newRuleForm.allow_english">
-            <span class="info-tip-label">
-              <span>允许匹配纯英文剧集/电影</span>
-              <el-tooltip placement="top" effect="dark">
-                <template #content>
-                  默认仅移动文件名含汉字的资源以防误动系统或杂项文件。<br />
-                  开启后允许纯英文文件名及英文子库目录（如 Breaking Bad）参与整理，仍受媒体扩展名白名单与预告/花絮过滤保护。
-                </template>
-                <el-icon class="info-tip-icon" :size="14" tabindex="0"><InfoFilled /></el-icon>
-              </el-tooltip>
-            </span>
-          </el-checkbox>
+        <div style="display: flex; flex-direction: column; gap: 6px; width: 100%">
+          <div class="feature-switch-pill" :class="{ 'is-active': newRuleForm.allow_english }">
+            <div class="feature-meta">
+              <span class="feature-name">
+                <span>允许匹配纯英文剧集/电影</span>
+                <el-tooltip placement="top" effect="dark">
+                  <template #content>
+                    默认仅移动文件名含汉字的资源以防误动系统或杂项文件。<br />
+                    开启后允许纯英文文件名及英文子库目录（如 Breaking Bad）参与整理，仍受媒体扩展名白名单与预告/花絮过滤保护。
+                  </template>
+                  <el-icon class="info-tip-icon" :size="14" tabindex="0"><InfoFilled /></el-icon>
+                </el-tooltip>
+              </span>
+              <span class="feature-hint">默认仅移动含汉字资源，防误动杂项文件</span>
+            </div>
+            <el-switch v-model="newRuleForm.allow_english" />
+          </div>
         </div>
       </el-form-item>
       <el-form-item label="源目录" required>
@@ -108,6 +116,7 @@
 import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api, errMsg } from '../../api'
+import { alertWarning } from '../../composables/confirmDialog'
 import DirPicker from '../DirPicker.vue'
 import { extractKeyword, normPath } from './autoMoveUtils'
 
@@ -202,7 +211,18 @@ const onPickDir = (val) => {
 }
 
 const confirmAddMoveRule = async () => {
-  if (!newRuleForm.value.source_dir || !newRuleForm.value.target_dir) return
+  const src = normPath(newRuleForm.value.source_dir)
+  const dst = normPath(newRuleForm.value.target_dir)
+  if (!src || !dst) return
+  if (src === dst || dst.startsWith(src === '/' ? '/' : `${src}/`) || src.startsWith(dst === '/' ? '/' : `${dst}/`)) {
+    newRuleForm.value.target_dir = ''
+    newRuleForm.value.keyword = ''
+    await alertWarning({
+      title: '源目录与目标目录不能相同或互相包含',
+      message: '请确保源目录与目标目录相互独立，避免整理时产生循环移动。',
+    })
+    return
+  }
   submitting.value = true
   try {
     await api.post('/api/auto-move/rules', {

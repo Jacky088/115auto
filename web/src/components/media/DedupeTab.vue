@@ -1,19 +1,17 @@
 <template>
   <div>
-  <!-- 步骤 1：确认清理目录 -->
-  <div class="step-card mb16">
-    <div class="step-header">
-      <div class="step-title-wrap">
-        <span class="step-badge">步骤 1</span>
-        <div>
-          <div class="step-title">确认清理目录（按文件内容指纹 sha1 查重）</div>
-          <div class="step-desc">扫描指定目录中 sha1 完全相同的重复文件，sha1 为空的条目自动跳过；支持仅扫描当前层或含子目录。</div>
+  <div class="media-pipeline">
+
+  <!-- 节点 1：清理规则 -->
+  <div class="pipe-node">
+    <div class="pipe-dot">1</div>
+    <div class="pipe-box">
+      <div class="pipe-head has-body">
+        <div class="pipe-title">清理规则（按 sha1 查重）</div>
+        <div class="step-ops">
+          <el-button type="warning" size="small" @click="openDedupeRuleDialog()">+ 添加清理规则</el-button>
         </div>
       </div>
-      <div class="step-ops">
-        <el-button type="primary" size="small" @click="openDedupeRuleDialog()">+ 添加清理规则</el-button>
-      </div>
-    </div>
 
     <div v-if="dedupeRules.length" class="active-rules-table">
       <el-table :data="dedupeRules" size="small" stripe>
@@ -36,7 +34,7 @@
         </el-table-column>
         <el-table-column label="操作" width="155" align="center">
           <template #default="{ row }">
-            <el-button link type="primary" size="small" :disabled="!row.enabled || !status.running || isBusy || dedupePreviewing" @click="previewDedupeRule(row)">扫描预览</el-button>
+            <el-button link type="primary" size="small" :disabled="!row.enabled || !dedupeEnabled || !status.running || isBusy || dedupePreviewing" @click="previewDedupeRule(row)">扫描预览</el-button>
             <el-button link type="primary" size="small" @click="openDedupeRuleDialog(row)">编辑</el-button>
             <el-button link type="danger" size="small" @click="delDedupeRule(row.id)">删除</el-button>
           </template>
@@ -46,140 +44,115 @@
     <div v-else class="empty-rules-box">
       <span>当前暂无清理规则。请点击右上角「+ 添加清理规则」配置需要扫描重复文件的目录。</span>
     </div>
+    </div>
   </div>
 
-  <!-- 步骤 2：扫描预览与执行 -->
-  <div class="step-card mb16">
-    <div class="step-header">
-      <div class="step-title-wrap">
-        <span class="step-badge">步骤 2</span>
-        <div>
-          <div class="step-title">扫描预览与执行清理</div>
-          <div class="step-desc">预览只读不删除；确认后每个重复组保留所选文件，其余批量移入 115 回收站，并写入独立清理账本。</div>
-        </div>
-      </div>
-      <div class="step-actions">
-        <span class="step-meta">
-          启用规则 {{ activeDedupeRules.length }} 条 · 上次清理：{{ status.last_run.dedupe ? fmtTime(status.last_run.dedupe) : '尚未执行' }}
-        </span>
-        <el-tooltip :content="dedupeBtnTip" :disabled="!dedupeBtnDisabled" placement="top">
-          <span>
-            <el-button
-              type="primary"
-              size="default"
-              :disabled="dedupeBtnDisabled"
-              :loading="dedupePreviewing"
-              @click="openDedupePreview()"
-            >
-              🔍 扫描并预览重复文件
-            </el-button>
+  <!-- 节点 2：执行控制 -->
+  <div class="pipe-node">
+    <div class="pipe-dot">2</div>
+    <div class="pipe-box">
+      <div class="pipe-head">
+        <div class="pipe-title">执行控制</div>
+        <div class="step-actions">
+          <span class="step-meta">
+            启用规则 {{ activeDedupeRules.length }} 条 · 上次清理：{{ status.last_run.dedupe ? fmtTime(status.last_run.dedupe) : '尚未执行' }}
           </span>
-        </el-tooltip>
+          <el-tooltip :content="dedupeBtnTip" :disabled="!dedupeBtnDisabled" placement="top">
+            <span>
+              <el-button
+                type="warning"
+                size="default"
+                :disabled="dedupeBtnDisabled"
+                :loading="dedupePreviewing"
+                @click="openDedupePreview()"
+              >
+                🔍 扫描并预览重复文件
+              </el-button>
+            </span>
+          </el-tooltip>
+        </div>
       </div>
-    </div>
 
-    <div v-if="status.gate.active_mode === 'dedupe'" class="running-banner">
-      <div class="rb-left">
-        <el-tag type="primary" effect="dark" size="small">重复清理执行中</el-tag>
-        <span class="rb-phase">{{ phaseLabel }}</span>
-        <span class="rb-label">{{ activeProgressLabel }}</span>
+      <div v-if="!dedupeEnabled" class="tip-box is-warn mt12" style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap">
+        <span>⚠️ 「重复清理」功能总开关已关闭，扫描预览与移入回收站均已停用（既有清理规则已保留）。</span>
+        <el-button type="primary" plain size="small" @click="switchTab('settings')">前往开启 →</el-button>
       </div>
-      <div class="rb-right">
-        <el-progress
-          v-if="progressPercent > 0"
-          :percentage="progressPercent"
-          :stroke-width="10"
-          style="width: 180px"
-        />
-        <el-button type="danger" size="small" plain :loading="stopping" @click="stopMedia">
-          安全中断（处理完当前文件后停止）
-        </el-button>
+      <div v-if="status.gate.active_mode === 'dedupe'" class="running-banner">
+        <div class="rb-left">
+          <el-tag type="warning" effect="dark" size="small">重复清理执行中</el-tag>
+          <span class="rb-phase">{{ phaseLabel }}</span>
+          <span class="rb-label">{{ activeProgressLabel }}</span>
+        </div>
+        <div class="rb-right">
+          <el-progress
+            v-if="progressPercent > 0"
+            :percentage="progressPercent"
+            :stroke-width="10"
+            style="width: 180px"
+          />
+          <el-button type="danger" size="small" plain :loading="stopping" @click="stopMedia">
+            安全中断（处理完当前文件后停止）
+          </el-button>
+        </div>
       </div>
     </div>
   </div>
 
-  <!-- 步骤 3：清理记录 -->
-  <div class="step-card">
-    <div class="step-header">
-      <div class="step-title-wrap">
-        <span class="step-badge">步骤 3</span>
-        <div>
-          <div class="step-title">清理记录与回收站恢复</div>
-          <div class="step-desc">每次清理逐条留痕（批次 / 文件名 / 路径 / sha1 / 状态），删除即移入 115 回收站，可前往网盘回收站还原。</div>
+  <!-- 节点 3：最近一轮清理战报 -->
+  <div class="pipe-node">
+    <div class="pipe-dot">3</div>
+    <div class="pipe-box pipe-ledger">
+      <div class="pipe-head has-body">
+        <div class="pipe-title">最近一轮清理战报</div>
+        <div class="step-ops">
+          <el-button size="small" plain :loading="reportLoading" @click="loadDedupeRecords">🔄 刷新</el-button>
+          <el-button link type="primary" size="small" @click="$router.push('/transfers?tab=dedupe')">
+            查看详细清理记录 →
+          </el-button>
         </div>
       </div>
-    </div>
 
-    <el-alert
-      type="info"
-      show-icon
-      :closable="false"
-      class="mb12"
-      title="恢复方式：登录 115 网盘网页端 → 回收站，勾选对应文件后点击「还原」即可放回原目录。"
-    />
-
-    <div class="commit-bar">
-      <div class="cb-stats">
-        <el-select
-          v-model="dedupeBatchFilter"
-          placeholder="全部清理批次"
-          clearable
-          filterable
-          size="small"
-          style="width: 260px"
-          @change="loadDedupeRecords"
-        >
-          <el-option
-            v-for="b in dedupeBatches"
-            :key="b.batch_id"
-            :value="b.batch_id"
-            :label="`${b.batch_id}（${b.deleted || 0} 项）`"
-          />
-        </el-select>
+      <div class="tip-box mb12" style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap">
+        <span>恢复方式：可前往「网盘文件 → 115 回收站」或登录 115 网页端回收站一键还原误删文件。</span>
+        <el-button link type="primary" size="small" @click="$router.push('/files')">前往网盘文件 →</el-button>
       </div>
-      <div class="cb-actions">
-        <span class="step-meta">
-          共 {{ dedupeBatches.length }} 个批次 · 当前显示 {{ dedupeRecords.length }} 条
-        </span>
-        <el-button size="small" @click="loadDedupeRecords">🔄 刷新记录</el-button>
-      </div>
-    </div>
 
-    <div v-if="dedupeRecords.length">
-      <el-table :data="pagedDedupeRecords" size="small" stripe max-height="460">
-        <el-table-column prop="id" label="#" width="60" />
-        <el-table-column label="清理时间" width="165">
-          <template #default="{ row }">{{ fmtTime(row.created_at) }}</template>
-        </el-table-column>
-        <el-table-column prop="file_name" label="文件名" min-width="190" show-overflow-tooltip />
-        <el-table-column prop="file_path" label="原路径" min-width="220" show-overflow-tooltip />
-        <el-table-column label="大小" width="95">
-          <template #default="{ row }">{{ fmtSizeMb(row.size) || '0 MB' }}</template>
-        </el-table-column>
-        <el-table-column label="sha1" width="130" show-overflow-tooltip>
-          <template #default="{ row }">{{ (row.sha1 || '').slice(0, 12) }}</template>
-        </el-table-column>
-        <el-table-column prop="batch_id" label="批次" width="135" />
-        <el-table-column label="状态" width="90">
-          <template #default="{ row }">
-            <el-tag size="small" :type="row.status === 'deleted' ? 'success' : 'danger'">
-              {{ row.status === 'deleted' ? '已入回收站' : '失败' }}
+      <template v-if="!latestReport.empty">
+        <div class="commit-bar" style="margin-bottom: 10px">
+          <div class="cb-stats" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
+            <span class="step-meta">{{ fmtTime(latestReport.finished_at) }} · #{{ latestReport.batch_id }}</span>
+            <el-tag type="success" effect="light" size="small">已移入回收站 {{ latestReport.deleted || 0 }} 个</el-tag>
+            <el-tag type="primary" effect="light" size="small">释放空间 {{ fmtSizeMb(latestReport.freed_bytes) || '0 MB' }}</el-tag>
+            <el-tag v-if="(latestReport.failed || 0) > 0" type="danger" effect="light" size="small">
+              失败 {{ latestReport.failed }} 个
             </el-tag>
-          </template>
-        </el-table-column>
-      </el-table>
-      <div v-if="dedupeRecords.length > dedupeRecordPageSize" class="pagination-bar">
-        <el-pagination
-          v-model:current-page="dedupeRecordPage"
-          :page-size="dedupeRecordPageSize"
-          :total="dedupeRecords.length"
-          :layout="paginationLayout"
-          background
-          small
-        />
-      </div>
+          </div>
+        </div>
+
+        <el-table v-if="latestReport.items && latestReport.items.length" :data="latestReport.items" size="small" stripe max-height="420">
+          <el-table-column prop="file_name" label="文件名" min-width="190" show-overflow-tooltip />
+          <el-table-column prop="file_path" label="原路径" min-width="220" show-overflow-tooltip />
+          <el-table-column label="大小" width="95">
+            <template #default="{ row }">{{ fmtSizeMb(row.size) || '0 MB' }}</template>
+          </el-table-column>
+          <el-table-column label="状态" width="95">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.status === 'deleted' ? 'success' : 'danger'">
+                {{ row.status === 'deleted' ? '已入回收站' : '失败' }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="说明 / 失败原因" min-width="160" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.note || row.error || '—' }}</template>
+          </el-table-column>
+        </el-table>
+        <div v-if="(latestReport.total || 0) > (latestReport.items?.length || 0)" class="tip-block mt8">
+          … 其余 {{ latestReport.total - latestReport.items.length }} 项未展开，完整清理明细与按批次/文件名检索请前往「记录查询 → 清理记录」。
+        </div>
+      </template>
+      <div v-else class="empty-box">暂无清理战报。完成一次重复清理后，此处将展示最近一轮清理结果与释放空间统计。</div>
     </div>
-    <div v-else class="empty-box">暂无清理记录。完成一次重复清理后，删除明细会记录在这里。</div>
+  </div>
   </div>
 
   <!-- 新增/编辑重复清理规则弹窗 -->
@@ -344,14 +317,13 @@
 import { computed, inject, ref, watch } from 'vue'
 import { api, errMsg, fmtTime, toast } from '../../api'
 import { runPreviewJob } from '../../composables/previewJob'
-import { confirmAction } from '../../composables/confirmDialog'
+import { alertWarning, confirmAction } from '../../composables/confirmDialog'
 import DirPicker from '../DirPicker.vue'
 
 const {
   status,
   isBusy,
   isMobile,
-  paginationLayout,
   phaseLabel,
   activeProgressLabel,
   progressPercent,
@@ -359,6 +331,7 @@ const {
   stopMedia,
   loadStatus,
   fmtSizeMb,
+  switchTab,
 } = inject('mediaCtx')
 
 const dedupeDirPickerOpen = ref(false)
@@ -379,15 +352,16 @@ const activeDedupeRules = computed(() => dedupeRules.value.filter(r => !!r.enabl
 const dedupePreviewing = ref(false)
 const dedupeRunning = ref(false)
 const savingDedupeRule = ref(false)
-const dedupeRecords = ref([])
-const dedupeBatches = ref([])
-const dedupeBatchFilter = ref('')
+const reportLoading = ref(false)
+const latestReport = ref({ empty: true })
 
+const dedupeEnabled = computed(() => !!status.value.enabled?.dedupe)
 const dedupeBtnDisabled = computed(() =>
-  !status.value.running || isBusy.value || !activeDedupeRules.value.length)
+  !status.value.running || !dedupeEnabled.value || isBusy.value || !activeDedupeRules.value.length)
 
 const dedupeBtnTip = computed(() => {
   if (!status.value.running) return '顶栏系统处于停止状态，请先启动系统'
+  if (!dedupeEnabled.value) return '「重复清理」总开关已关闭，请先在「策略与设置」中开启'
   if (activeDedupeRules.value.length === 0) return '暂无启用的清理规则，请先点击上方添加'
   if (isBusy.value) return '正在执行目录整理 / 媒体刮削 / 重复清理，同一时间只能做一件，请稍候'
   return ''
@@ -401,13 +375,12 @@ async function loadDedupeRules() {
 }
 
 async function loadDedupeRecords() {
+  reportLoading.value = true
   try {
-    const { data } = await api.get('/api/media/dedupe/records', {
-      params: { limit: 300, batch_id: dedupeBatchFilter.value || '' },
-    })
-    dedupeBatches.value = data.batches || []
-    dedupeRecords.value = data.records || []
+    const { data } = await api.get('/api/media/dedupe/latest-report')
+    latestReport.value = data || { empty: true }
   } catch (e) { toast.error(errMsg(e)) }
+  finally { reportLoading.value = false }
 }
 
 // 重复清理规则弹窗（与整理/刮削规则完全独立）
@@ -432,14 +405,17 @@ function openDedupeRuleDialog(row = null) {
 }
 
 async function saveDedupeRule() {
-  if (!dedupeRuleDialog.value.source_dir) {
-    toast.error('扫描目录为必选项，必须先选取网盘目录')
+  const srcDir = String(dedupeRuleDialog.value.source_dir || '').trim()
+  if (!srcDir || srcDir === '/') {
+    dedupeRuleDialog.value.source_dir = ''
+    await alertWarning({ title: '目录无效', message: '扫描目录为必选项且不能为根目录 /，请重新选取网盘目录' })
     return
   }
   const rawMin = dedupeRuleDialog.value.min_size_mb
   const minSizeMb = rawMin === '' || rawMin === null || rawMin === undefined ? 0 : Number(rawMin)
   if (!Number.isFinite(minSizeMb) || !Number.isInteger(minSizeMb) || minSizeMb < 0 || minSizeMb > 1024000) {
-    toast.error('忽略体积请输入 0～1024000 之间的整数（单位 MB）')
+    dedupeRuleDialog.value.min_size_mb = 0
+    await alertWarning({ title: '体积参数不合法', message: '忽略体积请输入 0～1024000 之间的整数（单位 MB）' })
     return
   }
   dedupeRuleDialog.value.min_size_mb = minSizeMb
@@ -513,17 +489,6 @@ watch(() => dedupeFilteredGroups.value.length, (len) => {
   const maxPage = Math.max(1, Math.ceil(len / dedupeGroupPageSize))
   if (dedupeGroupPage.value > maxPage) dedupeGroupPage.value = maxPage
 })
-const dedupeRecordPage = ref(1)
-const dedupeRecordPageSize = 20
-const pagedDedupeRecords = computed(() =>
-  dedupeRecords.value.slice(
-    (dedupeRecordPage.value - 1) * dedupeRecordPageSize,
-    dedupeRecordPage.value * dedupeRecordPageSize,
-  ))
-watch(() => dedupeRecords.value.length, (len) => {
-  const maxPage = Math.max(1, Math.ceil(len / dedupeRecordPageSize))
-  if (dedupeRecordPage.value > maxPage) dedupeRecordPage.value = maxPage
-})
 const pagedDedupeGroups = computed(() =>
   dedupeFilteredGroups.value.slice(
     (dedupeGroupPage.value - 1) * dedupeGroupPageSize,
@@ -589,7 +554,7 @@ async function openDedupePreview(targetRuleIds = null) {
     ? targetRuleIds
     : activeDedupeRules.value.map(r => r.id)
   if (!ruleIds.length) {
-    toast.warning('暂无启用的清理规则，请先添加并启用规则')
+    await alertWarning({ title: '暂无启用的清理规则', message: '请先在上方添加并启用至少一条重复清理规则。' })
     return
   }
   dedupePreviewing.value = true
@@ -603,7 +568,7 @@ async function openDedupePreview(targetRuleIds = null) {
     if (data.truncated) toast.warning(data.msg || '本轮扫描达到预算上限，已返回部分结果')
     const blocked = data.stats?.blocked_rules || []
     if (blocked.length && !(data.groups || []).length) {
-      toast.warning(blocked[0].msg || '源目录设置不合法，已跳过扫描')
+      await alertWarning({ title: '源目录设置不合法', message: blocked[0].msg || '源目录设置不合法，已跳过扫描。' })
       return
     }
     applyDedupePreview(data, ruleIds)
@@ -622,8 +587,13 @@ async function rescanDedupe() {
 }
 
 async function confirmDedupe() {
-  if (!status.value.running || isBusy.value) {
-    toast.warning(!status.value.running ? '顶栏系统处于停止状态，请先启动系统' : '已有独占任务正在运行，请等待结束')
+  if (!status.value.running || !dedupeEnabled.value || isBusy.value) {
+    await alertWarning({
+      title: '当前无法执行重复清理',
+      message: !status.value.running
+        ? '顶栏系统处于停止状态，请先启动系统。'
+        : (!dedupeEnabled.value ? '「重复清理」总开关已关闭，请先在「策略与设置」中开启。' : '已有独占任务正在运行，请等待结束后再试。'),
+    })
     return
   }
   if (!dedupeDeleteCount.value) {
@@ -646,6 +616,6 @@ async function confirmDedupe() {
 defineExpose({
   loadDedupeRules,
   loadDedupeRecords,
-  hasRecords: () => dedupeRecords.value.length > 0,
+  hasRecords: () => !latestReport.value.empty,
 })
 </script>
