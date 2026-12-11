@@ -39,6 +39,8 @@ EXCLUDE_DIRS = {
     "scratch",
     "dist",
     "htmlcov",  # coverage html 报告（测试产物）
+    "test-results",  # Playwright 运行痕迹（如 .last-run.json）
+    "playwright-report",  # Playwright HTML 报告
 }
 
 EXCLUDE_EXTS = {

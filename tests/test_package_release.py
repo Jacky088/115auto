@@ -34,6 +34,11 @@ def _make_fake_repo(tmp_path: Path) -> Path:
         '<script src="/assets/app.js"></script>\n', encoding="utf-8"
     )
     (root / "backend" / "static" / "assets" / "app.js").write_text("console.log(1)\n", encoding="utf-8")
+    # 本地 Playwright 产物必须被排除（曾因漏排除被打进本地构建的发版包）
+    (root / "web" / "test-results").mkdir(parents=True)
+    (root / "web" / "test-results" / ".last-run.json").write_text('{"status":"passed"}\n', encoding="utf-8")
+    (root / "web" / "playwright-report").mkdir(parents=True)
+    (root / "web" / "playwright-report" / "index.html").write_text("<html></html>\n", encoding="utf-8")
     return root
 
 
@@ -57,3 +62,5 @@ def test_build_zip_writes_to_requested_path(tmp_path: Path, monkeypatch):
         names = set(zf.namelist())
     assert "Dockerfile" in names
     assert "backend/static/index.html" in names
+    # 测试产物不得入包
+    assert not any("test-results" in n or "playwright-report" in n for n in names)
