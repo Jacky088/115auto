@@ -13,7 +13,21 @@ export const LONG_SCAN_TIMEOUT = 900000
 
 // 登录态走 HttpOnly Cookie（sa_auth），token 不落 localStorage（脚本不可读）。
 // withCredentials 保证同源请求携带 Cookie；401 时清理本地残留并跳登录页。
-api.interceptors.request.use((cfg) => cfg)
+// 多 115 账户工作区：通过 X-Account-Id 请求头透传当前选中的账户 ID。
+api.interceptors.request.use((cfg) => {
+  try {
+    const aid = localStorage.getItem('active_account_id')
+    if (aid && /^\d+$/.test(aid)) {
+      cfg.headers = cfg.headers || {}
+      if (!cfg.headers['X-Account-Id']) {
+        cfg.headers['X-Account-Id'] = aid
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return cfg
+})
 
 api.interceptors.response.use(
   (r) => r,

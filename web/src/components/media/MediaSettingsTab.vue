@@ -2,13 +2,17 @@
   <div>
   <div v-if="dirty" class="cfg-dirty-bar mb12">
     <el-tag type="danger" effect="plain" size="small">● 有未保存的更改</el-tag>
-    <el-button type="primary" size="small" :loading="savingCfg" @click="saveSettings">保存设置</el-button>
+    <el-button size="small" :disabled="savingCfg" :loading="cancelingCfg" @click="cancelSettings">取消</el-button>
+    <el-button type="primary" size="small" :loading="savingCfg" :disabled="cancelingCfg" @click="saveSettings">保存设置</el-button>
   </div>
   <el-form
     :model="cfg"
     label-position="top"
     class="cfg-form-full cfg-settings-form"
   >
+    <div class="tip-box" style="margin-bottom: 12px">
+      <strong>作用域提示：</strong>目录整理/媒体刮削/重复清理开关、模板、命名策略、定时整理、通知与 TMDB Key 为<strong>全局共享</strong>；目录规则、STRM 开关与前缀、Emby 联动（含自动刷新）及本地元数据目录（<code>{{ localMetaRelDir }}</code>）按当前工作区「<strong>{{ currentAccount?.name || '默认账户' }}</strong>」独立生效。
+    </div>
     <div class="cfg-cards-grid">
     <!-- 四大模块功能总开关与自动化调度 -->
     <MediaModuleScheduleCard
@@ -48,7 +52,7 @@
               恢复默认
             </el-button>
           </div>
-          <div class="tip-block">可用变量：<code>{title} {year} {tmdb_id} {tmdb_tag} {part_tag} {res_tag} {ext}</code></div>
+          <div class="tip-block">可用变量：<code>{title} {year} {year_tag} {tmdb_id} {tmdb_tag} {part_tag} {res_tag} {resolution} {ext}</code></div>
         </el-form-item>
 
         <el-form-item label="剧集目标路径模板">
@@ -63,7 +67,7 @@
               恢复默认
             </el-button>
           </div>
-          <div class="tip-block">可用变量：<code>{title} {year} {tmdb_tag} {season} {season_00} {episode} {episode_00} {part_tag} {ext}</code></div>
+          <div class="tip-block">可用变量：<code>{title} {year} {year_tag} {tmdb_id} {tmdb_tag} {season} {season_00} {episode} {episode_00} {part_tag} {res_tag} {resolution} {ext}</code></div>
         </el-form-item>
       </div>
     </div>
@@ -84,8 +88,8 @@
         <el-form-item v-if="cfg.media_conflict_policy === 'replace_if_better'" label="原盘优先策略">
           <div class="feature-switches-grid" style="width: 100%">
             <div class="feature-switch-pill" :class="{ 'is-active': cfg.media_bdmv_prefer_best }">
-              <div class="feature-switch-meta">
-                <span class="feature-title">BDMV 蓝光原盘优先</span>
+              <div class="feature-meta">
+                <span class="feature-name">BDMV 蓝光原盘优先</span>
                 <span class="feature-hint">默认以 BDMV 原盘为最优版本，自动替换普通视频且不被普通视频覆盖</span>
               </div>
               <el-switch v-model="cfg.media_bdmv_prefer_best" />
@@ -166,8 +170,8 @@
         <el-form-item label="TG 交互审批">
           <div class="feature-switches-grid" style="width: 100%">
             <div class="feature-switch-pill" :class="{ 'is-active': cfg.media_scrape_tg_confirm }">
-              <div class="feature-switch-meta">
-                <span class="feature-title">TG Bot 待确认快捷审批</span>
+              <div class="feature-meta">
+                <span class="feature-name">TG Bot 待确认快捷审批</span>
                 <span class="feature-hint">低置信度待确认条目将附带候选按钮推送到 Telegram，点选即可确认并入队</span>
               </div>
               <el-switch v-model="cfg.media_scrape_tg_confirm" />
@@ -190,11 +194,11 @@
         <el-form-item label="本地元数据存储目录">
           <div class="meta-desc-box">
             <div class="mdb-head">
-              <el-tag type="info" effect="plain" size="small">🔒 系统统一锁定</el-tag>
-              <code class="path-code">data/media_meta/</code>
+              <el-tag type="info" effect="plain" size="small">🔒 系统自动隔离</el-tag>
+              <code class="path-code">{{ localMetaRelDir }}</code>
             </div>
             <div class="mdb-text">
-              固定存于 <code>data/media_meta/</code>（不可修改），以便整机迁移包统一打包备份，避免路径遗漏。
+              默认工作区存于 <code>data/media_meta/</code>，其它工作区自动隔离于 <code>data/media_meta/acc_&lt;工作区ID&gt;/</code>（不可手动改写），以便整机迁移包按工作区统一打包备份。
             </div>
           </div>
         </el-form-item>
@@ -246,18 +250,24 @@
 
     <!-- 保存控制台操作栏 -->
     <div class="cfg-actions-card">
-      <span v-if="dirty" class="tip-text" style="margin-right: 10px">修改需点击「保存设置」后生效</span>
-      <el-button type="primary" size="large" :disabled="!dirty" :loading="savingCfg" @click="saveSettings">
+      <span v-if="dirty" class="tip-text">修改需点击「保存设置」后生效</span>
+      <el-button size="large" :disabled="!dirty || savingCfg" :loading="cancelingCfg" @click="cancelSettings">
+        取消更改
+      </el-button>
+      <el-button type="primary" size="large" :disabled="!dirty || cancelingCfg" :loading="savingCfg" @click="saveSettings">
         保存设置
       </el-button>
     </div>
   </el-form>
 
   <Teleport to="body">
-    <div v-if="dirty" class="media-save-dock">
-      <span class="dock-hint">有未保存的更改</span>
-      <el-button type="primary" size="small" :loading="savingCfg" @click="saveSettings">保存设置</el-button>
-    </div>
+    <SaveDock
+      :visible="dirty"
+      :loading="savingCfg"
+      :canceling="cancelingCfg"
+      @save="saveSettings"
+      @cancel="cancelSettings"
+    />
   </Teleport>
   </div>
 </template>
@@ -266,12 +276,19 @@
 import { computed, inject, nextTick, ref, watch } from 'vue'
 import { Lock } from '@element-plus/icons-vue'
 import { api, errMsg, toast } from '../../api'
-import { alertWarning } from '../../composables/confirmDialog'
+import { alertWarning, confirmAction } from '../../composables/confirmDialog'
 import { useUnsavedGuard } from '../../composables/unsavedGuard'
+import { useAccountStore } from '../../composables/accountStore'
+import SaveDock from '../SaveDock.vue'
 import MediaStrmCard from './MediaStrmCard.vue'
 import MediaModuleScheduleCard from './MediaModuleScheduleCard.vue'
 
 const { status, activeOrganizeRules, activeScrapeRules, loadStatus, switchTab } = inject('mediaCtx', {})
+const { currentAccount, currentAccountId } = useAccountStore()
+const localMetaRelDir = computed(() => {
+  const aid = Number(cfg.value.account_id || currentAccountId.value || 1)
+  return aid > 1 ? `data/media_meta/acc_${aid}/` : 'data/media_meta/'
+})
 
 const canOrgSchedule = computed(() =>
   !!cfg.value.media_organize_enabled && (activeOrganizeRules?.value?.length || 0) > 0,
@@ -326,6 +343,7 @@ function resetTemplate(kind) {
 }
 
 const savingCfg = ref(false)
+const cancelingCfg = ref(false)
 const dirty = ref(false)
 let suppressWatch = false
 let baselineSnapshot = ''
@@ -453,6 +471,25 @@ const hasBadPathSegments = (val) => {
   return s.split('/').some((seg) => seg === '.' || seg === '..')
 }
 
+async function cancelSettings() {
+  const ok = await confirmAction({
+    title: '放弃未保存的更改？',
+    message: '将丢弃当前在「媒体中心 → 策略与设置」中尚未保存的所有修改，并还原为上次已保存的配置。',
+    confirmText: '放弃更改',
+    cancelText: '继续编辑',
+    type: 'warning',
+    danger: true,
+  })
+  if (!ok) return
+  cancelingCfg.value = true
+  try {
+    await loadSettings()
+    toast.success('已取消更改，已还原为上次保存的配置')
+  } finally {
+    cancelingCfg.value = false
+  }
+}
+
 async function saveSettings() {
   if (cfg.value.media_conflict_policy === 'replace_if_better' && !String(cfg.value.wash_archive_dir || '').trim()) {
     cfg.value.media_conflict_policy = 'skip'
@@ -487,20 +524,17 @@ async function saveSettings() {
   const olUrl = String(cfg.value.media_strm_openlist_url || '').trim()
   const olMount = String(cfg.value.media_strm_openlist_mount || '').trim()
   const panRoot = String(cfg.value.media_strm_pan_root || '').trim()
+  const wasStrmEnabled = Boolean(cfg.value.media_strm_enabled)
   if (cfg.value.media_strm_enabled || olUrl) {
     if (!isValidHttpUrl(olUrl)) {
-      cfg.value.media_strm_openlist_url = ''
-      cfg.value.media_strm_enabled = false
       await alertWarning({
-        title: cfg.value.media_strm_enabled ? '无法开启「STRM 生成」' : 'OpenList 公网地址不合规',
+        title: wasStrmEnabled ? '无法开启「STRM 生成」' : 'OpenList 公网地址不合规',
         message: '请填写有效的 OpenList 公网地址（以 http:// 或 https:// 开头，例如 https://ol.example.com）。',
       })
       scrollToStrm()
       return
     }
     if (/^https?:\/\/(127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\])(?::|\/|$)/i.test(olUrl)) {
-      cfg.value.media_strm_openlist_url = ''
-      cfg.value.media_strm_enabled = false
       await alertWarning({
         title: 'OpenList 地址不合规',
         message: 'OpenList 地址不能填写 127.0.0.1 或 localhost，否则手机/电视播放器 302 跳转后无法访问。',
@@ -509,8 +543,6 @@ async function saveSettings() {
       return
     }
     if (isMetadataOrUnspecifiedHost(olUrl)) {
-      cfg.value.media_strm_openlist_url = ''
-      cfg.value.media_strm_enabled = false
       await alertWarning({
         title: 'OpenList 地址不合规',
         message: 'OpenList 公网地址不能填写内网元数据或未指定地址（如 169.254.169.254 / 0.0.0.0）。',
@@ -520,8 +552,6 @@ async function saveSettings() {
     }
   }
   if (hasBadPathSegments(olMount)) {
-    cfg.value.media_strm_openlist_mount = ''
-    cfg.value.media_strm_enabled = false
     await alertWarning({
       title: 'OpenList 挂载路径不合规',
       message: '挂载路径前缀不能包含反斜杠、空字符或 . / .. 路径穿越段。',
@@ -530,8 +560,6 @@ async function saveSettings() {
     return
   }
   if (hasBadPathSegments(panRoot)) {
-    cfg.value.media_strm_pan_root = ''
-    cfg.value.media_strm_enabled = false
     await alertWarning({
       title: '115 根路径剥离不合规',
       message: '根路径剥离不能包含反斜杠、空字符或 . / .. 路径穿越段。',
@@ -540,7 +568,6 @@ async function saveSettings() {
     return
   }
   if (cfg.value.media_strm_enabled && !olMount) {
-    cfg.value.media_strm_enabled = false
     await alertWarning({
       title: '无法开启「STRM 生成」',
       message: '请先在下方「STRM 直链与 Emby 联动」填写 OpenList 挂载路径前缀（如 /d/115媒体库），再保存设置。',
@@ -551,8 +578,6 @@ async function saveSettings() {
   const embyUrl = String(cfg.value.media_emby_url || '').trim()
   if (cfg.value.media_emby_auto_refresh || embyUrl) {
     if (!isValidHttpUrl(embyUrl) || isMetadataOrUnspecifiedHost(embyUrl)) {
-      cfg.value.media_emby_url = ''
-      cfg.value.media_emby_auto_refresh = false
       await alertWarning({
         title: 'Emby 服务地址不合规',
         message: '请填写有效的 Emby 服务地址（以 http:// 或 https:// 开头，不能为元数据或 0.0.0.0 地址）。',
@@ -561,8 +586,6 @@ async function saveSettings() {
       return
     }
     if (!cfg.value.media_emby_api_key_configured && !String(cfg.value.media_emby_api_key || '').trim()) {
-      cfg.value.media_emby_auto_refresh = false
-      cfg.value.media_emby_url = ''
       await alertWarning({
         title: '缺少 Emby API Key',
         message: '填写 Emby 服务地址或开启自动刷新时，请先在下方填写 Emby API Key 并点击右侧「保存」。',
@@ -591,7 +614,6 @@ async function saveSettings() {
     toast.success('策略与设置已保存')
   } catch (e) {
     toast.error(errMsg(e))
-    await loadSettings()
   }
   finally { savingCfg.value = false }
 }

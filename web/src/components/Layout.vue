@@ -9,98 +9,34 @@
     <el-aside width="216px" class="pc-only">
       <LayoutAsideMenu :version="version" :repo-url="REPO_URL" />
     </el-aside>
-    <el-container>
-      <el-header height="52px" class="header">
-        <el-button class="menu-btn" text title="打开导航菜单" aria-label="打开导航菜单"
-                   @click="menuOpen = true">
-          <el-icon :size="20"><Fold /></el-icon>
-        </el-button>
-          <div class="header-left">
-          <div class="header-title">
-            <span class="title-text">{{ title }}</span>
-            <el-tag disable-transitions v-if="sysRunning && !sysPaused" size="small" class="run-tag run-tag--live">
-              <span class="live-dot"></span>运行中
-            </el-tag>
-            <el-tag disable-transitions v-else-if="sysRunning && sysPaused" size="small" class="run-tag run-tag--paused">
-              <span class="paused-dot"></span>已暂停
-            </el-tag>
-            <el-tag disable-transitions v-else-if="sysReady" size="small" class="run-tag run-tag--ready">
-              <span class="ready-dot"></span>待启动
-            </el-tag>
-            <el-tag disable-transitions v-else size="small" class="run-tag run-tag--not-ready">
-              <span class="not-ready-dot"></span>未就绪
-            </el-tag>
-            <el-tooltip v-if="sysSpaceBlocked" placement="bottom"
-                        :content="'115 空间不足（' + (sysSpaceReason || '剩余空间不足') + '）：当前任务已跳过，其余任务继续排队；清理空间后自动恢复（可在「系统设置 → 转存控制」关闭此保护）。'">
-              <el-tag disable-transitions size="small" class="run-tag run-tag--space">
-                <span class="space-dot"></span><span class="space-tag-full">空间不足·已暂停</span><span class="space-tag-short">空间不足</span>
-              </el-tag>
-            </el-tooltip>
-          </div>
-          <el-tooltip :disabled="sysRunning || sysReady" placement="bottom"
-                      :content="sysReasons.length ? '无法开始运行：' + sysReasons.join('；') : ''">
-            <span class="start-wrap">
-              <el-button v-if="!sysRunning" type="primary" class="start-btn"
-                         :disabled="!sysReady" :loading="toggling" @click="startSystem">开始运行</el-button>
-              <el-button v-else-if="sysPaused" type="warning" class="start-btn start-btn--resume"
-                         :loading="toggling" @click="resumeSystem">恢复转存</el-button>
-              <el-button v-else type="danger" plain class="start-btn"
-                         :loading="toggling" @click="stopSystem">停止运行</el-button>
-            </span>
-          </el-tooltip>
-        </div>
-        <div class="header-right">
-          <!-- 下拉与快捷刷新按钮（移动端与“安装为应用”PWA 独立窗口常驻） -->
-          <el-tooltip content="刷新当前数据" placement="bottom">
-            <button class="theme-btn refresh-btn" :class="{ 'is-refreshing': isRefreshing }"
-                    aria-label="刷新当前数据" @click="handlePageRefresh">
-              <svg class="topbar-svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
-                <path d="M21 3v5h-5" />
-              </svg>
-            </button>
-          </el-tooltip>
-          <el-tooltip v-if="!isInstalled" content="安装为独立应用 (PWA)" placement="bottom">
-            <button class="theme-btn" aria-label="安装为独立应用" @click="handleInstall">
-              <svg class="topbar-svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M12 13V4" />
-                <path d="m9 10 3 3 3-3" />
-                <path d="M8 4H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-3" />
-                <path d="M8 21h8" />
-                <path d="M12 17v4" />
-              </svg>
-            </button>
-          </el-tooltip>
-          <el-tooltip :content="isDark ? '切换到浅色模式' : '切换到深色模式'" placement="bottom">
-            <button class="theme-btn"
-                    :aria-label="isDark ? '切换到浅色模式' : '切换到深色模式'"
-                    @click="toggleTheme">
-              <transition name="theme-icon" mode="out-in">
-                <svg v-if="isDark" key="sun" class="topbar-svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision">
-                  <circle cx="12" cy="12" r="4" />
-                  <path d="M12 2v2.5M12 19.5V22M4.93 4.93l1.77 1.77M17.3 17.3l1.77 1.77M2 12h2.5M19.5 12H22M6.7 17.3l-1.77 1.77M19.07 4.93 17.3 6.7" />
-                </svg>
-                <svg v-else key="moon" class="topbar-svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M20.354 15.354A9 9 0 0 1 8.646 3.646 9.003 9.003 0 0 0 12 21a9.003 9.003 0 0 0 8.354-5.646Z" />
-                </svg>
-              </transition>
-            </button>
-          </el-tooltip>
-          <el-dropdown @command="onCommand">
-          <div class="user-chip">
-            <div class="avatar">{{ (username || 'A').slice(0, 1).toUpperCase() }}</div>
-            <span class="user-name">{{ username || 'admin' }}</span>
-            <el-icon :size="12" color="#8a97b3"><ArrowDown /></el-icon>
-          </div>
-          <template #dropdown>
-            <el-dropdown-menu>
-              <el-dropdown-item command="pwd">修改用户名 / 密码</el-dropdown-item>
-              <el-dropdown-item command="logout" divided>退出登录</el-dropdown-item>
-            </el-dropdown-menu>
-          </template>
-          </el-dropdown>
-        </div>
-      </el-header>
+    <el-container direction="vertical" style="height: 100%; min-width: 0">
+      <LayoutHeader
+        :title="title"
+        :is-mobile="isMobile"
+        :sys-running="sysRunning"
+        :sys-paused="sysPaused"
+        :sys-ready="sysReady"
+        :sys-reasons="sysReasons"
+        :sys-space-blocked="sysSpaceBlocked"
+        :sys-space-reason="sysSpaceReason"
+        :toggling="toggling"
+        :accounts="accounts"
+        :current-account-id="currentAccountId"
+        :current-account="currentAccount"
+        :is-refreshing="isRefreshing"
+        :is-installed="isInstalled"
+        :is-dark="isDark"
+        :username="username"
+        @open-menu="menuOpen = true"
+        @start="startSystem"
+        @resume="resumeSystem"
+        @stop="stopSystem"
+        @account-cmd="onAccountCmd"
+        @refresh="handlePageRefresh"
+        @install="handleInstall"
+        @toggle-theme="toggleTheme"
+        @user-cmd="onCommand"
+      />
       <el-alert v-if="cookieExpired" type="error" :closable="false" show-icon
                 title="115 Cookie 已失效，转存已暂停。请前往「账号管理」重新扫码登录；扫码失败时可改用手动导入 Cookie"
                 style="margin: 0 10px" class="cookie-alert">
@@ -139,14 +75,13 @@
         </div>
         <router-view v-slot="{ Component, route: currentRoute }">
           <transition name="page-fade" mode="out-in" @before-enter="onPageBeforeEnter">
-            <component :is="Component" :key="`${currentRoute.path}:${routerKey}`" />
+            <component :is="Component" :key="`${currentRoute.path}:${currentAccountId}:${routerKey}`" />
           </transition>
         </router-view>
       </el-main>
     </el-container>
+    <ChangePasswordDialog ref="pwdDialogRef" :username="username" />
   </el-container>
-
-  <ChangePasswordDialog ref="pwdDialogRef" :username="username" />
 </template>
 
 <script setup>
@@ -158,8 +93,11 @@ import { resetWizardCache } from '../router'
 import { usePolling } from '../composables/usePolling'
 import { usePwaInstall } from '../composables/usePwaInstall'
 import { useTheme } from '../composables/useTheme'
+import { useAccountStore } from '../composables/accountStore'
 import { confirmAction } from '../composables/confirmDialog'
+import { confirmDiscardIfDirty } from '../composables/unsavedGuard'
 import LayoutAsideMenu from './LayoutAsideMenu.vue'
+import LayoutHeader from './LayoutHeader.vue'
 import ChangePasswordDialog from './ChangePasswordDialog.vue'
 
 const route = useRoute()
@@ -254,9 +192,14 @@ const handleTouchEnd = () => {
 
 const handlePageRefresh = async () => {
   if (isRefreshing.value) return
+  if (!(await confirmDiscardIfDirty('刷新当前页面'))) {
+    pullDistance.value = 0
+    return
+  }
   isRefreshing.value = true
   try {
     await Promise.allSettled([
+      loadAccounts(),
       loadSys(),
       check(),
     ])
@@ -307,7 +250,7 @@ const resumeSystem = async () => {
 const stopSystem = async () => {
   if (!await confirmAction({
     title: '确定停止系统运行？',
-    message: '停止后将暂停频道监听、自动转存与目录整理（配置与排队任务保留，随时可重新启动）。',
+    message: '停止后将暂停频道监听、自动转存及定时任务（各功能开关与队列配置保留，重新启动后接续生效）。',
     confirmText: '确认停止',
     danger: true,
   })) return
@@ -363,11 +306,31 @@ const loadVersion = async () => {
   try { version.value = (await api.get('/api/health')).data.version || '' } catch { /* ignore */ }
 }
 
+// ---- 多 115 账户工作区切换 ----
+const { accounts, currentAccountId, currentAccount, loadAccounts, switchAccount } = useAccountStore()
+const onAccountCmd = async (cmd) => {
+  if (cmd === 'manage') {
+    router.push('/account')
+    return
+  }
+  if (typeof cmd === 'string' && cmd.startsWith('switch:')) {
+    const id = Number(cmd.slice(7))
+    if (id === currentAccountId.value) return
+    if (!(await confirmDiscardIfDirty('切换工作区'))) return
+    prevCookieOk = null
+    if (switchAccount(id)) {
+      await Promise.allSettled([loadSys(), check()])
+      ElMessage.success({ message: `已切换至「${currentAccount.value?.name || id}」`, duration: 1500, grouping: true })
+    }
+  }
+}
+
 // 定时刷新系统状态/ cookie 状态：页面不可见时暂停轮询，组件销毁时自动清理（避免退出登录后定时器累积）
 const sysPoll = usePolling(loadSys, 10000)
 const cookiePoll = usePolling(check, 10000)  // Cookie 巡检与状态同频：恢复后 10 秒内消除警示
 onMounted(() => {
   try { window.AndroidBridge?.setDarkMode(isDark.value) } catch { /* ignore */ }
+  loadAccounts().catch(() => {})
   loadSys()
   check()
   loadUsername()
@@ -401,6 +364,14 @@ const handleInstall = () => {
 }
 
 const onCommand = async (cmd) => {
+  if (cmd === 'theme') {
+    toggleTheme()
+    return
+  }
+  if (cmd === 'install') {
+    handleInstall()
+    return
+  }
   if (cmd === 'pwd') {
     pwdDialogRef.value?.open()
   }
@@ -423,135 +394,18 @@ const onCommand = async (cmd) => {
 <style scoped>
 .auto-stop-body { font-size: var(--fs-caption); line-height: 1.7; color: var(--el-text-color-regular); margin-top: 2px; }
 
-.theme-btn {
-  width: 32px;
-  height: 32px;
-  border-radius: 8px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--saas-text-main);
-  background: transparent;
-  border: 1px solid transparent;
-  cursor: pointer;
-  padding: 0;
-  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
-}
-.theme-btn:hover {
-  color: var(--el-color-primary);
-  background: rgba(37, 107, 245, 0.08);
-  border-color: rgba(37, 107, 245, 0.18);
-}
-html.dark .theme-btn:hover {
-  color: var(--el-color-primary-light-3);
-  background: rgba(37, 107, 245, 0.14);
-  border-color: rgba(37, 107, 245, 0.28);
-}
-.topbar-svg {
-  display: block;
-  flex-shrink: 0;
-}
 /* 告警条是 el-container（flex 列）的子项，而 el-alert 自带 overflow:hidden：
    顶栏 + 多条告警 + 内容超过视口高度时 flex 会把告警压缩裁掉正文（表现为"被折叠"）。
    flex:none 让告警永远按内容完整显示，高度缺口全部由可滚动的 el-main 吸收 */
 .cookie-alert, .auto-stop-alert { flex: none; }
 /* Cookie 失效横幅里的快捷跳转按钮：与告警正文留出间距，窄屏不挤压标题 */
 .cookie-alert-btn { margin-top: 6px; }
-.header {
-  display: flex; align-items: center; gap: 8px;
-  flex-wrap: nowrap !important; white-space: nowrap;
-  background: rgba(255, 255, 255, 0.86);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
-  border-bottom: 1px solid var(--glass-border); padding: 0 12px;
-  box-sizing: border-box;
-}
-html.dark .header {
-  background: rgba(18, 20, 28, 0.82);
-}
-.header-left { flex: 1 1 auto; display: flex; align-items: center; gap: 10px; min-width: 0; overflow: hidden; white-space: nowrap; }
-.header-right { display: flex; align-items: center; gap: 3px; flex-shrink: 0; margin-left: auto; white-space: nowrap; }
-.header-title {
-  font-weight: 600; font-size: var(--fs-title); color: var(--saas-text-main);
-  flex: 0 1 auto; display: inline-flex; align-items: center; gap: 8px;
-  min-width: 0; overflow: hidden;
-}
-/* 标题文字不折行；窄屏时允许必要收缩 */
-.header-title .title-text { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.run-tag { flex-shrink: 0; white-space: nowrap; }
-.space-tag-short { display: none; }
-.user-chip { display: flex; align-items: center; gap: 6px; cursor: pointer; padding: 2px 6px; border-radius: var(--r-pill); transition: background .15s ease; flex-shrink: 0; }
-.user-chip:hover { background: var(--saas-hover); }
-.avatar {
-  width: 30px; height: 30px; border-radius: 50%;
-  background: var(--grad-brand);
-  color: #fff; display: flex; align-items: center; justify-content: center;
-  font-size: var(--fs-body); font-weight: 600;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.18);
-  flex-shrink: 0;
-}
-.user-name { color: var(--saas-text-main); font-size: var(--fs-body); }
-.menu-btn { display: none; padding: 6px; flex-shrink: 0; }
-.start-wrap { display: inline-flex; flex-shrink: 0; align-items: center; }
-.start-btn {
-  width: 68px; min-width: 68px; height: 28px; padding: 0 8px;
-  justify-content: center; flex: none; box-sizing: border-box;
-  /* 仅过渡背景/边框/文字色，绝不过渡宽高/内外边距，杜绝点击伸缩跳动 */
-  transition: background-color .15s ease, border-color .15s ease, color .15s ease, box-shadow .15s ease !important;
-}
-.start-btn.start-btn--resume {
-  width: 88px; min-width: 88px;
-}
 
-/* 移动端与自适应全屏防重叠 */
 @media (max-width: 768px) {
   .pc-only { display: none; }
-  .menu-btn { display: inline-flex; padding: 4px; margin-right: -2px; flex-shrink: 0; }
-  .header { padding: 0 8px; gap: 4px; }
-  .header-left { gap: 6px; min-width: 0; flex: 1 1 auto; overflow: hidden; }
-  .header-title { font-size: var(--fs-title); gap: 5px; min-width: 0; flex: 0 1 auto; overflow: hidden; }
-  .header-title .title-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 72px; }
-  .run-tag {
-    flex-shrink: 0;
-    padding: 0 6px !important;
-    height: 22px !important;
-    line-height: 20px !important;
-    font-size: 11px !important;
-  }
-  .space-tag-full { display: none; }
-  .space-tag-short { display: inline; }
-  .start-wrap { flex-shrink: 0; }
-  .start-btn { width: 56px; min-width: 56px; height: 26px; padding: 0 5px; font-size: 12px; }
-  .start-btn.start-btn--resume { width: 72px; min-width: 72px; }
-  .user-name { display: none; }
-  .user-chip { padding: 1px 2px; gap: 0; }
-  .user-chip .el-icon { display: none !important; }
-  .header-right { gap: 2px; flex-shrink: 0; margin-left: auto; }
-  .theme-btn { width: 28px; height: 28px; padding: 2px; flex-shrink: 0; }
-  .avatar { width: 26px; height: 26px; font-size: var(--fs-caption); }
   .page-card, :deep(.page-card) { margin: 10px !important; }
 }
 
-/* 针对小屏手机（iPhone SE、mini、360px 等屏幕）精细化阶梯防护，确保万无一失绝对不重叠 */
-@media (max-width: 390px) {
-  .header { padding: 0 6px; gap: 3px; }
-  .header-left { gap: 4px; }
-  .header-title { gap: 4px; }
-  .header-title .title-text { max-width: 48px; font-size: 13px; }
-  .start-btn { width: 52px; min-width: 52px; font-size: 11px; padding: 0 4px; }
-  .start-btn.start-btn--resume { width: 66px; min-width: 66px; }
-  .header-right { gap: 1px; }
-}
-
-@media (max-width: 340px) {
-  /* 极窄屏（320px~340px）：隐藏冗余标题文本，状态胶囊与控制按钮绝对完整展示 */
-  .header-title .title-text { display: none; }
-}
-
-/* 顶栏刷新按钮旋转动画 */
-.refresh-btn.is-refreshing svg {
-  animation: spin-refresh 0.75s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-}
 @keyframes spin-refresh {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
@@ -597,10 +451,6 @@ html.dark .header {
 }
 
 /* PWA 独立全屏 / 移动端刘海与状态栏避让（兼容 iOS Safari 与 Android APK 沉浸全屏） */
-.header {
-  padding-top: var(--android-status-bar-height, env(safe-area-inset-top, 0px));
-  height: calc(52px + var(--android-status-bar-height, env(safe-area-inset-top, 0px))) !important;
-}
 .menu-drawer .aside {
   padding-top: var(--android-status-bar-height, env(safe-area-inset-top, 0px));
   padding-bottom: env(safe-area-inset-bottom, 0px);

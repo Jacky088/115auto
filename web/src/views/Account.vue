@@ -1,10 +1,21 @@
 <template>
   <div class="account-page" v-loading="pageLoading">
+    <!-- 多 115 账户池管理 -->
+    <AccountPoolCard @switched="load" />
+
     <!-- 顶部账户卡片：115 网盘 与 Telegram Userbot -->
     <div class="account-grid page-card">
       <!-- 115 -->
       <el-card shadow="never">
-        <template #header><b>115 网盘</b></template>
+        <template #header>
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
+            <b>115 网盘</b>
+            <el-tag v-if="currentAccount" size="small" effect="plain">{{ currentAccount.name }}</el-tag>
+          </div>
+        </template>
+        <div v-if="!pageLoading && s115.login === false" class="tip-box is-warn" style="margin-bottom: 12px">
+          <span>当前工作区「<strong>{{ currentAccount?.name || '默认账户' }}</strong>」尚未绑定 115 登录态，请点击下方「扫码登录」或「手动导入 Cookie」完成绑定。</span>
+        </div>
         <el-descriptions :column="1" border size="small">
           <el-descriptions-item label="登录状态">
             <div class="status-cell">
@@ -58,7 +69,7 @@
               </span>
             </div>
           </el-descriptions-item>
-          <el-descriptions-item label="说明">用于实时监听频道（含私密频道）。建议使用小号；api_id/api_hash 从 my.telegram.org 申请</el-descriptions-item>
+          <el-descriptions-item label="说明">用于实时监听频道（含私密频道）。建议使用小号；API ID / API Hash 从 my.telegram.org 申请</el-descriptions-item>
         </el-descriptions>
         <div class="btn-row" style="margin-top: 14px">
           <el-button type="primary" @click="tgVisible = true">登录 / 重新登录</el-button>
@@ -204,7 +215,7 @@
     </el-dialog>
 
     <!-- 手动导入 Cookie -->
-    <CookieImportDialog v-model="cookieVisible" @success="load" />
+    <CookieImportDialog v-model="cookieVisible" @success="on115AuthUpdated" />
 
     <!-- Userbot 登录对话框 -->
     <el-dialog v-model="tgVisible" title="Userbot 登录" :width="'min(480px, calc(100vw - 36px))'" align-center @close="load">
@@ -273,6 +284,8 @@ import { Plus, CircleCheckFilled, CircleCloseFilled, InfoFilled } from '@element
 import { api, errMsg, fmtClock, fmtTime, highlightLinks, saveOk, statusLabel, statusTagType } from '../api'
 import { alertWarning, confirmAction } from '../composables/confirmDialog'
 import { useCooldown } from '../composables/useCooldown'
+import { useAccountStore } from '../composables/accountStore'
+import AccountPoolCard from '../components/settings/AccountPoolCard.vue'
 import CookieImportDialog from '../components/CookieImportDialog.vue'
 import UserbotLogin from '../components/UserbotLogin.vue'
 
@@ -325,6 +338,11 @@ const onRz = () => { drawerSize.value = window.innerWidth <= 768 ? '94%' : '600p
 
 const ubConnected = computed(() => !!tg.value.connected)
 
+const { currentAccount, loadAccounts } = useAccountStore()
+const on115AuthUpdated = async () => {
+  await Promise.allSettled([load(), loadAccounts()])
+}
+
 const pageLoading = ref(true)
 const load = async () => {
   // 各面板独立结算并先到先渲染：防止 115 状态检测慢/失败时拖垮或隐藏 TG 频道列表
@@ -334,6 +352,7 @@ const load = async () => {
       api.get('/api/tg/userbot/status').then((res) => { tg.value = res.data }).catch(() => {}),
       api.get('/api/channels').then((res) => { channels.value = res.data }).catch(() => {}),
     ])
+    loadAccounts().catch(() => {})
   } finally {
     pageLoading.value = false
   }
@@ -379,7 +398,7 @@ const pollLoop = async (my) => {
         if (data.ok) {
           ElMessage.success('115 登录成功')
           qrVisible.value = false
-          load()
+          on115AuthUpdated()
         } else {
           qr.err = data.error || '获取 Cookie 失败，请点击二维码刷新重试'
         }
@@ -489,12 +508,10 @@ const changeType = async (row, v) => {
   const old = row.type
   if (v === 'userbot') {
     if (!ubConnected.value) {
-      ElMessageBox.alert(
-        '尚未登录 Telegram Userbot，无法使用 Userbot 接入方式，已回退到「网页轮询」。<br/>' +
-        '如需实时监听私密频道，请先在上方完成 Userbot 登录，再修改接入方式。',
-        'Userbot 未登录',
-        { dangerouslyUseHTMLString: true, confirmButtonText: '知道了', type: 'warning' },
-      ).catch(() => {})
+      alertWarning({
+        title: 'Userbot 未登录',
+        message: '尚未登录 Telegram Userbot，无法使用 Userbot 接入方式，已回退到「网页轮询」。如需实时监听私密频道，请先在上方完成 Userbot 登录，再修改接入方式。',
+      })
       row.type = old
       return
     }
@@ -508,8 +525,8 @@ const changeType = async (row, v) => {
       .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;')
     ElMessageBox.alert(
       `已将 @${esc(row.name)} 改为「${label[v]}」。<br/><br/>` +
-      `<b>⚠️ 注意：</b>若系统正在运行，请在顶栏「停止运行」后再「开始运行」使其生效。`,
-      '修改成功（需重启运行生效）',
+      `新方式将在后续轮询或实时监听中自动生效；若此前尚未在「系统设置 → 转存控制」开启对应的 Telegram 接入方式，请前往开启并重启容器。`,
+      '已切换频道接入方式',
       { dangerouslyUseHTMLString: true, confirmButtonText: '知道了' },
     ).catch(() => {})
   } catch (e) {

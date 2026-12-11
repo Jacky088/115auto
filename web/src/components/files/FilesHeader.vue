@@ -135,9 +135,10 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { alertWarning } from '../../composables/confirmDialog'
+import { useAccountStore } from '../../composables/accountStore'
 import {
   Back,
   CopyDocument,
@@ -147,7 +148,7 @@ import {
   StarFilled,
 } from '@element-plus/icons-vue'
 
-const BOOKMARKS_KEY = 'files_bookmarks'
+const LEGACY_BOOKMARKS_KEY = 'files_bookmarks'
 
 const props = defineProps({
   cid: { type: String, default: '0' },
@@ -187,9 +188,16 @@ onUnmounted(() => {
   window.removeEventListener('resize', onResize)
 })
 
+const { currentAccountId } = useAccountStore()
+const bookmarksStorageKey = computed(() => `files_bookmarks_acc_${currentAccountId.value || 1}`)
+
 const readBookmarks = () => {
   try {
-    const arr = JSON.parse(localStorage.getItem(BOOKMARKS_KEY) || '[]')
+    let raw = localStorage.getItem(bookmarksStorageKey.value)
+    if (raw === null && (currentAccountId.value || 1) === 1) {
+      raw = localStorage.getItem(LEGACY_BOOKMARKS_KEY)
+    }
+    const arr = JSON.parse(raw || '[]')
     if (!Array.isArray(arr)) return []
     return arr.filter((x) => x && x.id && x.name).slice(0, 12)
   } catch {
@@ -201,9 +209,13 @@ const bookmarks = ref(readBookmarks())
 
 const saveBookmarks = () => {
   try {
-    localStorage.setItem(BOOKMARKS_KEY, JSON.stringify(bookmarks.value))
+    localStorage.setItem(bookmarksStorageKey.value, JSON.stringify(bookmarks.value))
   } catch {}
 }
+
+watch(currentAccountId, () => {
+  bookmarks.value = readBookmarks()
+})
 
 const isCurrentBookmarked = computed(() =>
   props.cid !== '0' && bookmarks.value.some((b) => String(b.id) === String(props.cid)))
