@@ -34,6 +34,7 @@
         <div class="toolbar">
           <el-select v-model="filter.status" placeholder="状态" clearable style="width: 120px" @change="loadFromFirstPage">
             <el-option v-for="(v, k) in statusLabel" :key="k" :label="v" :value="k" />
+            <el-option label="失败/拦截" value="failed,blocked" />
           </el-select>
           <el-select v-model="filter.category" placeholder="分类" clearable style="width: 115px" @change="loadFromFirstPage">
             <el-option v-for="r in routeOptions" :key="r.category" :label="r.category" :value="r.category" />
@@ -219,7 +220,7 @@
             <el-option label="已归档" value="0" />
             <el-option label="已撤销" value="1" />
           </el-select>
-          <el-select v-model="ledgerFilter.rule_id" placeholder="整理规则" clearable style="width: 200px"
+          <el-select v-model="ledgerFilter.rule_id" placeholder="分流规则" clearable style="width: 200px"
                      @change="loadLedgerFromFirstPage">
             <el-option v-for="r in ledgerRules" :key="r.id" :value="r.id"
                        :label="`${r.source_dir} ➔ ${r.target_dir}`" />
@@ -240,11 +241,11 @@
         </div>
 
         <el-alert type="info" :closable="false" show-icon style="margin-bottom: 10px"
-                  title="以下为整理的移动记录；撤销会把文件移回原目录" />
+                  title="以下为定时分流归档的移动记录；撤销会把文件移回原目录" />
 
         <el-table :data="ledgerItems" size="small" v-loading="ledgerLoading">
           <template #empty>
-            <el-empty :image-size="60" description="暂无整理记录" />
+            <el-empty :image-size="60" description="暂无分流记录" />
           </template>
           <el-table-column prop="created_at" label="时间" width="150">
             <template #default="{ row }">{{ fmtTime(row.created_at) }}</template>
@@ -275,15 +276,15 @@
                        @current-change="loadLedger" @size-change="onLedgerSizeChange" />
 
         <!-- 撤销确认弹窗：说明「再移走」后果，可选停用涉及规则 -->
-        <el-dialog v-model="undoDialog.visible" title="撤销整理" width="min(480px, calc(100vw - 36px))" align-center>
+        <el-dialog v-model="undoDialog.visible" title="撤销分流" width="min(480px, calc(100vw - 36px))" align-center>
           <p style="margin: 0 0 8px">
-            将撤销 <b>{{ undoDialog.label }}</b>，文件会被移回整理前的源目录。
+            将撤销 <b>{{ undoDialog.label }}</b>，文件会被移回分流前的源目录。
           </p>
           <el-alert type="warning" :closable="false" show-icon style="margin-bottom: 10px"
-                    title="规则未停用时，下次整理会再次移走该文件" />
+                    title="规则未停用时，下次定时分流会再次移走该文件" />
           <div class="feature-switch-pill" :class="{ 'is-active': undoDialog.stopRules }">
             <div class="feature-meta">
-              <span class="feature-name">同时停用涉及的整理规则</span>
+              <span class="feature-name">同时停用涉及的分流规则</span>
               <span class="feature-hint">{{ undoDialog.ruleLabels || '无' }}</span>
             </div>
             <el-switch v-model="undoDialog.stopRules" />
@@ -449,6 +450,7 @@ const QUICK_STATUS_CHIPS = [
   { key: 'all', value: '', label: '全部' },
   { key: 'queued', value: 'queued', label: '排队中' },
   { key: 'failed', value: 'failed', label: '失败' },
+  { key: 'blocked', value: 'blocked', label: '已拦截' },
   { key: 'skipped', value: 'skipped', label: '已跳过' },
   { key: 'duplicate', value: 'duplicate', label: '重复' },
   { key: 'success', value: 'success', label: '成功' },
@@ -652,8 +654,22 @@ watch(activeTab, (tab) => {
   onTabChange(tab)
 })
 
+watch(() => route.query.status, (stVal) => {
+  if (typeof stVal === 'string' && stVal.trim()) {
+    activeTab.value = 'records'
+    filter.status = stVal.trim()
+    page.value = 1
+    load()
+  }
+})
+
 onMounted(() => {
   loadRoutes()
+  const qStatus = typeof route.query.status === 'string' ? route.query.status.trim() : ''
+  if (qStatus) {
+    activeTab.value = 'records'
+    filter.status = qStatus
+  }
   if (activeTab.value === 'records') {
     load()
   } else {
@@ -686,7 +702,7 @@ onMounted(() => {
 .status-chips { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
 .status-chip {
   display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; border-radius: 6px;
-  font-size: var(--fs-caption); cursor: pointer; user-select: none;
+  font-size: var(--fs-caption); cursor: pointer; user-select: none; white-space: nowrap;
   background: var(--glass-bg-strong); color: var(--saas-text-sub);
   border: 1px solid var(--saas-line); transition: all .15s ease;
 }

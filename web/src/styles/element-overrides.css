@@ -214,6 +214,7 @@ html.dark .el-select__wrapper.is-focused {
 .switch-row .el-switch {
   flex: none;
   margin: 0;
+  vertical-align: middle;
 }
 
 .switch-row .tip,
@@ -767,7 +768,58 @@ html.dark .el-tag--info.is-plain {
   color: #cbd5e1 !important;
 }
 
-.el-switch.is-checked .el-switch__core { background: var(--el-color-primary); }
+/* 全局开关（el-switch）：圆点强制垂直绝对居中 + 四侧严格等距（消除高 DPI 静态定位偏移） */
+.el-switch {
+  --el-switch-on-color: var(--el-color-primary, #256bf5);
+}
+.el-switch.is-checked .el-switch__core {
+  background: var(--el-color-primary);
+}
+.el-switch:not(.el-switch--small):not(.el-switch--large) .el-switch__core {
+  min-width: 42px;
+  height: 22px;
+  border-radius: 11px;
+  position: relative;
+}
+.el-switch:not(.el-switch--small):not(.el-switch--large) .el-switch__core .el-switch__action {
+  width: 16px;
+  height: 16px;
+  top: 50%;
+  transform: translateY(-50%);
+  left: 2px;
+  margin: 0;
+}
+.el-switch:not(.el-switch--small):not(.el-switch--large).is-checked .el-switch__core .el-switch__action {
+  left: calc(100% - 18px);
+}
+.el-switch.el-switch--small .el-switch__core {
+  min-width: 32px;
+  height: 18px;
+  border-radius: 9px;
+  position: relative;
+}
+.el-switch.el-switch--small .el-switch__core .el-switch__action {
+  width: 12px;
+  height: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  left: 2px;
+  margin: 0;
+}
+.el-switch.el-switch--small.is-checked .el-switch__core .el-switch__action {
+  left: calc(100% - 14px);
+}
+.el-switch.el-switch--large .el-switch__core .el-switch__action {
+  width: 18px;
+  height: 18px;
+  top: 50%;
+  transform: translateY(-50%);
+  left: 2px;
+  margin: 0;
+}
+.el-switch.el-switch--large.is-checked .el-switch__core .el-switch__action {
+  left: calc(100% - 20px);
+}
 .el-pagination { --el-pagination-button-bg-color: transparent; }
 
 /* 主按钮：实心明亮科技蓝 + 顶部微光微立体（plain/text 语义按钮不受影响；

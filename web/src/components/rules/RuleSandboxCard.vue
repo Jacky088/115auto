@@ -76,6 +76,9 @@
       </el-descriptions-item>
       <el-descriptions-item label="目标目录">
         <template v-if="testResult.blocked">-</template>
+        <template v-else-if="testResult.skipped">
+          <span>{{ testResult.sub_only_skipped ? '跳过（仅订阅模式未命中订阅，不入队）' : '跳过（未配置目录或设为跳过）' }}</span>
+        </template>
         <template v-else-if="testResult.share_links > 0 && testResult.offline_links > 0">
           <span>分享：{{ testResult.target_dir || '跳过' }}；云下载：{{ testResult.offline_target_dir || '跳过' }}</span>
         </template>

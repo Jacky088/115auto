@@ -7,10 +7,8 @@
  * 4. API 接口 (/api/*) 与 WebSocket (/ws)：绝不拦截缓存，保持 100% 实时直连。
  */
 
-const CACHE_NAME = 'autosave115-pwa-v3'
+const CACHE_NAME = 'autosave115-pwa-v4'
 const PRECACHE_ASSETS = [
-  '/',
-  '/index.html',
   '/manifest.webmanifest',
   '/favicon.svg',
   '/icon-192.png',
@@ -66,10 +64,10 @@ self.addEventListener('fetch', (event) => {
     return
   }
 
-  // 4. HTML 导航与入口页面：Network-First，离线回退缓存
+  // 4. HTML 导航与入口页面：强制跳过 HTTP 缓存直连网络，仅离线回退缓存
   if (req.mode === 'navigate' || url.pathname === '/' || url.pathname === '/index.html') {
     event.respondWith(
-      fetch(req).then((res) => {
+      fetch(req, { cache: 'no-store' }).then((res) => {
         if (res && res.ok && res.type === 'basic') {
           const copy = res.clone()
           caches.open(CACHE_NAME).then((cache) => cache.put(req, copy))

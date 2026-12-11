@@ -52,7 +52,7 @@ html.dark .dirs-page .page-tip {
   height: 32px !important;
 }
 .dirs-page .organize-master-switch .el-switch__core {
-  min-width: 98px !important;
+  min-width: 112px !important;
   height: 30px !important;
   border-radius: 15px !important;
   padding: 0 8px !important;
@@ -64,16 +64,22 @@ html.dark .dirs-page .page-tip {
   font-weight: 600 !important;
   height: 30px !important;
   line-height: 30px !important;
+  padding: 0 2px 0 20px !important;
+}
+.dirs-page .organize-master-switch.is-checked .el-switch__core .el-switch__inner {
+  padding: 0 20px 0 2px !important;
 }
 .dirs-page .organize-master-switch .el-switch__core .el-switch__action {
   width: 22px !important;
   height: 22px !important;
-  top: 3px !important;
-  left: 4px !important;
+  top: 50% !important;
+  transform: translateY(-50%) !important;
+  left: 3px !important;
+  margin: 0 !important;
   box-shadow: 0 2px 5px rgba(0, 0, 0, 0.2) !important;
 }
 .dirs-page .organize-master-switch.is-checked .el-switch__core .el-switch__action {
-  left: calc(100% - 26px) !important;
+  left: calc(100% - 25px) !important;
 }
 .dirs-page .header-actions {
   display: flex;
@@ -247,8 +253,10 @@ html.dark .dirs-page .page-tip {
 .dirs-page .feature-switch-pill .el-switch__action {
   width: 18px;
   height: 18px;
-  top: 2px;
+  top: 50%;
+  transform: translateY(-50%);
   left: 2px;
+  margin: 0;
 }
 .dirs-page .feature-switch-pill .el-switch.is-checked .el-switch__action {
   left: calc(100% - 20px);
@@ -573,6 +581,9 @@ html.dark .dirs-page .capsule-toggle {
 .dirs-page .capsule-seg {
   flex: 1;
   height: 100%;
+  border: none;
+  background: transparent;
+  font-family: inherit;
   display: inline-flex;
   align-items: center;
   justify-content: center;

@@ -2,9 +2,20 @@
   <transition name="page-fade">
     <div v-if="visible" class="save-dock" role="region" aria-label="未保存更改提醒">
       <span class="dock-hint">{{ hint }}</span>
-      <el-button type="primary" size="small" :loading="loading" @click="$emit('save')">
-        {{ buttonText }}
-      </el-button>
+      <div class="dock-actions">
+        <el-button
+          v-if="showCancel"
+          size="small"
+          :disabled="loading"
+          :loading="canceling"
+          @click="$emit('cancel')"
+        >
+          {{ cancelText }}
+        </el-button>
+        <el-button type="primary" size="small" :loading="loading" :disabled="canceling" @click="$emit('save')">
+          {{ buttonText }}
+        </el-button>
+      </div>
     </div>
   </transition>
 </template>
@@ -14,10 +25,13 @@ defineProps({
   visible: { type: Boolean, default: false },
   hint: { type: String, default: '有未保存的更改' },
   buttonText: { type: String, default: '保存设置' },
+  cancelText: { type: String, default: '取消' },
+  showCancel: { type: Boolean, default: true },
   loading: { type: Boolean, default: false },
+  canceling: { type: Boolean, default: false },
 })
 
-defineEmits(['save'])
+defineEmits(['save', 'cancel'])
 </script>
 
 <style scoped>
@@ -45,10 +59,15 @@ defineEmits(['save'])
   color: var(--text-muted);
   white-space: nowrap;
 }
+.dock-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
 @media (max-width: 420px) {
   .save-dock {
     gap: 0;
-    padding: 8px;
+    padding: 8px 10px;
   }
   .dock-hint {
     display: none;

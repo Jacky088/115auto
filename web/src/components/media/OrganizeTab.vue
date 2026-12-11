@@ -408,7 +408,7 @@ const organizeBtnTip = computed(() => {
   if (!status.value.running) return '顶栏系统处于停止状态，请先启动系统'
   if (!organizeEnabled.value) return '「目录整理」总开关已关闭，请先在「策略与设置」中开启'
   if (activeOrganizeRules.value.length === 0) return '暂无启用的整理目录规则，请先点击上方添加'
-  if (isBusy.value) return '已有独占整理或刮削任务运行中（严格互斥），请等待结束'
+  if (isBusy.value) return '已有互斥的后台任务（自动归档 / 目录整理 / 媒体刮削 / STRM / 重复清理）运行中，请等待结束'
   return ''
 })
 

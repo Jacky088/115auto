@@ -3,7 +3,7 @@
     <template #header>
       <div class="card-head">
         <div class="title-with-badge">
-          <span class="card-title">历史日志</span>
+          <span class="card-title">系统日志</span>
           <el-tag size="small" class="count-tag">共 {{ total }} 条日志</el-tag>
           <span class="tip">系统自动保留最近 7 天日志，到期自动清理</span>
         </div>
@@ -17,15 +17,15 @@
            role="button" tabindex="0" :aria-pressed="d.d === selDate"
            @click="pickDay(d.d)" @keydown.enter="pickDay(d.d)" @keydown.space.prevent="pickDay(d.d)">
         <div class="d-name">
-          {{ dayLabel(d.d) }}
+          <span class="d-label">{{ dayLabel(d.d) }}</span>
           <span v-if="d.err" class="d-badge err">错误 {{ d.err }}</span>
           <span v-else-if="d.warn" class="d-badge warn">警告 {{ d.warn }}</span>
           <span v-else class="d-badge okdot"></span>
         </div>
         <div class="d-sub">
           <span class="d-count">{{ d.c }} 条</span>
-          <span v-if="d.warn" class="d-warn-text">⚠ {{ d.warn }} 警告</span>
-          <span v-if="d.err" class="d-err-text">✖ {{ d.err }} 错误</span>
+          <span v-if="d.warn" class="d-warn-text" :title="`${d.warn} 条警告`">⚠ {{ d.warn }}</span>
+          <span v-if="d.err" class="d-err-text" :title="`${d.err} 条错误`">✖ {{ d.err }}</span>
         </div>
       </div>
       <el-empty v-if="!daysLoading && !days.length" description="暂无日志" :image-size="60" />
@@ -147,20 +147,23 @@ const levelTag = (lv) => ({ info: 'info', warn: 'warning', error: 'danger' }[lv]
 const levelLabel = { info: '信息', warn: '警告', error: '错误' }
 
 const dayLabel = (d) => {
+  const s = String(d || '')
+  if (!s) return ''
   const today = new Date()
   const p = (n) => String(n).padStart(2, '0')
   const todayStr = `${today.getFullYear()}-${p(today.getMonth() + 1)}-${p(today.getDate())}`
   const yest = new Date(today.getTime() - 86400_000)
   const yestStr = `${yest.getFullYear()}-${p(yest.getMonth() + 1)}-${p(yest.getDate())}`
-  if (d === todayStr) return '今天'
-  if (d === yestStr) return '昨天'
-  return d.slice(5)
+  if (s === todayStr) return '今天'
+  if (s === yestStr) return '昨天'
+  return s.slice(5)
 }
 
 const loadDays = async (silent = false) => {
   if (!silent) daysLoading.value = true
   try {
-    days.value = (await api.get('/api/logs/days')).data
+    const { data } = await api.get('/api/logs/days')
+    days.value = Array.isArray(data) ? data : []
     if (!selDate.value && days.value.length) {
       selDate.value = days.value[0].d
     }
@@ -253,17 +256,18 @@ onMounted(async () => {
   box-shadow: 0 2px 8px rgba(37, 107, 245, .14);
 }
 .d-name { font-weight: 600; font-size: var(--fs-body); color: var(--saas-text-main);
-          display: flex; align-items: center; gap: 8px; }
+          display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+.d-label { white-space: nowrap; }
 .d-badge {
-  font-size: var(--fs-caption); font-weight: 600; padding: 1px 8px; border-radius: 9px;
+  font-size: var(--fs-caption); font-weight: 600; padding: 1px 8px; border-radius: 9px; white-space: nowrap; flex-shrink: 0;
 }
 .d-badge.err { background: #fee2e2; color: #dc2626; }
 .d-badge.warn { background: #fef3c7; color: #d97706; }
 .d-badge.okdot { width: 8px; height: 8px; border-radius: 50%; background: #d1e0ff; padding: 0; }
-.d-sub { display: flex; gap: 10px; margin-top: 5px; font-size: var(--fs-caption); align-items: center; }
-.d-count { color: var(--saas-text-sub); }
-.d-warn-text { color: #d97706; font-weight: 500; }
-.d-err-text { color: #dc2626; font-weight: 500; }
+.d-sub { display: flex; gap: 8px; margin-top: 5px; font-size: var(--fs-caption); align-items: center; flex-wrap: nowrap; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.d-count { color: var(--saas-text-sub); white-space: nowrap; }
+.d-warn-text { color: #d97706; font-weight: 500; white-space: nowrap; }
+.d-err-text { color: #dc2626; font-weight: 500; white-space: nowrap; }
 .msg-text { font-size: var(--fs-caption); word-break: break-all; white-space: normal; line-height: 1.6; }
 
 /* 筛选栏：桌面端同一行铺开；移动端拆成双栏下拉 + 搜索按钮行，不撑宽卡片 */

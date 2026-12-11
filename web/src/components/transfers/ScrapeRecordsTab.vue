@@ -111,7 +111,7 @@ const STATUS_MAP = {
   done: ['已完成', 'success'],
   need_confirm: ['待确认', 'warning'],
   staged: ['待提交执行', 'warning'],
-  replaced: ['已淘汰', 'info'],
+  replaced: ['已淘汰/替换', 'info'],
   failed: ['失败', 'danger'],
   skipped: ['已跳过', 'info'],
   ignored: ['已忽略', 'info'],

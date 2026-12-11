@@ -368,8 +368,10 @@ html.dark .feature-switch-pill.is-active {
 .feature-switch-pill .el-switch:not(.el-switch--small) .el-switch__action {
   width: 18px;
   height: 18px;
-  top: 2px;
+  top: 50%;
+  transform: translateY(-50%);
   left: 2px;
+  margin: 0;
 }
 .feature-switch-pill .el-switch:not(.el-switch--small).is-checked .el-switch__action {
   left: calc(100% - 20px);
@@ -491,5 +493,24 @@ html.dark .feature-switch-pill.is-active {
   animation: settingFlash 1.8s ease-out;
 }
 
-/* 空状态 CTA 按钮间距 */
+/* 空状态 CTA 按钮间距与通用辅助类 */
 .empty-cta { margin-top: 10px; }
+.mb12 { margin-bottom: 12px; }
+.tip-inline {
+  margin-left: 10px;
+  font-size: var(--fs-caption);
+  color: var(--saas-text-sub);
+  line-height: 1.5;
+}
+.pager {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
+  flex-wrap: wrap;
+}
+@media (max-width: 768px) {
+  .pager { justify-content: center; }
+  .tip-inline { margin-left: 0; display: inline-block; margin-top: 4px; }
+}

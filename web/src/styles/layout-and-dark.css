@@ -16,9 +16,9 @@
   .log-window { height: 260px; }
   /* 表格容器允许横向滚动（Element 自带包裹层） */
   .el-table { width: 100%; }
-  /* 日志天数 chips 换行 */
+  /* 日志天数 chips 换行：两列自适应，保证 3 项计数（总条数/警告/错误）单行不挤断字 */
   .day-chips { gap: 8px; }
-  .day-chip { flex: 1 1 30%; min-width: 96px; }
+  .day-chip { flex: 1 1 45%; min-width: 132px; }
 }
 
 /* ---- 消息预览里的资源链接高亮 ---- */
@@ -591,9 +591,34 @@ html.dark .ci-steps code { background: #1c2740; color: #b7c4de; }
     font-size: var(--fs-body);
   }
   .el-message .el-message__content { font-size: var(--fs-body); }
-  /* switch 加大触感 */
+  /* switch 加大触感（同步放大圆点并保持四侧等距绝对居中） */
   .el-switch { --el-switch-on-color: var(--el-color-primary, #256bf5); }
-  .el-switch__core { min-width: 44px; height: 24px; }
+  .el-switch:not(.el-switch--small) .el-switch__core {
+    min-width: 44px;
+    height: 24px;
+    border-radius: 12px;
+  }
+  .el-switch:not(.el-switch--small) .el-switch__core .el-switch__action {
+    width: 18px;
+    height: 18px;
+    left: 2px;
+  }
+  .el-switch:not(.el-switch--small).is-checked .el-switch__core .el-switch__action {
+    left: calc(100% - 20px);
+  }
+  .el-switch.el-switch--small .el-switch__core {
+    min-width: 34px;
+    height: 20px;
+    border-radius: 10px;
+  }
+  .el-switch.el-switch--small .el-switch__core .el-switch__action {
+    width: 14px;
+    height: 14px;
+    left: 2px;
+  }
+  .el-switch.el-switch--small.is-checked .el-switch__core .el-switch__action {
+    left: calc(100% - 16px);
+  }
   /* 移动端两列自适应切单列与操作行防挤压 */
   .grid-2col, .account-grid, .settings-grid {
     grid-template-columns: 1fr !important;

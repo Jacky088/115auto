@@ -110,7 +110,7 @@
           <span>实时日志</span>
           <el-button @click="autoScroll = !autoScroll">{{ autoScroll ? '暂停滚动' : '自动滚动' }}</el-button>
           <el-tooltip content="仅清空当前窗口，不影响「系统日志」中的历史记录">
-            <el-button @click="lines = []; modFilter = ''">清屏</el-button>
+            <el-button @click="lines = []; logModules = []; modFilter = ''">清屏</el-button>
           </el-tooltip>
           <el-tag size="small" :type="wsOk ? 'success' : 'danger'">{{ wsOk ? '已连接' : '未连接' }}</el-tag>
           <el-button text type="primary" style="margin-left: auto" @click="$router.push('/history')">
@@ -131,7 +131,7 @@
         <div v-for="l in shownLines" :key="l._uid" class="log-line">
           <span style="color: var(--text-muted)">{{ ts(l.ts) }}</span>
           <span :class="'lv-' + l.level">[{{ l.level }}]</span>
-          <span class="mod">{{ l.module }}</span>
+          <span class="mod">{{ moduleLabel(l.module) }}</span>
           <span>{{ l.message }}</span>
         </div>
       </div>
@@ -140,12 +140,30 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, defineAsyncComponent, h, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { api, fmtSize, fmtTime, statusLabel, statusTagType } from '../api'
 import { usePolling } from '../composables/usePolling'
-import OverviewCards from '../components/dashboard/OverviewCards.vue'
 import RiskCooldownCard from '../components/dashboard/RiskCooldownCard.vue'
-import TrendChart from '../components/dashboard/TrendChart.vue'
+
+// ECharts 体积较大：异步拆包加载，并提供轻量骨架避免图表面板加载期间留白
+const OverviewSkeleton = {
+  render: () => h('div', {
+    class: 'page-card',
+    style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px',
+  }, [0, 1].map((i) => h('div', {
+    key: i,
+    class: 'el-card',
+    style: 'padding:18px 20px;border-radius:var(--r-lg,14px)',
+  }, [
+    h('div', { style: 'height:132px;border-radius:10px;background:var(--el-fill-color-light,rgba(148,163,184,0.12))' }),
+  ]))),
+}
+const OverviewCards = defineAsyncComponent({
+  loader: () => import('../components/dashboard/OverviewCards.vue'),
+  delay: 0,
+  loadingComponent: OverviewSkeleton,
+})
+const TrendChart = defineAsyncComponent(() => import('../components/dashboard/TrendChart.vue'))
 
 const stats = ref({})
 const space = ref({ total: 0, use: 0, free: 0, ratio: 0 })
@@ -159,16 +177,16 @@ const logBox = ref(null)
 // ---- 模块筛选：从日志流中出现过的 module 动态收集 ----
 const MODULE_LABELS = {
   system: '系统',
-  transfer: '转存',
+  transfer: '频道转存',
   polling: '网页轮询',
   userbot: 'TG 客户端',
   pipeline: '消息处理',
   resolver: '链接解析',
   backfill: '缺口补漏',
-  subscribe: '追剧订阅',
+  subscribe: '订阅追剧',
   offline: '云下载',
   115: '115 网盘',
-  auto_move: '归档整理',
+  auto_move: '分流归档',
   organize: '目录整理',
   scrape: '媒体刮削',
   strm: 'STRM / Emby',
@@ -177,12 +195,13 @@ const MODULE_LABELS = {
   rules: '匹配规则',
   blacklist: '黑名单',
   channels: '频道管理',
+  health: '健康监控',
   database: '数据库',
   wizard: '初始化向导',
   backup: '备份恢复',
   webdav: 'WebDAV',
   notify: '消息通知',
-  auth: '登录鉴权',
+  auth: '账号安全',
 }
 const moduleLabel = (m) => MODULE_LABELS[m] || m
 const modFilter = ref('')
@@ -224,7 +243,7 @@ const cards = computed(() => {
       icon: 'CircleClose',
       badge: fail > 0 ? '需关注' : '运行平稳',
       badgeTone: fail > 0 ? 'is-danger' : 'is-ok',
-      to: '/transfers?status=failed',
+      to: '/transfers?status=failed,blocked',
     },
     {
       label: '今日限额',
@@ -440,7 +459,7 @@ html.dark .stat-badge.is-info { color: #8cb3fa; background: rgba(37, 107, 245, .
 }
 .stat-value {
   font-size: var(--fs-stat); font-weight: 700; letter-spacing: -.2px; line-height: 1.15;
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: tabular-nums; white-space: nowrap;
 }
 .stat-denom {
   font-size: 14px;
@@ -452,6 +471,7 @@ html.dark .stat-badge.is-info { color: #8cb3fa; background: rgba(37, 107, 245, .
   font-size: var(--fs-caption);
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .stat-bar-track {
   margin-top: 10px;
@@ -468,7 +488,7 @@ html.dark .stat-badge.is-info { color: #8cb3fa; background: rgba(37, 107, 245, .
 .module-chips { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
 .m-chip {
   padding: 3px 12px; border-radius: 6px; font-size: var(--fs-caption); cursor: pointer; user-select: none;
-  border: 1px solid var(--saas-line); color: var(--saas-text-sub);
+  border: 1px solid var(--saas-line); color: var(--saas-text-sub); white-space: nowrap;
   background: var(--glass-bg-strong); transition: all .15s ease;
 }
 .m-chip:hover { border-color: var(--el-color-primary); background: var(--saas-hover); color: var(--el-color-primary); }

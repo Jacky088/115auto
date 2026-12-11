@@ -106,7 +106,7 @@ function loadFromFirst() {
 async function undoOne(row) {
   if (!await confirmAction({
     title: '确定撤销该条目录整理？',
-    message: `将把「${row.dest_name || row.orig_name}」移回原目录「${row.orig_path}」。`,
+    message: `将把「${row.dest_name || row.orig_name}」还原为原名「${row.orig_name}」并移回原路径「${row.orig_path}」。`,
     confirmText: '撤销并移回',
     danger: true,
   })) return

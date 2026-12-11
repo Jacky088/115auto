@@ -81,10 +81,10 @@
 
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { api, errMsg, saveOk } from '../../api'
 import { useUnsavedGuard } from '../../composables/unsavedGuard'
-import { confirmAction } from '../../composables/confirmDialog'
+import { alertWarning, confirmAction } from '../../composables/confirmDialog'
 import DirPicker from '../DirPicker.vue'
 
 const emit = defineEmits(['saved'])
@@ -115,14 +115,15 @@ const dirError = (p) => {
   return ''
 }
 
-const onUnclassifiedChange = (val) => {
+const onUnclassifiedChange = async (val) => {
   const err = dirError(val)
   if (err) {
-    ElMessageBox.alert(err, '目录格式有误', {
-      type: 'warning',
-      confirmButtonText: '重新输入',
-      callback: () => { unclassifiedAction.value = unclassifiedSaved },
+    await alertWarning({
+      title: '目录格式有误',
+      message: err,
+      confirmText: '重新输入',
     })
+    unclassifiedAction.value = unclassifiedSaved
     return
   }
   dirtyRoutes.value = true

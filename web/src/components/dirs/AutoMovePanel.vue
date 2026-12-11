@@ -6,34 +6,25 @@
       <div class="organize-header-toolbar">
         <div class="header-left">
           <span class="organize-main-title">定时自动归档分流</span>
-          <el-tooltip
-            :disabled="systemRunning"
-            content="系统未运行，请先点击顶栏「开始运行」"
-            placement="top"
-          >
-            <span>
-              <el-switch
-                v-model="computedAutoMoveEnabled"
-                :disabled="!systemRunning"
-                class="organize-master-switch"
-                active-text="功能已开启"
-                inactive-text="功能已关闭"
-                inline-prompt
-                @change="onToggleAutoMove"
-              />
-            </span>
-          </el-tooltip>
+          <el-switch
+            v-model="moveSettings.auto_move_enabled"
+            class="organize-master-switch"
+            active-text="功能已开启"
+            inactive-text="功能已关闭"
+            inline-prompt
+            @change="onToggleAutoMove"
+          />
         </div>
         <div class="header-actions">
           <el-tooltip
-            :disabled="systemRunning && computedAutoMoveEnabled && !isMediaMutexActive"
-            :content="!systemRunning ? '系统处于停止状态，请先在顶栏点击「开始运行」' : (isMediaMutexActive ? `当前正在执行「${({ organize: '目录整理', scrape: '媒体刮削', strm: 'STRM 生成', dedupe: '重复清理' }[activeMode] || '独占任务')}」，请稍后再试` : '定时自动归档分流功能当前为关闭状态，请先开启左侧总开关')"
+            :disabled="systemRunning && !!moveSettings.auto_move_enabled && !isMediaMutexActive && gateState === 'idle'"
+            :content="!systemRunning ? '系统处于停止状态，请先在顶栏点击「开始运行」' : (gateState !== 'idle' && !isMediaMutexActive ? '当前正在执行自动归档分流，请等待完成' : (isMediaMutexActive ? `当前正在执行「${({ organize: '目录整理', scrape: '媒体刮削', strm: 'STRM 生成', dedupe: '重复清理' }[activeMode] || '独占任务')}」，请稍后再试` : '定时自动归档分流功能当前为关闭状态，请先开启左侧总开关'))"
             placement="top"
           >
             <span>
               <el-button
                 type="primary"
-                :disabled="!systemRunning || !computedAutoMoveEnabled || isMediaMutexActive || gateState !== 'idle'"
+                :disabled="!systemRunning || !moveSettings.auto_move_enabled || isMediaMutexActive || gateState !== 'idle'"
                 :loading="runningMove"
                 @click="runAutoMoveNow"
               >
@@ -45,6 +36,15 @@
         </div>
       </div>
     </template>
+
+    <el-alert
+      v-if="!systemRunning"
+      type="warning"
+      show-icon
+      :closable="false"
+      style="margin-bottom: 14px"
+      title="系统未运行，自动归档仅保留开关与规则配置、暂停定时触发，请先点击顶栏「开始运行」"
+    />
 
     <el-alert
       v-if="isMediaMutexActive"
@@ -62,7 +62,7 @@
       <div class="notice-body">
         <div class="notice-title">自动归档规则说明与风控保护</div>
         <div class="notice-desc">
-          按规则顺序<strong>仅移动正片视频（不移动文件夹）</strong>，默认需文件名含<strong>汉字</strong>且<strong>匹配剧名</strong>（如 <code>折月亮.S01E12.mkv</code> 移动，<code>1.mp4</code> 不移动）。执行期间会<strong>自动暂停转存</strong>以防风控，完成后自动恢复。
+          按规则顺序<strong>仅移动正片视频与匹配字幕（不移动文件夹；云下载模式仅移正片视频）</strong>，默认需文件名含<strong>汉字</strong>且<strong>匹配剧名</strong>（如 <code>折月亮.S01E12.mkv</code> 移动，<code>1.mp4</code> 不移动）。执行期间会<strong>自动暂停转存</strong>以防风控，完成后自动恢复。
         </div>
       </div>
     </div>
@@ -91,21 +91,23 @@
               placement="top"
             >
               <div class="capsule-toggle">
-                <div
+                <button
+                  type="button"
                   class="capsule-seg"
                   :class="{ 'is-active': moveSettings.auto_move_mode === 'library' }"
                   @click="changeMoveMode('library')"
                 >
                   总库智能分流
-                </div>
+                </button>
                 <div class="capsule-divider"></div>
-                <div
+                <button
+                  type="button"
                   class="capsule-seg"
                   :class="{ 'is-active': moveSettings.auto_move_mode === 'exact' }"
                   @click="changeMoveMode('exact')"
                 >
                   一对一精确匹配
-                </div>
+                </button>
               </div>
             </el-tooltip>
           </div>
@@ -181,21 +183,23 @@
               placement="top"
             >
               <div class="capsule-toggle">
-                <div
+                <button
+                  type="button"
                   class="capsule-seg"
                   :class="{ 'is-active': moveSettings.auto_move_schedule_type === 'interval' }"
                   @click="changeScheduleType('interval')"
                 >
                   固定间隔轮询
-                </div>
+                </button>
                 <div class="capsule-divider"></div>
-                <div
+                <button
+                  type="button"
                   class="capsule-seg"
                   :class="{ 'is-active': moveSettings.auto_move_schedule_type === 'fixed_times' }"
                   @click="changeScheduleType('fixed_times')"
                 >
                   每天固定时间点
-                </div>
+                </button>
               </div>
             </el-tooltip>
           </div>
@@ -261,7 +265,7 @@
         <div v-if="nextRuns && nextRuns.length" class="prediction-box">
           <div class="prediction-header">
             <el-icon style="color: var(--el-color-primary)"><Calendar /></el-icon>
-            <span>{{ moveSettings.auto_move_enabled ? '接下来 2 天（48 小时）预计开启时间点：' : '按当前设定（总开关开启后生效）预计时间点：' }}</span>
+            <span>{{ !moveSettings.auto_move_enabled ? '按当前设定（总开关开启后生效）预计时间点：' : (systemRunning ? '接下来 2 天（48 小时）预计开启时间点：' : '定时已开启（点击顶栏「开始运行」后按下列时间点执行）：') }}</span>
           </div>
           <div class="prediction-tags">
             <el-tag
@@ -330,7 +334,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api, errMsg, saveOk } from '../../api'
 import { usePolling } from '../../composables/usePolling'
@@ -374,22 +378,7 @@ const runningMove = ref(false)
 const dialogVisible = ref(false)
 const cloudDirs = ref([])
 
-const computedAutoMoveEnabled = computed({
-  get() {
-    return systemRunning.value ? !!moveSettings.value.auto_move_enabled : false
-  },
-  set(val) {
-    if (!systemRunning.value) return
-    moveSettings.value.auto_move_enabled = val
-  }
-})
-
 const onToggleAutoMove = () => {
-  if (!systemRunning.value) {
-    alertWarning({ title: '系统未运行', message: '系统当前处于停止状态，请先在顶栏点击「开始运行」开启系统！' })
-    moveSettings.value.auto_move_enabled = false
-    return
-  }
   if (moveSettings.value.auto_move_enabled) {
     if (moveSettings.value.auto_move_schedule_type === 'fixed_times') {
       const ft = moveSettings.value.auto_move_fixed_times || []
@@ -415,9 +404,7 @@ const checkSysState = async () => {
     const running = !!data.running
     const prev = systemRunning.value
     systemRunning.value = running
-    if (!running) {
-      moveSettings.value.auto_move_enabled = false
-    } else if (!prev) {
+    if (running && !prev) {
       loadAutoMove()
     }
   } catch {}
@@ -426,20 +413,11 @@ const checkSysState = async () => {
 // 系统运行状态的轻量轮询（3 秒），页面不可见时自动暂停
 const sysPoll = usePolling(checkSysState, 3000)
 
-watch(systemRunning, (isRunning) => {
-  if (!isRunning) {
-    moveSettings.value.auto_move_enabled = false
-  }
-})
-
 const loadAutoMove = async () => {
   try {
     const { data } = await api.get('/api/auto-move/rules')
     if (data.system_running !== undefined) {
       systemRunning.value = !!data.system_running
-      if (!systemRunning.value) {
-        moveSettings.value.auto_move_enabled = false
-      }
     }
     moveRules.value = data.rules || []
     cloudDirs.value = data.cloud_dirs || []
@@ -559,10 +537,6 @@ const changeScheduleType = (type) => {
 const saveMoveSettings = async () => {
   try {
     const payload = { ...moveSettings.value }
-    // 系统停止时避免传入 auto_move_enabled: true 触发后端拒绝
-    if (!systemRunning.value && payload.auto_move_enabled) {
-      delete payload.auto_move_enabled
-    }
     const { data } = await api.put('/api/auto-move/settings', payload)
     if (data && data.next_runs) {
       nextRuns.value = data.next_runs

@@ -266,10 +266,10 @@ const needLogin = computed(() => !!loginErr.value && !dirs.value.length)
 .dp-crumb.current { color: var(--saas-text-main); font-weight: 600; cursor: default; }
 .dp-sep { color: var(--saas-text-sub); }
 .dp-toolbar {
-  display: flex; align-items: center; gap: 8px; margin-top: 10px;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 10px;
 }
-.dp-search { flex: 1; min-width: 0; }
-.dp-sort { width: 158px; flex: none; }
+.dp-search { flex: 1; min-width: 160px; }
+.dp-sort { width: 158px; flex: none; max-width: 100%; }
 .dp-list {
   margin-top: 8px; max-height: 320px; overflow-y: auto;
   border: 1px solid var(--saas-line); border-radius: 8px; min-height: 140px;

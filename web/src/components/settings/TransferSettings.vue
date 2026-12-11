@@ -40,7 +40,7 @@
           </div>
         </div>
         <div v-if="!f.enable_share_transfer" class="tip-box is-warn mt8" style="width: 100%">
-          ⚠️ 「分享追更」需先在上方开启「115 分享转存」总开关后方可启用。
+          ⚠️ 「分享追更」与「按文件名去重」需先在上方开启「115 分享转存」总开关后方可启用。
         </div>
       </el-form-item>
     </div>
@@ -170,7 +170,27 @@
             :step="0.1"
             :precision="1"
           />
-          <span class="tip range-tip">单位 GB；低于此值的分享视为广告并自动跳过，0 表示关闭</span>
+          <span class="tip range-tip">单位 GB；低于此值的分享视为广告并拦截（可在「匹配规则 → 黑名单命中记录」复核放行），0 表示关闭</span>
+        </div>
+      </el-form-item>
+
+      <el-form-item>
+        <template #label>
+          <span>云下载正片最小体积</span>
+          <el-tooltip placement="top" effect="dark" content="115 云下载显示完成后，将实际核查目录（含剧集子目录）内是否存在达到此体积的有效视频；若仅下到几百 KB 广告文件则判为失败并提醒（保留目录不自动删除），0 表示关闭实检。">
+            <el-icon class="info-tip-icon" :size="14" tabindex="0"><InfoFilled /></el-icon>
+          </el-tooltip>
+        </template>
+        <div class="range-row">
+          <el-input-number
+            v-model="f.offline_min_valid_mb"
+            :min="0"
+            :max="10240"
+            :step="10"
+            :step-strictly="true"
+            :precision="0"
+          />
+          <span class="tip range-tip">MB；默认 50 MB，电影与剧集/动漫单集通用，0 表示关闭</span>
         </div>
       </el-form-item>
 
@@ -205,6 +225,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
+import { InfoFilled } from '@element-plus/icons-vue'
 import { api, errMsg, saveOk, SECRET_MASK } from '../../api'
 import { useCooldown } from '../../composables/useCooldown'
 

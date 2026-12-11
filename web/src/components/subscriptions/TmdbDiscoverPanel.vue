@@ -50,7 +50,7 @@
           autocomplete="new-password"
           type="password"
           show-password
-          :placeholder="tmdbKey ? '输入新 Key（留空不修改）' : 'TMDB API Key (v3)，可在 themoviedb.org 免费申请'"
+          :placeholder="tmdbKey ? '输入新 TMDB API Key（不修改请点右侧「取消」）' : 'TMDB API Key (v3)，可在 themoviedb.org 免费申请'"
           class="tmdb-key-input"
           clearable
         />

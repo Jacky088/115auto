@@ -18,7 +18,7 @@
               @update:model-value="toggleChannel('tgbot', $event)"
             />
             <span class="tip">
-              Telegram Bot
+              Telegram Bot（JSON 业务数据）
               <span v-if="!hasTgBot" class="warn-text">（未配置，请先在「消息通知」设置）</span>
             </span>
           </div>
@@ -33,7 +33,7 @@
                 :disabled="!f.auto_backup_enabled || !davReady"
                 @update:model-value="toggleChannel('webdav', $event)"
               />
-              <span class="tip">WebDAV 云端</span>
+              <span class="tip">WebDAV 云端（整机包 ZIP：瘦身库 + .nfo）</span>
             </div>
           </el-tooltip>
           <div class="switch-row">
@@ -42,7 +42,7 @@
               :disabled="!f.auto_backup_enabled"
               @update:model-value="toggleChannel('local', $event)"
             />
-            <span class="tip">本地存储（服务器 data/backups/ 目录）</span>
+            <span class="tip">本地存储（JSON.GZ，服务器 data/backups/ 目录）</span>
           </div>
         </div>
       </el-form-item>
@@ -119,8 +119,34 @@
               </el-button>
             </div>
             <div class="channel-desc">
-              备份文件将按设定的周期自动生成迁移包并上传至已配置的 WebDAV 目录，并按策略自动轮转旧备份。<br />
+              备份文件将按设定的周期自动生成整机迁移包并上传至已配置的 WebDAV 目录，并按策略自动轮转旧备份。<br />
+              <b>固定策略：</b>固定打包为「瘦身数据库 + 仅 .nfo」（不含海报大图与敏感凭据），不受右侧手动迁移包档位影响。<br />
               <b>恢复方式：</b>点击右侧「从 WebDAV 恢复历史备份」即可在线拉取远端历史备份包并执行覆盖还原。
+            </div>
+            <div class="channel-retention-row">
+              <span class="channel-retention-label">自动清理：</span>
+              <span>定时备份保留最近</span>
+              <el-input-number
+                v-model="davKeepDraft"
+                :min="1"
+                :max="100"
+                :step="1"
+                :step-strictly="true"
+                :precision="0"
+                size="small"
+                :disabled="!davReady"
+              />
+              <span>份（默认 10，仅清理 <code>auto/</code>）</span>
+              <el-button
+                type="primary"
+                plain
+                size="small"
+                :disabled="!davReady || davKeepDraft === davSavedKeep"
+                :loading="davSavingKeep"
+                @click="applyDavKeepCount"
+              >
+                保存
+              </el-button>
             </div>
           </div>
 
@@ -168,7 +194,7 @@
             style="display: none"
             @change="onRestoreFile"
           />
-          <el-button @click="restoreInput?.click()">选择备份文件（JSON / GZ）</el-button>
+          <el-button @click="restoreInput?.click()">选择备份文件（JSON / GZ / ZIP）</el-button>
           <el-button
             type="danger"
             plain
@@ -184,7 +210,7 @@
         </div>
         <div class="tip" style="width: 100%">
           支持网页导出的 <code>.json</code> 与 TG 自动备份的 <code>.json.gz</code>（及 <code>.zip</code>），将<b class="warn-text">整体覆盖</b>上述全部业务数据
-          （登录密码与通知密钥保留不变；新版备份可恢复待刮削/跳过任务，旧版备份会清空旧刮削队列，恢复后系统回到停止状态）。也可把备份文件私聊发给 Bot，回复 <code>/restore confirm</code> 恢复
+          （本机登录密码、各类密钥凭据及 115/TG 登录态保留不变；新版备份可恢复待刮削/跳过任务，旧版备份会清空旧刮削队列，恢复后系统回到停止状态）。也可把备份文件私聊发给 Bot，回复 <code>/restore confirm</code> 恢复
         </div>
       </el-form-item>
     </div>
@@ -207,6 +233,7 @@
       :restore-credentials="!!f.bundle_restore_credentials"
       :restore-meta="f.bundle_restore_meta !== false"
       @status-changed="onDavStatusChanged"
+      @keep-count-changed="onDavKeepChanged"
       @backup-done="bundleCardRef?.loadBundleEstimate()"
     />
 
@@ -237,7 +264,26 @@ const webdavRef = ref(null)
 const bundleCardRef = ref(null)
 const localRestoreVisible = ref(false)
 const davReady = computed(() => !!webdavRef.value?.davReady)
+const davKeepDraft = ref(10)
+const davSavedKeep = ref(10)
+const davSavingKeep = ref(false)
 const hasTgBot = computed(() => !!(props.f.notify_token && props.f.notify_chat_id))
+
+const onDavKeepChanged = (val) => {
+  const n = Number(val) || 10
+  davSavedKeep.value = n
+  davKeepDraft.value = n
+}
+
+const applyDavKeepCount = async () => {
+  if (!webdavRef.value?.saveKeepCount) return
+  davSavingKeep.value = true
+  try {
+    await webdavRef.value.saveKeepCount(davKeepDraft.value)
+  } finally {
+    davSavingKeep.value = false
+  }
+}
 
 const onEnabledChange = () => {
   emit('dirty')
@@ -286,8 +332,8 @@ const onRestoreFile = (ev) => {
   const file = ev.target.files?.[0]
   restoreFile.value = null
   if (!file) return
-  if (file.size > 20 * 1024 * 1024) {
-    ElMessage.error('文件超过 20MB 上限，无法作为备份导入')
+  if (file.size > 64 * 1024 * 1024) {
+    alertWarning({ title: '备份文件过大', message: '文件超过 64MB 上限，无法作为备份导入' })
     return
   }
   restoreFile.value = file
@@ -368,7 +414,7 @@ const doRestore = async () => {
       message: (
         `备份导出于 ${summary.exported_at || '未知时间'}（${kb} KB），包含：` +
         `设置 ${summary.settings || 0} 项、${fmtBackupCounts(summary)}。\n\n` +
-        `恢复将覆盖当前全部业务数据（登录密码与通知密钥不变；新版备份含待刮削任务，旧版备份会清空现有队列）。恢复后系统将回到停止状态。`
+        `恢复将覆盖当前全部业务数据（本机登录密码、各类密钥凭据及 115/TG 登录态保持不变；新版备份含待刮削任务，旧版备份会清空现有队列）。恢复后系统将回到停止状态。`
       ),
       confirmText: '覆盖恢复',
       cancelText: '取消',
@@ -442,5 +488,22 @@ defineExpose({
   font-size: 12px;
   color: var(--text-muted, #6b7a99);
   line-height: 1.6;
+}
+
+.channel-retention-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--saas-line, rgba(0, 0, 0, 0.08));
+  font-size: 12px;
+  color: var(--text-muted, #6b7a99);
+}
+
+.channel-retention-label {
+  font-weight: 600;
+  color: var(--saas-text-main, #1e2a44);
 }
 </style>

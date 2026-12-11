@@ -8,7 +8,7 @@
   >
     <div class="mb12 meta-hint">
       待绑定文件：<b>{{ dialog.task?.orig_name }}</b>
-      <template v-if="dialog.mode === 'rebind'">（确认改绑后将迁移 115 目录文件、清理旧元数据并重建 NFO/海报/STRM）</template>
+      <template v-if="dialog.mode === 'rebind'">（确认改绑后将迁移 115 目录文件、清理旧元数据并重建 NFO/海报，若开启 STRM 自动增量生成则同步重建 .strm）</template>
       <template v-else>（选定后移入「待提交执行」，需点「提交队列」才执行）</template>
     </div>
     <div class="manual-search-bar mb12">

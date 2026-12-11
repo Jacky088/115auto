@@ -27,25 +27,75 @@ const routes = [
 
 const router = createRouter({ history: createWebHashHistory(), routes })
 
-// 向导完成状态缓存：完成后不再每次切页都等 /api/wizard/status 返回才渲染
-// （每次导航同步等接口是「切换菜单偶发卡顿」的原因之一）
+// 向导完成状态缓存：完成后不再每次切页或强刷都等 /api/wizard/status 返回才渲染
+const WIZARD_DONE_KEY = 'sa_wizard_done'
 let wizardDone = null  // null=未检查
-export function resetWizardCache() { wizardDone = null }
+let wizardVerified = false
+
+function readWizardCache() {
+  if (wizardDone === true) return true
+  try {
+    if (localStorage.getItem(WIZARD_DONE_KEY) === '1') {
+      wizardDone = true
+      return true
+    }
+  } catch { /* 隐私模式禁用 localStorage 时仅使用内存缓存 */ }
+  return false
+}
+
+function writeWizardCache(val) {
+  wizardDone = val
+  try {
+    if (val === true) localStorage.setItem(WIZARD_DONE_KEY, '1')
+    else localStorage.removeItem(WIZARD_DONE_KEY)
+  } catch { /* ignore */ }
+}
+
+export function resetWizardCache() {
+  wizardVerified = false
+  writeWizardCache(null)
+}
 
 router.beforeEach(async (to) => {
   if (to.meta.public) return true
   // 登录态凭证在 HttpOnly Cookie 中（JS 不可读）：本地只存非敏感的「已登录」标记用于快速拦截；
   // 标记存在但 Cookie 已过期时，由 api.js 的 401 拦截器兜底跳转登录页
   if (!isLoggedInFlag()) return '/login'
-  // 首次使用 → 引导向导（未完成时每次导航都复查，完成后走缓存不再请求）
-  if (to.path !== '/setup' && wizardDone !== true) {
+  // 首次使用 → 引导向导：命中本地缓存时立即放行渲染，并在后台静默核验一次服务端状态
+  if (to.path !== '/setup') {
+    if (readWizardCache()) {
+      if (!wizardVerified) {
+        wizardVerified = true
+        api.get('/api/wizard/status').then(({ data }) => {
+          if (!data?.completed) {
+            resetWizardCache()
+            if (router.currentRoute.value.path !== '/setup') router.replace('/setup')
+          }
+        }).catch(() => { wizardVerified = false })
+      }
+      return true
+    }
     try {
       const { data } = await api.get('/api/wizard/status')
-      wizardDone = !!data.completed
+      writeWizardCache(!!data.completed)
+      wizardVerified = true
       if (!wizardDone) return '/setup'
     } catch { /* 网络错误放行，由页面自行提示 */ }
   }
   return true
+})
+
+router.onError((err) => {
+  const msg = String(err?.message || err || '')
+  if (!/Loading chunk|Failed to fetch dynamically imported module|Importing a module script failed|Unable to preload CSS/i.test(msg)) {
+    return
+  }
+  const key = 'sa_chunk_reload_at'
+  const last = Number(sessionStorage.getItem(key) || 0)
+  if (Date.now() - last > 10000) {
+    sessionStorage.setItem(key, String(Date.now()))
+    location.reload()
+  }
 })
 
 export default router

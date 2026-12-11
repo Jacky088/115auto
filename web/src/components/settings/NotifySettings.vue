@@ -6,7 +6,7 @@
       <el-form-item label="转存结果通知">
         <div class="switch-row">
           <el-switch v-model="f.notify_transfer_success" />
-          <span class="tip">转存成功/失败、云下载提交/完成/失败都会推送通知（TG / Bark / PushPlus / ntfy，含具体原因）</span>
+          <span class="tip">转存成功/失败、云下载提交/完成/失败都会推送通知（TG / Bark / PushPlus / ntfy / Webhook，含具体原因）</span>
         </div>
       </el-form-item>
       <el-form-item label="TG 推送">
@@ -78,7 +78,7 @@
           </el-tooltip>
         </div>
         <div class="tip" style="width: 100%">
-          开启后每天定时把当日转存汇总推送到已配置的通知渠道（TG / Bark / PushPlus / ntfy）；
+          开启后每天定时把当日转存汇总推送到已配置的通知渠道（TG / Bark / PushPlus / ntfy / Webhook）；
           「立即推送一次」用与定时推送完全相同的内容验证渠道是否可达
         </div>
       </el-form-item>
@@ -229,7 +229,14 @@
                 <el-option label="钉钉机器人" value="dingtalk" />
                 <el-option label="自定义 JSON" value="custom" />
               </el-select>
-              <el-input v-model="wf.url" placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..." style="flex: 1; min-width: 240px" />
+              <el-input
+                v-model="wf.url"
+                type="password"
+                autocomplete="new-password"
+                show-password
+                placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..."
+                style="flex: 1; min-width: 240px"
+              />
             </div>
             <el-input
               v-if="wf.preset === 'custom'"
@@ -324,7 +331,7 @@ const openNotify = () => { nf.token = ''; nf.chat_id = props.f.notify_chat_id ||
 const resetNotify = () => { nf.token = ''; nf.chat_id = props.f.notify_chat_id || '' }
 const saveNotify = async () => {
   if (!nf.token.trim() || !nf.chat_id.trim()) {
-    ElMessage.error('请完整填写 Bot Token 和 Chat ID')
+    await alertWarning({ title: '请完善输入', message: '请完整填写 Bot Token 和 Chat ID' })
     throw new Error('invalid')
   }
   try {
@@ -342,11 +349,10 @@ const resetBark = () => { bf.url = '' }
 const saveBark = async () => {
   const url = bf.url.trim()
   if (!url) {
-    ElMessage.error('请填写 Bark 推送 URL')
+    await alertWarning({ title: '请完善输入', message: '请填写 Bark 推送 URL' })
     throw new Error('invalid')
   }
   if (!isValidHttpUrl(url)) {
-    bf.url = ''
     await alertWarning({ title: 'Bark 地址不合规', message: '请填写有效的 http:// 或 https:// Bark 推送地址。' })
     throw new Error('invalid')
   }
@@ -364,7 +370,7 @@ const openPushPlus = () => { pf.token = ''; pf.topic = props.f.pushplus_topic ||
 const resetPushPlus = () => { pf.token = ''; pf.topic = props.f.pushplus_topic || '' }
 const savePushPlus = async () => {
   if (!pf.token.trim()) {
-    ElMessage.error('请填写 PushPlus Token')
+    await alertWarning({ title: '请完善输入', message: '请填写 PushPlus Token' })
     throw new Error('invalid')
   }
   try {
@@ -382,11 +388,10 @@ const resetNtfy = () => { tf.url = ''; tf.token = '' }
 const saveNtfy = async () => {
   const url = tf.url.trim()
   if (!url) {
-    ElMessage.error('请填写 ntfy 主题 URL')
+    await alertWarning({ title: '请完善输入', message: '请填写 ntfy 主题 URL' })
     throw new Error('invalid')
   }
   if (!isValidHttpUrl(url)) {
-    tf.url = ''
     await alertWarning({ title: 'ntfy 地址不合规', message: '请填写有效的 http:// 或 https:// ntfy 主题地址。' })
     throw new Error('invalid')
   }
@@ -413,11 +418,10 @@ const resetWebhook = openWebhook
 const saveWebhook = async () => {
   const url = wf.url.trim()
   if (!url) {
-    ElMessage.error('请填写 Webhook 地址')
+    await alertWarning({ title: '请完善输入', message: '请填写 Webhook 地址' })
     throw new Error('invalid')
   }
   if (!isValidHttpUrl(url)) {
-    wf.url = ''
     await alertWarning({ title: 'Webhook 地址不合规', message: '请填写有效的 http:// 或 https:// Webhook 地址。' })
     throw new Error('invalid')
   }
@@ -426,8 +430,7 @@ const saveWebhook = async () => {
     try {
       JSON.parse(tpl.replace(/\{\{(title|message)\}\}/g, 'test'))
     } catch {
-      wf.template = ''
-      ElMessage.error('自定义 JSON 模板格式不合法，请检查括号与引号')
+      await alertWarning({ title: 'JSON 模板不合法', message: '自定义 JSON 模板格式不合法，请检查括号与引号。' })
       throw new Error('invalid')
     }
   }

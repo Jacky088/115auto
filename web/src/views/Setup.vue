@@ -46,7 +46,7 @@
           </el-radio>
           <el-radio value="userbot" size="large" border style="display: block; margin: 10px 0; height: auto; padding: 12px">
             <b>Userbot 账号监听</b><br />
-            <span style="color: var(--text-muted); font-size: var(--fs-caption)">实时、支持私密频道；需要 TG api_id/api_hash，建议用小号</span>
+            <span style="color: var(--text-muted); font-size: var(--fs-caption)">实时、支持私密频道；需要 TG API ID / API Hash，建议用小号</span>
           </el-radio>
           <el-radio value="both" size="large" border style="display: block; margin: 10px 0; height: auto; padding: 12px">
             <b>两者都启用</b>
@@ -126,7 +126,7 @@
         <el-result icon="success" title="配置完成"
                    sub-title="默认分类规则和黑名单已就绪。启动前请确认下方就绪检查全部通过。">
           <template #extra>
-            <div class="btn-stack" style="align-items: stretch; min-width: 300px">
+            <div class="btn-stack" style="align-items: stretch; width: min(100%, 420px)">
               <!-- 就绪检查清单：全部通过才能点「运行」（服务端同样强制校验） -->
               <div v-loading="ready.loading" class="ready-box">
                 <div class="ready-item">
@@ -149,7 +149,7 @@
                   <el-icon :size="16" :class="ready.data?.userbot_ok ? 'ok' : 'bad'">
                     <CircleCheckFilled v-if="ready.data?.userbot_ok" /><CircleCloseFilled v-else />
                   </el-icon>
-                  <span>Userbot 已连接（监控的均为私密频道）</span>
+                  <span>Userbot 已连接（监控的均为 Userbot 频道）</span>
                   <el-button v-if="!ready.data?.userbot_ok" text type="primary" size="small"
                              @click="step = 1">去连接 →</el-button>
                 </div>
@@ -180,7 +180,7 @@
 <script setup>
 import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { api, errMsg } from '../api'
 import { alertWarning, confirmAction } from '../composables/confirmDialog'
 import { resetWizardCache } from '../router'
@@ -365,11 +365,10 @@ const addChannels = async () => {
       }
     }
     if (fails.length) {
-      ElMessageBox.alert(
-        `以下频道未通过访问校验，请修正后重试：\n\n${fails.join('\n')}`,
-        '频道添加失败',
-        { confirmButtonText: '知道了', type: 'error' },
-      ).catch(() => {})
+      alertWarning({
+        title: '频道添加失败',
+        message: `以下频道未通过访问校验，请修正后重试：\n\n${fails.join('\n')}`,
+      })
       return
     }
     ElMessage.success(`已添加 ${ok} 个频道`)

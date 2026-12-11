@@ -340,14 +340,18 @@ html.dark .settings-page .tip-box--warn {
 
 .settings-page .backup-channel-switches .switch-row {
   width: auto;
+  max-width: 100%;
   display: inline-flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
   min-height: 28px;
 }
 
 .settings-page .backup-channel-switches .switch-row .tip {
-  flex: none;
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: normal;
+  word-break: break-word;
   line-height: 1.5;
 }
 
@@ -501,6 +505,7 @@ html.dark .settings-page .tip-box--warn {
   font-size: var(--fs-caption);
   font-weight: 600;
   color: var(--saas-text-main);
+  white-space: nowrap;
 }
 
 .settings-page .bundle-metrics {
@@ -523,6 +528,7 @@ html.dark .settings-page .tip-box--warn {
 .settings-page .bm-label {
   font-size: 11.5px;
   color: var(--text-muted);
+  white-space: nowrap;
 }
 
 .settings-page .bm-value {
@@ -635,6 +641,15 @@ html.dark .settings-page .tip-box--warn {
 .settings-page .dav-last-backup {
   margin-top: 6px;
   overflow-wrap: anywhere;
+}
+
+.settings-page .dav-keep-row {
+  gap: 8px;
+}
+
+.settings-page .dav-inline-text {
+  font-size: 12px;
+  color: var(--text-muted);
 }
 
 .settings-page .dav-url-input {

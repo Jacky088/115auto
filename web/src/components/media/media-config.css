@@ -1,0 +1,226 @@
+/* 媒体中心：定时调度卡片与「策略与设置」双列瀑布流样式（从 media.css 拆分） */
+
+/* 定时计划调度卡片（参考 Dirs.vue 统一规范） */
+.media-page .schedule-schedule-card {
+  background: var(--el-bg-color, #ffffff);
+  border: 1px solid var(--el-border-color-lighter, #ebeef5);
+  border-radius: 8px;
+  padding: 14px 16px;
+  margin-top: 10px;
+}
+.media-page .schedule-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.media-page .schedule-card-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-body);
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+}
+.media-page .schedule-risk-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--fs-caption);
+  font-weight: 500;
+  color: #d97706;
+  background: rgba(217, 119, 6, 0.08);
+  padding: 2px 8px;
+  border-radius: var(--r-md);
+  border: 1px solid rgba(217, 119, 6, 0.2);
+}
+.media-page .schedule-risk-note {
+  font-size: var(--fs-caption);
+  color: var(--text-warn, #d97706);
+  background: rgba(217, 119, 6, 0.08);
+  border: 1px dashed rgba(217, 119, 6, 0.28);
+  border-radius: var(--r-sm);
+  padding: 6px 10px;
+  margin-top: 4px;
+  margin-bottom: 12px;
+  line-height: 1.5;
+}
+.media-page .schedule-mutex-note {
+  font-size: var(--fs-caption);
+  color: var(--saas-text-sub);
+  background: rgba(37, 107, 245, 0.05);
+  border: 1px dashed rgba(37, 107, 245, 0.22);
+  border-radius: var(--r-sm);
+  padding: 6px 10px;
+  line-height: 1.5;
+}
+html.dark .media-page .schedule-mutex-note {
+  color: #8cb3fa;
+  background: rgba(37, 107, 245, 0.08);
+  border-color: rgba(37, 107, 245, 0.28);
+}
+.media-page .config-form-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.media-page .config-label {
+  font-size: var(--fs-caption);
+  font-weight: 600;
+  color: var(--saas-text-main);
+  min-width: 78px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+}
+.media-page .config-label::before {
+  content: "";
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--el-color-primary);
+  margin-right: 6px;
+  flex-shrink: 0;
+  box-shadow: 0 0 0 1.5px rgba(37, 107, 245, 0.18);
+}
+.media-page .config-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.media-page .fixed-times-layout {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.media-page .fixed-tags-scroll {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.media-page .fixed-time-tag {
+  font-size: var(--fs-caption);
+  font-weight: 600;
+  padding: 2px 8px;
+  height: 26px;
+}
+.media-page .empty-tag-tip {
+  font-size: var(--fs-caption);
+  color: var(--el-text-color-secondary, #909399);
+}
+.media-page .time-select-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.media-page .prediction-box {
+  background: var(--el-bg-color, #ffffff);
+  border: 1px dashed rgba(37, 107, 245, 0.28);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-top: 10px;
+}
+.media-page .prediction-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-caption);
+  font-weight: 600;
+  color: var(--el-text-color-regular);
+  margin-bottom: 8px;
+}
+.media-page .prediction-tags {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.media-page .prediction-chip {
+  font-size: var(--fs-caption);
+  font-weight: 500;
+}
+
+.media-page .cfg-dirty-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.media-page .tip-text {
+  color: #e6a23c;
+  font-size: var(--fs-caption);
+}
+
+/* 「策略与设置」桌面端双列瀑布流自适应（与系统设置卡片风格一致，消除行高空白） */
+.media-page .cfg-cards-grid {
+  column-count: 2;
+  column-gap: 16px;
+  margin-bottom: 16px;
+}
+.media-page .cfg-cards-grid > .section-card {
+  display: inline-block;
+  width: 100%;
+  border: 1px solid var(--saas-line);
+  border-radius: 12px;
+  padding: 0 20px 12px;
+  margin-bottom: 16px;
+  background: var(--subcard-bg);
+  overflow: hidden;
+  break-inside: avoid;
+  vertical-align: top;
+  box-sizing: border-box;
+}
+.media-page .cfg-cards-grid > .section-card .section-title {
+  margin: 0 -20px 16px;
+  padding: 12px 20px;
+  background: var(--subcard-head-bg);
+  border-bottom: 1px solid var(--saas-line);
+  font-weight: 700;
+  font-size: var(--fs-body);
+  line-height: 1.35;
+  color: var(--saas-text-main);
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.media-page .cfg-cards-grid > .section-card .section-title::before {
+  content: "";
+  width: 4px;
+  height: 15px;
+  border-radius: 2px;
+  background: var(--grad-brand);
+  flex-shrink: 0;
+}
+.media-page .cfg-settings-form .el-form-item {
+  margin-bottom: 14px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--saas-line);
+}
+.media-page .cfg-settings-form .el-form-item:last-child {
+  margin-bottom: 6px;
+  padding-bottom: 0;
+  border-bottom: none;
+}
+.media-page .cfg-settings-form .el-form-item__label {
+  font-weight: 600;
+  font-size: 13.5px;
+  color: var(--saas-text-main);
+  line-height: 1.4;
+  height: auto;
+  margin-bottom: 8px;
+  padding-right: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+}
+@media (max-width: 1120px) {
+  .media-page .cfg-cards-grid {
+    column-count: 1;
+  }
+}

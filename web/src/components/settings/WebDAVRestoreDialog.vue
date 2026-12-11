@@ -8,7 +8,7 @@
   >
     <div v-loading="loading" class="webdav-restore-dialog">
       <div class="dialog-tip-row">
-        <span>远端备份目录：<code>{{ rootDir }}</code></span>
+        <span>远端目录：<code>{{ rootDir }}</code>（定时 <code>auto/</code> · 迁移 <code>manual/</code>）</span>
         <div class="dialog-controls">
           <el-radio-group v-model="filterKind" size="small" class="bundle-capsule-radios">
             <el-radio-button value="all">全部 ({{ backups.length }})</el-radio-button>
@@ -17,6 +17,10 @@
           </el-radio-group>
           <el-button size="small" :loading="loading" @click="loadList">刷新列表</el-button>
         </div>
+      </div>
+
+      <div v-if="crossEntryTip" class="tip-box is-warn" style="margin-top: 10px">
+        {{ crossEntryTip }}
       </div>
 
       <div v-if="loadError" class="tip-box is-warn dav-list-error">
@@ -31,7 +35,7 @@
             :description="loadError ? '备份列表读取失败，请按上方提示检查 WebDAV 配置' : '远端目录暂无符合筛选条件的 .zip 备份包'"
           />
         </template>
-        <el-table-column label="类型" width="100">
+        <el-table-column label="类型" width="96">
           <template #default="{ row }">
             <el-tag
               :type="row.kind === 'auto' ? 'success' : 'primary'"
@@ -42,7 +46,12 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="name" label="迁移包文件" min-width="240" show-overflow-tooltip />
+        <el-table-column label="目录" width="88">
+          <template #default="{ row }">
+            <span class="dav-folder-cell">{{ row.folder ? `${row.folder}/` : '根目录' }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="name" label="迁移包文件" min-width="230" show-overflow-tooltip />
         <el-table-column label="大小" width="100">
           <template #default="{ row }">{{ fmtSize(row.size) }}</template>
         </el-table-column>
@@ -108,6 +117,16 @@ const filterKind = ref('all')
 const autoCount = computed(() => backups.value.filter((b) => b.kind === 'auto').length)
 const manualCount = computed(() => backups.value.filter((b) => b.kind === 'migration').length)
 
+const crossEntryTip = computed(() => {
+  if (props.initialFilter === 'auto' && filterKind.value !== 'auto') {
+    return '⚠️ 当前从「定时自动备份」入口打开：请注意区分「定时备份（auto/，瘦身库+仅.nfo）」与「手动迁移（manual/）」，恢复前请核对类型列。'
+  }
+  if (props.initialFilter === 'migration' && filterKind.value !== 'migration') {
+    return '⚠️ 当前从「整机迁移包」入口打开：定时备份（auto/）仅包含瘦身数据库与 .nfo（不含海报大图与敏感凭据），请核对后再恢复。'
+  }
+  return ''
+})
+
 const filteredBackups = computed(() => {
   if (filterKind.value === 'all') return backups.value
   return backups.value.filter((b) => b.kind === filterKind.value)
@@ -164,6 +183,26 @@ const deleteItem = async (row) => {
 
 const restoreItem = async (row) => {
   if (!row?.name) return
+  if (props.initialFilter && props.initialFilter !== 'all' && row.kind !== props.initialFilter) {
+    const expectedLabel = props.initialFilter === 'auto' ? '定时备份' : '手动整机迁移包'
+    const actualLabel = row.kind === 'auto'
+      ? '定时备份（auto/，仅含瘦身库 + .nfo，不含海报与凭据）'
+      : '手动整机迁移包（manual/）'
+    const proceedCross = await confirmAction({
+      title: '备份类型与当前入口不一致',
+      message: (
+        `你当前是从「${expectedLabel}」入口打开恢复列表，\n` +
+        `但选中的备份属于「${actualLabel}」。\n\n` +
+        `文件名：${row.name}\n\n` +
+        `确认要继续拉取并恢复这份备份吗？`
+      ),
+      confirmText: '确认继续',
+      cancelText: '返回重选',
+      type: 'warning',
+      danger: true,
+    })
+    if (!proceedCross) return
+  }
   restoringFile.value = row.name
   try {
     // 1. 获取预览（大包需流式从 WebDAV 下载，给予 10 分钟超时上限）
@@ -248,6 +287,12 @@ const restoreItem = async (row) => {
   display: flex;
   align-items: center;
   gap: 4px;
+}
+
+.dav-folder-cell {
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+  color: var(--text-muted);
 }
 
 @media (max-width: 768px) {

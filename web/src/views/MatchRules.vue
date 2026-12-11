@@ -9,7 +9,8 @@
             <el-tag size="small" class="count-tag">共 {{ rules.length }} 条规则</el-tag>
           </div>
           <el-tag v-if="dirtyRules" type="danger" effect="plain" size="small">● 有未保存的更改</el-tag>
-          <el-button v-if="dirtyRules" type="primary" size="small" @click="saveRules">保存规则</el-button>
+          <el-button v-if="dirtyRules" size="small" :loading="cancelingRules" @click="cancelRules">取消</el-button>
+          <el-button v-if="dirtyRules" type="primary" size="small" :disabled="cancelingRules" @click="saveRules">保存规则</el-button>
           <el-button @click="renumberRules">重整序号</el-button>
           <el-button @click="resetRules">恢复默认</el-button>
           <el-button type="primary" plain @click="helpVisible = true">使用帮助</el-button>
@@ -101,7 +102,8 @@
 
       <div class="btn-row end" style="margin-top: 14px">
         <span v-if="dirtyRules" class="tip-text">修改需点击「保存规则」后生效</span>
-        <el-button type="primary" :disabled="!dirtyRules" @click="saveRules">保存规则</el-button>
+        <el-button :disabled="!dirtyRules" :loading="cancelingRules" @click="cancelRules">取消更改</el-button>
+        <el-button type="primary" :disabled="!dirtyRules || cancelingRules" @click="saveRules">保存规则</el-button>
       </div>
     </el-card>
 
@@ -131,7 +133,14 @@
       </template>
     </el-dialog>
 
-    <SaveDock :visible="dirtyRules" hint="规则有未保存的更改" button-text="保存规则" @save="saveRules" />
+    <SaveDock
+      :visible="dirtyRules"
+      hint="规则有未保存的更改"
+      button-text="保存规则"
+      :canceling="cancelingRules"
+      @save="saveRules"
+      @cancel="cancelRules"
+    />
   </div>
 </template>
 
@@ -214,7 +223,7 @@ const loadRules = async () => {
     await nextTick()
     suppressWatch = false
     dirtyRules.value = false
-  } catch (e) { alertWarning({ title: '规则保存失败', message: errMsg(e) }) }
+  } catch (e) { alertWarning({ title: '规则加载失败', message: errMsg(e) }) }
 }
 
 const isFirst = (row) => rules.value.indexOf(row) <= 0
@@ -275,6 +284,27 @@ const createRuleFromText = (text) => {
 }
 const addBlacklistFromText = (text) => blacklistCardRef.value?.prefillKeyword(text)
 
+const cancelingRules = ref(false)
+
+const cancelRules = async () => {
+  const ok = await confirmAction({
+    title: '放弃未保存的规则更改？',
+    message: '将丢弃当前在匹配规则页中尚未保存的所有修改，并还原为上次已保存的规则。',
+    confirmText: '放弃更改',
+    cancelText: '继续编辑',
+    type: 'warning',
+    danger: true,
+  })
+  if (!ok) return
+  cancelingRules.value = true
+  try {
+    await loadRules()
+    saveOk('已取消更改', '已还原为上次保存的匹配规则')
+  } finally {
+    cancelingRules.value = false
+  }
+}
+
 const saveRules = async () => {
   for (let i = 0; i < rules.value.length; i++) {
     const r = rules.value[i]
@@ -313,7 +343,7 @@ const resetRules = async () => {
     const { data } = await api.post('/api/rules/reset')
     await loadRules()
     saveOk('已恢复默认', `已载入 ${data.count} 条最新内置规则，缺失的默认分类目录已补齐`)
-  } catch (e) { alertWarning({ title: '规则保存失败', message: errMsg(e) }) }
+  } catch (e) { alertWarning({ title: '恢复默认规则失败', message: errMsg(e) }) }
 }
 
 useUnsavedGuard(dirtyRules)

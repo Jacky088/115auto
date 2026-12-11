@@ -33,12 +33,12 @@
         <li>用户名：2~32 位，仅限中英文、数字与 @ . _ -；留空表示不修改用户名</li>
         <li>新密码：8~128 位，建议同时包含字母和数字；留空表示不修改密码</li>
         <li>两次新密码必须完全一致；修改任何一项都需先验证旧密码</li>
-        <li>保存后立即生效，下次登录请使用新的用户名 / 密码</li>
+        <li>保存后将立即退出当前登录，请使用新的用户名 / 密码重新登录</li>
       </ul>
     </div>
     <template #footer>
-      <el-button @click="visible = false">取消</el-button>
-      <el-button type="primary" @click="changePwd">保存</el-button>
+      <el-button :disabled="saving" @click="visible = false">取消</el-button>
+      <el-button type="primary" :loading="saving" @click="changePwd">保存</el-button>
     </template>
   </el-dialog>
 </template>
@@ -57,6 +57,7 @@ const props = defineProps({
 
 const router = useRouter()
 const visible = ref(false)
+const saving = ref(false)
 const pwdForm = reactive({ username: '', old: '', new: '', confirm: '' })
 const pwdFormRef = ref()
 
@@ -100,6 +101,7 @@ const open = () => {
 }
 
 const changePwd = async () => {
+  if (saving.value) return
   try {
     await pwdFormRef.value.validate()
   } catch { return }
@@ -107,6 +109,7 @@ const changePwd = async () => {
   if (!uname && !pwdForm.new) { alertWarning({ title: '请完善输入', message: '新用户名与新密码至少填写一项' }); return }
   if (uname === props.username && !pwdForm.new) { alertWarning({ title: '输入未变更', message: '请填写不同的新用户名或新密码' }); return }
   if (pwdForm.confirm && !pwdForm.new) { alertWarning({ title: '请完善输入', message: '已填写确认新密码，请同时填写新密码' }); return }
+  saving.value = true
   try {
     await api.post('/api/auth/password', pwdForm)
     await api.post('/api/auth/logout').catch(() => {})
@@ -114,7 +117,7 @@ const changePwd = async () => {
     resetWizardCache()
     ElMessage.success('账号已更新，请使用新的用户名 / 密码重新登录')
     setTimeout(() => router.push('/login'), 800)
-  } catch (e) { ElMessage.error(errMsg(e)) }
+  } catch (e) { ElMessage.error(errMsg(e)) } finally { saving.value = false }
 }
 
 defineExpose({ open })

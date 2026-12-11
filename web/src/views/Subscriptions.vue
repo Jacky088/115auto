@@ -1,4 +1,5 @@
 <template>
+  <div class="sub-page">
   <el-card shadow="never" class="page-card" v-loading="loading">
     <template #header>
       <div class="toolbar" style="margin-bottom: 0">
@@ -127,6 +128,7 @@
 
   <BackfillDialog ref="backfillDialogRef" />
   <SubEditDialog v-model="editOpen" :row="editRow" :quality-policy-on="qualityPolicyOn" @saved="loadSubsOnly" />
+  </div>
 </template>
 
 <script setup>

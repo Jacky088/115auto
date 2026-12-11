@@ -95,7 +95,7 @@
             @change="onAutoRefreshChange"
           />
           <span class="tip-inline">
-            {{ canAutoRefreshEmby ? '每次媒体刮削或 1:1 清理完成后，自动通知 Emby 刷新媒体库（建议在 Emby 中关闭 .strm 媒体信息探测以防触发 115 并发直链请求）' : '需先填写 Emby 地址并保存 Emby API Key 后才可开启' }}
+            {{ canAutoRefreshEmby ? '每次媒体刮削、纠偏改绑、STRM 生成或 1:1 清理完成后，自动通知 Emby 全库刷新（建议在 Emby 中关闭 .strm 媒体信息探测以防触发 115 并发直链请求）' : '需先填写 Emby 地址并保存 Emby API Key 后才可开启' }}
           </span>
         </div>
       </el-form-item>
@@ -216,16 +216,12 @@ async function saveEmbyKey() {
 }
 
 async function clearEmbyKey() {
-  try {
-    await confirmAction({
-      title: '清除 Emby API Key',
-      message: '确定清除已保存的 Emby API Key 吗？清除后将同步关闭「自动刷新 Emby」。',
-      type: 'danger',
-      confirmText: '确认清除',
-    })
-  } catch {
-    return
-  }
+  if (!await confirmAction({
+    title: '清除 Emby API Key',
+    message: '确定清除已保存的 Emby API Key 吗？清除后将同步关闭「自动刷新 Emby」。',
+    confirmText: '确认清除',
+    danger: true,
+  })) return
   clearingEmbyKey.value = true
   try {
     await api.delete('/api/media/emby/key')

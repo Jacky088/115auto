@@ -58,7 +58,7 @@
       </el-table>
 
       <div class="tip-box is-warn" style="margin-top: 12px">
-        提示：恢复将覆盖当前全部业务数据（登录密码与通知密钥保留不变；恢复后系统将回到停止状态，需在顶栏手动点开始运行）。
+        提示：恢复将覆盖当前全部业务数据（本机登录密码、各类密钥凭据及 115/TG 登录态保留不变；恢复后系统将回到停止状态，需在顶栏手动点开始运行）。
       </div>
     </div>
   </el-dialog>
@@ -119,7 +119,7 @@ const restoreItem = async (row) => {
         `文件名：${row.name}（${fmtSize(row.size)}）\n` +
         `导出时间：${s.exported_at || row.mtime_str || '未知'}\n` +
         `备份内容：设置 ${s.settings || 0} 项、${fmtBackupCounts(s)}。\n\n` +
-        `恢复将整体覆盖当前全部业务数据（登录密码与通知密钥保留不变）。恢复后系统将回到停止状态。`
+        `恢复将整体覆盖当前全部业务数据（本机登录密码、各类密钥凭据及 115/TG 登录态保留不变）。恢复后系统将回到停止状态。`
       ),
       confirmText: '覆盖恢复',
       cancelText: '取消',
@@ -197,6 +197,8 @@ defineExpose({
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
   font-size: 13px;
   color: var(--text-muted);
 }

@@ -363,14 +363,14 @@ const dedupeBtnTip = computed(() => {
   if (!status.value.running) return '顶栏系统处于停止状态，请先启动系统'
   if (!dedupeEnabled.value) return '「重复清理」总开关已关闭，请先在「策略与设置」中开启'
   if (activeDedupeRules.value.length === 0) return '暂无启用的清理规则，请先点击上方添加'
-  if (isBusy.value) return '正在执行目录整理 / 媒体刮削 / 重复清理，同一时间只能做一件，请稍候'
+  if (isBusy.value) return '正在执行互斥任务（自动归档 / 目录整理 / 媒体刮削 / STRM / 重复清理），同一时间只能做一件，请稍候'
   return ''
 })
 
 async function loadDedupeRules() {
   try {
     const { data } = await api.get('/api/media/dedupe/rules')
-    dedupeRules.value = data
+    dedupeRules.value = Array.isArray(data) ? data : []
   } catch (e) { toast.error(errMsg(e)) }
 }
 

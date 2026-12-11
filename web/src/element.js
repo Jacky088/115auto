@@ -9,6 +9,7 @@
 import {
   ElAlert,
   ElAside,
+  ElAutocomplete,
   ElBadge,
   ElButton,
   ElCard,
@@ -82,6 +83,7 @@ const AppDrawer = appendedToBody(ElDrawer, 'ElDrawer')
 const components = {
   ElAlert,
   ElAside,
+  ElAutocomplete,
   ElBadge,
   ElButton,
   ElCard,

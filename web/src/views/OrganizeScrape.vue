@@ -15,7 +15,7 @@
       show-icon
       :closable="false"
       class="mb16"
-      title="归档任务执行中，结束后再运行整理、刮削或 STRM"
+      title="归档任务执行中，结束后再运行整理、刮削、STRM 或重复清理"
     />
     <el-alert
       v-else-if="isMediaRunning && status.gate.active_mode !== activeTab"
@@ -95,6 +95,7 @@ import { confirmAction } from '../composables/confirmDialog'
 import { usePolling } from '../composables/usePolling'
 import { usePersistedTab } from '../composables/usePersistedTab'
 import '../components/media/media.css'
+import '../components/media/media-config.css'
 import OrganizeTab from '../components/media/OrganizeTab.vue'
 import ScrapeTab from '../components/media/ScrapeTab.vue'
 import StrmTab from '../components/media/StrmTab.vue'

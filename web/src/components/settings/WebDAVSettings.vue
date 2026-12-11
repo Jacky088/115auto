@@ -34,11 +34,36 @@
           </div>
         </div>
         <div class="tip dav-subline">
-          远端目录：<code>{{ form.root_dir }}</code> · 保留最近 <b>{{ form.keep_count }}</b> 份整机迁移包
+          远端目录：<code>{{ form.root_dir }}</code>（定时 <code>auto/</code> · 迁移 <code>manual/</code>）
         </div>
         <div v-if="form.last_backup_status" class="tip dav-last-backup">
           上次备份执行：{{ form.last_backup_status }}
           <template v-if="formattedLastBackupTime">（{{ formattedLastBackupTime }}）</template>
+        </div>
+      </el-form-item>
+      <el-form-item label="自动清理">
+        <div class="range-row dav-keep-row">
+          <span class="dav-inline-text">定时备份保留最近</span>
+          <el-input-number
+            v-model="keepCountInput"
+            :min="1"
+            :max="100"
+            :step="1"
+            :step-strictly="true"
+            :precision="0"
+            size="small"
+          />
+          <span class="dav-inline-text">份（默认 10，仅清理 <code>auto/</code>，<code>manual/</code> 永久保留）</span>
+          <el-button
+            type="primary"
+            plain
+            size="small"
+            :disabled="keepCountInput === savedKeepCount"
+            :loading="savingKeep"
+            @click="saveKeepCount()"
+          >
+            保存
+          </el-button>
         </div>
       </el-form-item>
     </template>
@@ -97,7 +122,7 @@
             @input="onFieldChange"
           />
         </div>
-        <div class="tip">远端子目录，不存在时测试与备份阶段将自动创建</div>
+        <div class="tip">远端根目录，不存在时将自动创建，并按类型拆分 <code>auto/</code>（定时备份）与 <code>manual/</code>（手动迁移）子目录</div>
       </el-form-item>
 
       <el-form-item label="自动轮转">
@@ -111,7 +136,7 @@
             :step-strictly="true"
             :precision="0"
           />
-          <span class="tip row-hint">份整机迁移包（超出将自动删除超期旧备份，防占满空间）</span>
+          <span class="tip row-hint">份定时自动备份（仅清理 <code>auto/</code> 超期旧备份，<code>manual/</code> 手动整机迁移包永久保留）</span>
         </div>
       </el-form-item>
 
@@ -156,7 +181,7 @@ defineProps({
   restoreMeta: { type: Boolean, default: true },
 })
 
-const emit = defineEmits(['backup-done', 'status-changed'])
+const emit = defineEmits(['backup-done', 'status-changed', 'keep-count-changed'])
 
 const form = reactive({
   url: '',
@@ -178,6 +203,9 @@ const testedOk = ref(false)
 const testLatency = ref(0)
 const { cooldown: testCooldown, startCooldown: startTestCooldown } = useCooldown(5)
 const saving = ref(false)
+const savingKeep = ref(false)
+const keepCountInput = ref(10)
+const savedKeepCount = ref(10)
 const exporting = ref(false)
 const restoreVisible = ref(false)
 const restoreFilter = ref('all')
@@ -214,6 +242,8 @@ const loadConfig = async () => {
       form.password_set = !!data.password_set
       form.root_dir = data.root_dir || '/115AutoSave_Backup'
       form.keep_count = data.keep_count || 10
+      keepCountInput.value = form.keep_count
+      savedKeepCount.value = form.keep_count
       form.last_test_ok = !!data.last_test_ok
       form.last_test_at = data.last_test_at || 0
       form.last_test_ms = data.last_test_ms || 0
@@ -228,6 +258,7 @@ const loadConfig = async () => {
         editing.value = true
       }
       emit('status-changed', davReady.value)
+      emit('keep-count-changed', savedKeepCount.value)
     }
   } catch { /* ignore */ }
 }
@@ -360,6 +391,30 @@ const saveWebDAV = async () => {
   }
 }
 
+const saveKeepCount = async (targetCount = keepCountInput.value) => {
+  const n = Number(targetCount)
+  if (!Number.isInteger(n) || n < 1 || n > 100) {
+    keepCountInput.value = savedKeepCount.value
+    alertWarning({ title: '保留份数不合规', message: 'WebDAV 定时备份保留份数必须是 1 ~ 100 之间的整数' })
+    return false
+  }
+  savingKeep.value = true
+  try {
+    await api.patch('/api/backup/webdav/keep_count', { keep_count: n })
+    form.keep_count = n
+    keepCountInput.value = n
+    savedKeepCount.value = n
+    emit('keep-count-changed', n)
+    saveOk('WebDAV 自动清理已更新', `定时备份将保留 auto/ 目录下最近 ${n} 份，超出自动删除`)
+    return true
+  } catch (e) {
+    ElMessage.error(errMsg(e, '更新 WebDAV 保留份数失败'))
+    return false
+  } finally {
+    savingKeep.value = false
+  }
+}
+
 const handleClear = async () => {
   const confirmed = await confirmAction({
     title: '清除 WebDAV 配置？',
@@ -443,5 +498,6 @@ defineExpose({
   exportToWebDAV,
   openRestoreDialog,
   loadConfig,
+  saveKeepCount,
 })
 </script>

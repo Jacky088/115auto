@@ -29,7 +29,7 @@
           <el-input v-model="form.phone" autocomplete="off" :placeholder="phonePlaceholder" />
         </el-form-item>
         <el-button type="primary" :loading="busy" @click="startLogin">发送验证码并校验</el-button>
-        <span class="ub-hint">发送验证码本身就会校验 api_id/api_hash 是否正确</span>
+        <span class="ub-hint">发送验证码本身就会校验 API ID / API Hash 是否正确</span>
       </template>
       <template v-else-if="flowStep === 1">
         <el-form-item label="验证码">

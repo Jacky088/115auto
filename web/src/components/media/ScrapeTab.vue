@@ -14,7 +14,7 @@
             <el-tooltip
               placement="top"
               effect="dark"
-              content="已使用你个人配置的 TMDB API Key；如遇刮削偶发超时，可在「系统设置」检查代理或更换个人 Key"
+              content="已使用你个人配置的 TMDB API Key；如遇刮削偶发超时，可在「系统设置」检查代理或在「订阅追剧」更换个人 Key"
             >
               <el-icon class="info-tip-icon" :size="14" tabindex="0"><InfoFilled /></el-icon>
             </el-tooltip>
@@ -321,7 +321,7 @@ const scrapeBtnTip = computed(() => {
   if (!scrapeEnabled.value) return '「媒体刮削」总开关已关闭，请先在「策略与设置」中开启'
   if (!status.value.tmdb_configured) return '请先在「订阅追剧」配置 TMDB API Key'
   if (activeScrapeRules.value.length === 0) return '暂无启用的刮削目录规则，请先点击上方添加'
-  if (isBusy.value) return '已有独占整理或刮削任务运行中（严格互斥），请等待结束'
+  if (isBusy.value) return '已有互斥的后台任务（自动归档 / 目录整理 / 媒体刮削 / STRM / 重复清理）运行中，请等待结束'
   return ''
 })
 
@@ -554,7 +554,7 @@ async function pickManualResult(r) {
     if (rebinding.value) return
     if (!await confirmAction({
       title: `确认纠偏改绑为「${r.title}${r.year ? ` (${r.year})` : ''}」？`,
-      message: '将把 115 网盘内已落盘文件迁移至新片名目录、清理旧错误本地元数据并重建 NFO/海报/STRM。',
+      message: '将把 115 网盘内已落盘文件迁移至新片名目录、清理旧错误本地元数据并重建 NFO/海报（若已开启 STRM 生成及刮削后自动增量生成则同步重建 .strm）。',
       confirmText: '确认改绑',
       type: 'warning',
     })) return

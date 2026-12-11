@@ -1,6 +1,6 @@
 <template>
   <div class="section-card">
-    <div class="section-title">整机迁移包（ZIP · 跨机完整迁移）</div>
+    <div class="section-title">整机迁移包（手动跨机完整迁移 ZIP）</div>
     <el-form-item label="体积预估">
       <div class="bundle-est-box">
         <div class="bundle-est-head">
@@ -51,18 +51,18 @@
           </el-radio-group>
         </div>
         <div class="range-row">
-          <span class="bundle-label">媒体刮削资产：</span>
+          <span class="bundle-label">打包内容：</span>
           <el-radio-group v-model="f.bundle_meta_mode" class="bundle-capsule-radios" @change="emit('dirty')">
-            <el-radio-button value="nfo">仅 .nfo（推荐）</el-radio-button>
-            <el-radio-button value="all">完整（含海报/背景图）</el-radio-button>
-            <el-radio-button value="none">不包含（纯业务库）</el-radio-button>
+            <el-radio-button value="nfo">数据库 + .nfo（推荐）</el-radio-button>
+            <el-radio-button value="all">完整（含 .nfo 与海报图）</el-radio-button>
+            <el-radio-button value="none">仅数据库（不含 NFO/海报）</el-radio-button>
           </el-radio-group>
           <span v-if="bundleEst && bundleEst.meta_nfo_count === 0 && bundleEst.meta_asset_count === 0" class="tip meta-empty-tip">
             （当前本地暂无刮削资产，增量 0 B）
           </span>
         </div>
         <div class="tip bundle-core-guarantee">
-          💡 核心保障：无论选择哪档媒体资产，系统的转存规则、分类路由、追更订阅与查重记录均完整包含在核心数据库中。
+          💡 核心保障：无论选择哪档打包内容，系统的转存规则、分类路由、追更订阅与查重记录均完整包含在核心数据库中。
         </div>
         <div class="bundle-switch-group">
           <label class="bundle-check">
@@ -293,7 +293,7 @@ const onBundleFile = (ev) => {
   ev.target.value = ''
   if (!file) return
   if (file.size > MAX_BUNDLE_BYTES) {
-    ElMessage.error(`迁移包体积超过 2 GB 上限（当前 ${fmtSize(file.size)}），请导出「仅 .nfo」版本后再迁移`)
+    alertWarning({ title: '迁移包体积超限', message: `迁移包体积超过 2 GB 上限（当前 ${fmtSize(file.size)}），请导出「仅 .nfo」版本后再迁移` })
     return
   }
   if (!(file.name || '').toLowerCase().endsWith('.zip')) {

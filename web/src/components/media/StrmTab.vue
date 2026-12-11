@@ -35,7 +35,7 @@
           </div>
           <div class="strm-stat-box">
             <span class="strm-stat-label">可生成影视任务</span>
-            <strong class="strm-stat-val">{{ status.counts?.strm_ready || 0 }} 部</strong>
+            <strong class="strm-stat-val">{{ status.counts?.strm_ready || 0 }} 项</strong>
           </div>
           <div class="strm-stat-box">
             <span class="strm-stat-label">上次全量生成</span>
