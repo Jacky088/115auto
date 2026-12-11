@@ -109,39 +109,123 @@ def test_webdav_client_test_connection_auth_failure():
 def test_webdav_client_list_and_prune_backups(tmp_path):
     client = WebDAVClient("https://dav.example.com", "user", "pass", "/Backups")
 
-    sample_xml = b"""<?xml version="1.0" encoding="utf-8"?>
+    root_xml = b"""<?xml version="1.0" encoding="utf-8"?>
     <D:multistatus xmlns:D="DAV:">
       <D:response>
         <D:href>/Backups/</D:href>
         <D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat>
       </D:response>
       <D:response>
-        <D:href>/Backups/autosave_migration_20261120_000000.zip</D:href>
+        <D:href>/Backups/autosave_auto_20261119_040000.zip</D:href>
+        <D:propstat><D:prop><D:getcontentlength>900</D:getcontentlength></D:prop></D:propstat>
+      </D:response>
+    </D:multistatus>
+    """
+    auto_xml = b"""<?xml version="1.0" encoding="utf-8"?>
+    <D:multistatus xmlns:D="DAV:">
+      <D:response>
+        <D:href>/Backups/auto/</D:href>
+        <D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat>
+      </D:response>
+      <D:response>
+        <D:href>/Backups/auto/autosave_auto_20261121_040000.zip</D:href>
+        <D:propstat><D:prop><D:getcontentlength>1200</D:getcontentlength></D:prop></D:propstat>
+      </D:response>
+    </D:multistatus>
+    """
+    manual_xml = b"""<?xml version="1.0" encoding="utf-8"?>
+    <D:multistatus xmlns:D="DAV:">
+      <D:response>
+        <D:href>/Backups/manual/</D:href>
+        <D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat>
+      </D:response>
+      <D:response>
+        <D:href>/Backups/manual/autosave_migration_nfo_20261120_000000.zip</D:href>
         <D:propstat><D:prop><D:getcontentlength>1000</D:getcontentlength></D:prop></D:propstat>
       </D:response>
       <D:response>
-        <D:href>/Backups/autosave_migration_20261121_120000.zip</D:href>
+        <D:href>/Backups/manual/autosave_migration_full_20261122_120000.zip</D:href>
         <D:propstat><D:prop><D:getcontentlength>2000</D:getcontentlength></D:prop></D:propstat>
       </D:response>
     </D:multistatus>
     """
 
+    def mock_request(method, url, **kwargs):
+        if method == "PROPFIND":
+            if "/Backups/auto/" in url:
+                return MagicMock(status_code=207, content=auto_xml)
+            if "/Backups/manual/" in url:
+                return MagicMock(status_code=207, content=manual_xml)
+            return MagicMock(status_code=207, content=root_xml)
+        return MagicMock(status_code=200)
+
     mock_http_client = MagicMock()
-    mock_http_client.request.return_value = MagicMock(status_code=207, content=sample_xml)
+    mock_http_client.request.side_effect = mock_request
     mock_http_client.delete.return_value = MagicMock(status_code=204)
     mock_http_client.__enter__.return_value = mock_http_client
 
     with patch.object(client, "_client", return_value=mock_http_client):
         items = client.list_backups()
-        assert len(items) == 2
+        assert len(items) == 4
         # 按文件名时间戳降序
-        assert items[0]["name"] == "autosave_migration_20261121_120000.zip"
-        assert items[1]["name"] == "autosave_migration_20261120_000000.zip"
+        assert items[0]["name"] == "autosave_migration_full_20261122_120000.zip"
+        assert items[0]["kind"] == "migration"
+        assert items[0]["folder"] == "manual"
+        assert items[1]["name"] == "autosave_auto_20261121_040000.zip"
+        assert items[1]["kind"] == "auto"
+        assert items[1]["folder"] == "auto"
+        assert items[3]["name"] == "autosave_auto_20261119_040000.zip"
+        assert items[3]["kind"] == "auto"
+        assert items[3]["folder"] == ""
 
-        # 保留 1 份，超额删除 1 份
+        # 保留 1 份定时备份：仅删除超期 auto（历史根目录旧定时备份），绝不误删 manual 整机迁移包
         pruned = client.prune_backups(keep_count=1)
         assert pruned == 1
         assert mock_http_client.delete.call_count == 1
+        deleted_url = mock_http_client.delete.call_args[0][0]
+        assert deleted_url.endswith("/Backups/autosave_auto_20261119_040000.zip")
+
+
+def test_webdav_client_upload_routes_subfolders_and_fallback_delete(tmp_path):
+    client = WebDAVClient("https://dav.example.com", "user", "pass", "/Backups")
+    zfile = tmp_path / "autosave_migration_nfo_20261209_120000.zip"
+    zfile.write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+
+    put_urls: list[str] = []
+    del_urls: list[str] = []
+
+    mock_http_client = MagicMock()
+
+    def mock_put(url, **kwargs):
+        put_urls.append(url)
+        return MagicMock(status_code=201)
+
+    def mock_delete(url, **kwargs):
+        del_urls.append(url)
+        # 模拟文件存在于历史根目录，sub-folder 返回 404 时自动回退
+        if "/manual/" in url:
+            return MagicMock(status_code=404)
+        return MagicMock(status_code=204)
+
+    mock_http_client.request.return_value = MagicMock(status_code=207)
+    mock_http_client.put.side_effect = mock_put
+    mock_http_client.delete.side_effect = mock_delete
+    mock_http_client.__enter__.return_value = mock_http_client
+
+    with patch.object(client, "_client", return_value=mock_http_client):
+        res_man = client.upload_file(zfile, zfile.name)
+        assert res_man["folder"] == "manual"
+        assert put_urls[-1].endswith(f"/Backups/manual/{zfile.name}")
+
+        auto_file = tmp_path / "autosave_auto_20261209_040000.zip"
+        auto_file.write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+        res_auto = client.upload_file(auto_file, auto_file.name)
+        assert res_auto["folder"] == "auto"
+        assert put_urls[-1].endswith(f"/Backups/auto/{auto_file.name}")
+
+        assert client.delete_file("autosave_migration_legacy.zip") is True
+        assert del_urls[0].endswith("/Backups/manual/autosave_migration_legacy.zip")
+        assert del_urls[1].endswith("/Backups/autosave_migration_legacy.zip")
 
 
 def test_webdav_api_endpoints():
@@ -177,6 +261,15 @@ def test_webdav_api_endpoints():
     )
     assert r_save.status_code == 200
     assert r_save.json()["enabled"] is True
+
+    # 3.1 无需重测连接即可单独调整保留份数
+    r_keep = tc.patch("/api/backup/webdav/keep_count", json={"keep_count": 14})
+    assert r_keep.status_code == 200
+    assert r_keep.json()["keep_count"] == 14
+    assert tc.get("/api/backup/webdav/config").json()["keep_count"] == 14
+
+    r_keep_bad = tc.patch("/api/backup/webdav/keep_count", json={"keep_count": 0})
+    assert r_keep_bad.status_code == 422
 
     # 更换地址但未重新测试连接 -> 400 拦截
     r_change_untested = tc.post(

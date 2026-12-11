@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 import sqlite3
 import tempfile
@@ -68,13 +69,19 @@ def resolve_active_meta_root() -> Path:
 
 
 def _credential_file_map() -> dict[str, Path]:
-    return {
+    cmap: dict[str, Path] = {
         "115_cookie.txt": config.COOKIE_FILE,
         "secret.key": config.SECRET_FILE,
         "initial_password.txt": auth.INITIAL_PASSWORD_FILE,
         "tg_session.session": config.TG_SESSION_FILE.with_name(config.TG_SESSION_FILE.name + ".session"),
         "tg_session.session-journal": config.TG_SESSION_FILE.with_name(config.TG_SESSION_FILE.name + ".session-journal"),
     }
+    cookies_dir = config.DATA_DIR / "cookies"
+    if cookies_dir.exists() and cookies_dir.is_dir():
+        for cf in sorted(cookies_dir.glob("account_*.txt")):
+            if cf.is_file() and not cf.is_symlink() and re.fullmatch(r"account_\d+\.txt", cf.name):
+                cmap[f"cookie_{cf.name}"] = cf
+    return cmap
 
 
 def remap_meta_path(old_path: str, src_root: str, dst_root: Path) -> str:
@@ -227,7 +234,13 @@ def build_migration_bundle(
         )
         db_size = snap_db.stat().st_size
 
-        prefix = "autosave_auto_" if bundle_type == "auto" else "autosave_migration_"
+        _MODE_TAG = {"none": "db", "nfo": "nfo", "all": "full"}
+        if bundle_type == "auto":
+            prefix = "autosave_auto_"
+        else:
+            mode_tag = _MODE_TAG.get(meta_mode, meta_mode)
+            sec_tag = "_sec" if include_credentials else ""
+            prefix = f"autosave_migration_{mode_tag}{sec_tag}_"
         fname = f"{prefix}{time.strftime('%Y%m%d_%H%M%S')}.zip"
         zip_path = work_dir / fname
         cred_files: list[str] = []
@@ -404,7 +417,7 @@ def inspect_migration_bundle(zip_path: Path, stage_dir: Path) -> dict:
             elif p.as_posix() == "app.db":
                 db_info = info
             elif len(p.parts) == 2 and p.parts[0] == "credentials":
-                if p.parts[1] not in allowed_creds:
+                if p.parts[1] not in allowed_creds and not re.fullmatch(r"cookie_account_\d+\.txt", p.parts[1]):
                     raise ValueError(f"迁移包包含未知凭据文件：{info.filename}")
                 cred_names.append(p.parts[1])
             elif len(p.parts) >= 2 and p.parts[0] == "media_meta":
@@ -483,8 +496,8 @@ async def apply_migration_bundle(
         will_restore_creds = bool(restore_credentials and info["has_credentials"])
         will_restore_meta = bool(restore_meta and info["has_meta"])
 
-        from ..core import classifier
-        from ..pan115 import client as pan
+        from ..core import classifier, filters, subscribe
+        from ..pan115 import client as pan, manager as pan_mgr
         from ..tg import userbot
 
         if will_restore_creds:
@@ -559,12 +572,40 @@ async def apply_migration_bundle(
                             dest.unlink(missing_ok=True)
                         except OSError:
                             pass
+                cookies_dir = config.DATA_DIR / "cookies"
+                if cookies_dir.exists() and cookies_dir.is_dir():
+                    for stale in cookies_dir.glob("account_*.txt"):
+                        if f"cookie_{stale.name}" not in in_zip:
+                            try:
+                                stale.unlink(missing_ok=True)
+                            except OSError:
+                                pass
+                for cname, zinfo in in_zip.items():
+                    if not re.fullmatch(r"cookie_account_\d+\.txt", cname):
+                        continue
+                    fname = cname[len("cookie_"):]
+                    cookies_dir.mkdir(parents=True, exist_ok=True)
+                    dest = cookies_dir / fname
+                    tmp_dest = dest.with_name(f".restore_tmp_{fname}")
+                    _copy_zip_entry_limited(zf, zinfo, tmp_dest, 64 * 1024 * 1024)
+                    config.secure_file(tmp_dest)
+                    tmp_dest.replace(dest)
+                    config.secure_file(dest)
+                    written_names.append(cname)
             return written_names
 
         restored_cred_files = await asyncio.to_thread(_extract_creds)
         auth.clear_secret_cache()
+        for acc_row in (await asyncio.to_thread(db.list_accounts, False)):
+            aid_r = int(acc_row["id"])
+            expected_path = str(pan_mgr.get_cookie_path(aid_r))
+            if str(acc_row.get("cookie_file") or "") != expected_path:
+                await asyncio.to_thread(db.execute, "UPDATE accounts SET cookie_file=? WHERE id=?", (expected_path, aid_r))
 
     classifier._cache = ([], 0.0)
+    filters.invalidate()
+    subscribe.invalidate_cache()
+    pan_mgr.reset_all_runtimes()
     pan.reset_client()
 
     if will_restore_creds:

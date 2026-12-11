@@ -19,6 +19,15 @@ logger = logging.getLogger("webdav")
 
 _DEFAULT_ROOT = "/115AutoSave_Backup"
 _PROBE_FILE = ".autosave_probe"
+_KIND_SUBDIRS = {
+    "auto": "auto",
+    "migration": "manual",
+}
+
+
+def infer_backup_kind(filename: str) -> str:
+    """根据备份文件名推断包类型：定时自动备份（auto）或手动整机迁移（migration）。"""
+    return "auto" if str(filename or "").startswith("autosave_auto_") else "migration"
 
 
 def get_webdav_config() -> dict[str, Any]:
@@ -275,12 +284,32 @@ class WebDAVClient:
             "latency_ms": elapsed_ms,
         }
 
-    def upload_file(self, local_path: Path, remote_filename: str) -> dict[str, Any]:
-        """将本地文件以流式 PUT 上传到目标目录。"""
+    def _subdir_for_kind(self, kind: str | None) -> str:
+        """返回给定备份类型对应的子目录名（auto / manual），未知类型返回空字符串。"""
+        return _KIND_SUBDIRS.get(str(kind or "").strip(), "")
+
+    def _candidate_paths(self, clean_name: str, kind: str | None = None) -> list[str]:
+        """按「专属子目录优先、历史根目录兜底」生成远端完整路径列表。"""
+        resolved_kind = kind or infer_backup_kind(clean_name)
+        primary = self._subdir_for_kind(resolved_kind)
+        alt = self._subdir_for_kind("migration" if resolved_kind == "auto" else "auto")
+        paths: list[str] = []
+        if primary:
+            paths.append(f"{self.root_dir}/{primary}/{clean_name}")
+        paths.append(f"{self.root_dir}/{clean_name}")
+        if alt and f"{self.root_dir}/{alt}/{clean_name}" not in paths:
+            paths.append(f"{self.root_dir}/{alt}/{clean_name}")
+        return paths
+
+    def upload_file(self, local_path: Path, remote_filename: str, kind: str | None = None) -> dict[str, Any]:
+        """将本地文件以流式 PUT 上传到对应类型子目录（auto/ 或 manual/）。"""
         if not local_path.exists() or not local_path.is_file():
             raise FileNotFoundError(f"本地待上传文件不存在: {local_path}")
-        self.ensure_dir(self.root_dir)
-        target_url = self._build_url(f"{self.root_dir}/{remote_filename}")
+        resolved_kind = kind or infer_backup_kind(remote_filename)
+        subdir = self._subdir_for_kind(resolved_kind)
+        target_dir = f"{self.root_dir}/{subdir}" if subdir else self.root_dir
+        self.ensure_dir(target_dir)
+        target_url = self._build_url(f"{target_dir}/{remote_filename}")
         file_size = local_path.stat().st_size
         t0 = time.monotonic()
         with self._client() as client:
@@ -301,142 +330,177 @@ class WebDAVClient:
             "filename": remote_filename,
             "bytes": file_size,
             "elapsed_sec": elapsed,
+            "folder": subdir,
         }
 
     def download_file(self, remote_filename: str, local_dest: Path) -> Path:
-        """从 WebDAV 下载指定的备份文件。"""
+        """从 WebDAV 下载指定的备份文件（兼容专属子目录与历史根目录）。"""
         clean_name = str(remote_filename or "").strip()
         if not clean_name or "/" in clean_name or "\\" in clean_name or ".." in clean_name:
             raise ValueError("非法的文件名")
-        target_url = self._build_url(f"{self.root_dir}/{clean_name}")
         local_dest.parent.mkdir(parents=True, exist_ok=True)
         max_download = 2 * 1024 * 1024 * 1024
+        candidates = self._candidate_paths(clean_name)
         with self._client() as client:
-            with client.stream("GET", target_url) as resp:
+            for idx, rel_path in enumerate(candidates):
+                target_url = self._build_url(rel_path)
+                with client.stream("GET", target_url) as resp:
+                    if resp.status_code == 404:
+                        if idx < len(candidates) - 1:
+                            continue
+                        raise FileNotFoundError(f"远端备份文件不存在: {clean_name}")
+                    if resp.status_code >= 400:
+                        raise RuntimeError(f"WebDAV 下载失败（HTTP {resp.status_code}）")
+                    written = 0
+                    with open(local_dest, "wb") as f:
+                        for chunk in resp.iter_bytes(chunk_size=64 * 1024):
+                            written += len(chunk)
+                            if written > max_download:
+                                break
+                            f.write(chunk)
+                    if written > max_download:
+                        local_dest.unlink(missing_ok=True)
+                        raise RuntimeError("远端备份文件体积超过 2 GB 上限，已中止下载")
+                    return local_dest
+        raise FileNotFoundError(f"远端备份文件不存在: {clean_name}")
+
+    def _propfind_dir(self, client: httpx.Client, dir_path: str) -> bytes | None:
+        """列取单个远端目录 XML；目录不存在（404）返回 None。"""
+        target_url = self._build_url(f"{dir_path.rstrip('/')}/")
+        max_xml = 10 * 1024 * 1024
+        buf = bytearray()
+        if isinstance(client, httpx.Client):
+            with client.stream("PROPFIND", target_url, headers={"Depth": "1"}) as resp:
                 if resp.status_code == 404:
-                    raise FileNotFoundError(f"远端备份文件不存在: {clean_name}")
-                if resp.status_code >= 400:
-                    raise RuntimeError(f"WebDAV 下载失败（HTTP {resp.status_code}）")
-                written = 0
-                with open(local_dest, "wb") as f:
-                    for chunk in resp.iter_bytes(chunk_size=64 * 1024):
-                        written += len(chunk)
-                        if written > max_download:
-                            break
-                        f.write(chunk)
-                if written > max_download:
-                    local_dest.unlink(missing_ok=True)
-                    raise RuntimeError("远端备份文件体积超过 2 GB 上限，已中止下载")
-        return local_dest
+                    return None
+                if resp.status_code == 401:
+                    raise RuntimeError("WebDAV 认证失败（401）：请重新填写应用密码并点击「测试连接」")
+                if resp.status_code not in (200, 207):
+                    raise RuntimeError(f"列出远端备份失败（HTTP {resp.status_code}）")
+                for chunk in resp.iter_bytes(chunk_size=64 * 1024):
+                    buf.extend(chunk)
+                    if len(buf) > max_xml:
+                        raise RuntimeError("远端目录返回 XML 体积过大（>10 MB），已中止解析")
+        else:
+            resp = client.request("PROPFIND", target_url, headers={"Depth": "1"})
+            if resp.status_code == 404:
+                return None
+            if resp.status_code == 401:
+                raise RuntimeError("WebDAV 认证失败（401）：请重新填写应用密码并点击「测试连接」")
+            if resp.status_code not in (200, 207):
+                raise RuntimeError(f"列出远端备份失败（HTTP {resp.status_code}）")
+            if len(resp.content) > max_xml:
+                raise RuntimeError("远端目录返回 XML 体积过大（>10 MB），已中止解析")
+            buf.extend(resp.content)
+        raw_xml = bytes(buf)
+        if b"<!DOCTYPE" in raw_xml.upper() or b"<!ENTITY" in raw_xml.upper():
+            raise RuntimeError("远端响应包含不安全的 XML 实体声明，已拒绝解析")
+        return raw_xml
 
     def list_backups(self) -> list[dict[str, Any]]:
-        """获取备份目录下的全部 .zip 迁移包文件，按修改时间倒序排列。
+        """获取 auto/、manual/ 及历史根目录下的全部 .zip 备份包，按修改时间倒序排列。
 
         连接失败、认证失败、返回内容无法解析都必须抛出异常（由接口层转成明确提示），
         否则「连不上/密码失效」会被静默伪装成「远端目录没有备份」，用户无从排查。
-        仅 404（目录尚未创建，首次使用）按空列表处理。
+        仅 404（目录尚未创建，首次使用）按空目录跳过。
         """
-        target_url = self._build_url(f"{self.root_dir}/")
-        max_xml = 10 * 1024 * 1024
-        buf = bytearray()
+        scan_dirs = [
+            ("", self.root_dir),
+            ("auto", f"{self.root_dir}/auto"),
+            ("manual", f"{self.root_dir}/manual"),
+        ]
+        raw_results: list[tuple[str, bytes]] = []
         try:
             with self._client() as client:
-                if isinstance(client, httpx.Client):
-                    with client.stream("PROPFIND", target_url, headers={"Depth": "1"}) as resp:
-                        if resp.status_code == 404:
-                            return []
-                        if resp.status_code == 401:
-                            raise RuntimeError("WebDAV 认证失败（401）：请重新填写应用密码并点击「测试连接」")
-                        if resp.status_code not in (200, 207):
-                            raise RuntimeError(f"列出远端备份失败（HTTP {resp.status_code}）")
-                        for chunk in resp.iter_bytes(chunk_size=64 * 1024):
-                            buf.extend(chunk)
-                            if len(buf) > max_xml:
-                                raise RuntimeError("远端目录返回 XML 体积过大（>10 MB），已中止解析")
-                else:
-                    resp = client.request("PROPFIND", target_url, headers={"Depth": "1"})
-                    if resp.status_code == 404:
-                        return []
-                    if resp.status_code == 401:
-                        raise RuntimeError("WebDAV 认证失败（401）：请重新填写应用密码并点击「测试连接」")
-                    if resp.status_code not in (200, 207):
-                        raise RuntimeError(f"列出远端备份失败（HTTP {resp.status_code}）")
-                    if len(resp.content) > max_xml:
-                        raise RuntimeError("远端目录返回 XML 体积过大（>10 MB），已中止解析")
-                    buf.extend(resp.content)
+                for subdir, dpath in scan_dirs:
+                    raw_xml = self._propfind_dir(client, dpath)
+                    if raw_xml is not None:
+                        raw_results.append((subdir, raw_xml))
         except RuntimeError:
             raise
         except Exception as e:
             logger.error("WebDAV 列取目录失败: %s", e)
             raise RuntimeError(f"连接 WebDAV 失败：{str(e)[:150]}") from e
 
-        raw_xml = bytes(buf)
-        if b"<!DOCTYPE" in raw_xml.upper() or b"<!ENTITY" in raw_xml.upper():
-            raise RuntimeError("远端响应包含不安全的 XML 实体声明，已拒绝解析")
         items: list[dict[str, Any]] = []
-        try:
-            root = ET.fromstring(raw_xml)
-        except Exception as e:
-            logger.error("解析 WebDAV PROPFIND XML 失败: %s", e)
-            raise RuntimeError("远端备份目录返回内容无法解析（对方可能不是标准 WebDAV 服务）") from e
+        seen_paths: set[str] = set()
+        for subdir, raw_xml in raw_results:
+            try:
+                root = ET.fromstring(raw_xml)
+            except Exception as e:
+                logger.error("解析 WebDAV PROPFIND XML 失败: %s", e)
+                raise RuntimeError("远端备份目录返回内容无法解析（对方可能不是标准 WebDAV 服务）") from e
 
-        for resp_node in root.iter():
-            if not resp_node.tag.lower().endswith("response"):
-                continue
-            href = ""
-            size = 0
-            mtime = ""
-            is_dir = False
-            for elem in resp_node.iter():
-                tag = elem.tag.split("}")[-1].lower()
-                if tag == "href":
-                    href = elem.text or ""
-                elif tag == "getcontentlength":
-                    try:
-                        size = int(elem.text or 0)
-                    except ValueError:
-                        size = 0
-                elif tag == "getlastmodified":
-                    mtime = elem.text or ""
-                elif tag == "collection":
-                    is_dir = True
+            for resp_node in root.iter():
+                if not resp_node.tag.lower().endswith("response"):
+                    continue
+                href = ""
+                size = 0
+                mtime = ""
+                is_dir = False
+                for elem in resp_node.iter():
+                    tag = elem.tag.split("}")[-1].lower()
+                    if tag == "href":
+                        href = elem.text or ""
+                    elif tag == "getcontentlength":
+                        try:
+                            size = int(elem.text or 0)
+                        except ValueError:
+                            size = 0
+                    elif tag == "getlastmodified":
+                        mtime = elem.text or ""
+                    elif tag == "collection":
+                        is_dir = True
 
-            unquoted = urllib.parse.unquote(href).rstrip("/")
-            fname = unquoted.split("/")[-1]
-            # 仅保留 autosave_ 开头的 zip 备份文件
-            if href and not is_dir and fname.lower().endswith(".zip") and fname.startswith("autosave_"):
-                parsed_ts = _parse_mtime(mtime, fname)
-                kind = "auto" if fname.startswith("autosave_auto_") else "migration"
-                items.append({
-                    "name": fname,
-                    "size": size,
-                    "mtime": parsed_ts,
-                    "href": href,
-                    "kind": kind,
-                })
+                unquoted = urllib.parse.unquote(href).rstrip("/")
+                norm_path = urllib.parse.urlparse(unquoted).path.rstrip("/")
+                fname = unquoted.split("/")[-1]
+                # 仅保留 autosave_ 开头的 zip 备份文件
+                if href and not is_dir and fname.lower().endswith(".zip") and fname.startswith("autosave_"):
+                    dedup_key = norm_path or unquoted
+                    if dedup_key in seen_paths:
+                        continue
+                    seen_paths.add(dedup_key)
+                    folder = subdir if (subdir and f"/{subdir}/{fname}" in norm_path) else ""
+                    parsed_ts = _parse_mtime(mtime, fname)
+                    kind = "auto" if (folder == "auto" or fname.startswith("autosave_auto_")) else "migration"
+                    items.append({
+                        "name": fname,
+                        "size": size,
+                        "mtime": parsed_ts,
+                        "href": href,
+                        "kind": kind,
+                        "folder": folder,
+                    })
 
         # 按时间戳倒序，时间戳相同按文件名倒序
         items.sort(key=lambda x: (float(x.get("mtime") or 0), x.get("name") or ""), reverse=True)
         return items
 
     def delete_file(self, filename: str) -> bool:
-        """删除远端指定的备份文件。"""
+        """删除远端指定的备份文件（兼容专属子目录与历史根目录）。"""
         clean_name = str(filename or "").strip()
         if not clean_name or "/" in clean_name or "\\" in clean_name or ".." in clean_name:
             raise ValueError("非法的文件名")
-        del_url = self._build_url(f"{self.root_dir}/{clean_name}")
+        candidates = self._candidate_paths(clean_name)
         with self._client() as client:
-            r = client.delete(del_url)
-            if r.status_code in (200, 204):
-                logger.info("已成功删除 WebDAV 远端备份: %s", clean_name)
-                return True
-            if r.status_code == 404:
-                return True
-            raise RuntimeError(f"删除失败（HTTP {r.status_code}）")
+            for idx, rel_path in enumerate(candidates):
+                del_url = self._build_url(rel_path)
+                r = client.delete(del_url)
+                if r.status_code in (200, 204):
+                    logger.info("已成功删除 WebDAV 远端备份: %s (%s)", clean_name, rel_path)
+                    return True
+                if r.status_code == 404:
+                    if idx < len(candidates) - 1:
+                        continue
+                    return True
+                raise RuntimeError(f"删除失败（HTTP {r.status_code}）")
+        return True
 
-    def prune_backups(self, keep_count: int = 10) -> int:
-        """自动轮转：超出保留上限的旧备份文件自动删除。
+    def prune_backups(self, keep_count: int = 10, kind: str = "auto") -> int:
+        """自动轮转：仅按指定类型（默认仅 auto 定时备份）清理超出保留上限的旧备份。
 
+        手动整机迁移包（manual/）不会在定时自动轮转中被误删。
         轮转属于「上传成功后」的收尾动作：即便列取失败也不能让已经成功的备份被判为失败，
         因此这里吞掉异常并返回 0（真实原因由上传链路日志体现）。
         """
@@ -447,19 +511,22 @@ class WebDAVClient:
         except Exception as e:
             logger.warning("自动轮转跳过（列取远端备份失败）: %s", e)
             return 0
-        if len(backups) <= keep_count:
+        scoped = [it for it in backups if (not kind or it.get("kind") == kind)]
+        if len(scoped) <= keep_count:
             return 0
-        to_delete = backups[keep_count:]
+        to_delete = scoped[keep_count:]
         deleted = 0
         with self._client() as client:
             for it in to_delete:
                 fn = it["name"]
-                del_url = self._build_url(f"{self.root_dir}/{fn}")
+                folder = str(it.get("folder") or "").strip()
+                rel_path = f"{self.root_dir}/{folder}/{fn}" if folder else f"{self.root_dir}/{fn}"
+                del_url = self._build_url(rel_path)
                 try:
                     r = client.delete(del_url)
                     if r.status_code in (200, 204, 404):
                         deleted += 1
-                        logger.info("已自动清理 WebDAV 超期旧备份: %s", fn)
+                        logger.info("已自动清理 WebDAV 超期旧备份: %s (%s)", fn, rel_path)
                 except Exception as e:
                     logger.warning("清理 WebDAV 旧备份失败 (%s): %s", fn, e)
         return deleted

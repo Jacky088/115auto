@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from pydantic import BaseModel, Field
 
 from ... import auth, database as db
 from ...core import migration_bundle, webdav
@@ -116,6 +117,20 @@ def save_config(body: dict, _=Depends(require_user)):
     )
 
 
+class WebDAVKeepCountBody(BaseModel):
+    keep_count: int = Field(..., ge=1, le=100, description="定时备份保留份数（1~100）")
+
+
+@router.patch("/keep_count")
+def update_keep_count(body: WebDAVKeepCountBody, _=Depends(require_user)):
+    """无需重新测试连接，单独更新 WebDAV 定时备份自动清理保留份数（1~100）。"""
+    if not webdav.is_configured():
+        raise HTTPException(400, "尚未配置有效的 WebDAV 服务器")
+    val = int(body.keep_count)
+    db.set_setting("webdav_keep_count", val)
+    return {"ok": True, "keep_count": val}
+
+
 @router.delete("/config")
 def delete_config(_=Depends(require_user)):
     """清除已保存的 WebDAV 配置与凭据。"""
@@ -200,16 +215,15 @@ async def export_to_webdav(request: Request, body: dict | None = None, _=Depends
                 include_credentials=include_credentials,
                 meta_mode=meta_mode,
                 slim_db=slim_db,
+                bundle_type="migration",
             )
-            up_res = client.upload_file(zip_path, fname)
-            keep_count = int(db.get_setting("webdav_keep_count", 10) or 10)
-            pruned = client.prune_backups(keep_count)
+            up_res = client.upload_file(zip_path, fname, kind="migration")
             return {
                 "ok": True,
                 "filename": fname,
                 "bytes": up_res["bytes"],
                 "elapsed_sec": up_res["elapsed_sec"],
-                "pruned": pruned,
+                "pruned": 0,
             }
         finally:
             if work_dir and Path(work_dir).exists():

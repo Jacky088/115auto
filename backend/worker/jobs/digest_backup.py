@@ -35,13 +35,20 @@ def digest_text() -> str:
              f"❌ 失败/拦截：{by.get('failed', 0) + by.get('blocked', 0)}",
              f"⏭ 跳过/重复：{by.get('skipped', 0) + by.get('duplicate', 0)}",
              f"📥 队列剩余：{queued}"]
-    if db.get_setting("cookie_ok", None):
-        try:
-            sp = pan.space_info()
-            tb = lambda b: f"{b / (1 << 40):.1f}TB"
-            lines.append(f"💾 115 空间：已用 {tb(sp['use'])}/{tb(sp['total'])}（{sp['ratio']}%）")
-        except Exception:
-            pass
+    from ...pan115 import manager as pan_mgr
+    accs = db.list_accounts(enabled_only=True) or [{"id": 1, "name": "默认账户"}]
+    multi = len(accs) > 1
+    tb = lambda b: f"{b / (1 << 40):.1f}TB"
+    for a in accs:
+        aid = int(a["id"])
+        if db.get_account_setting(aid, "cookie_ok", None):
+            try:
+                with pan_mgr.account_scope(aid):
+                    sp = pan.space_info()
+                prefix = f"[{a['name']}] " if multi else ""
+                lines.append(f"💾 {prefix}115 空间：已用 {tb(sp['use'])}/{tb(sp['total'])}（{sp['ratio']}%）")
+            except Exception:
+                pass
     subs = db.query("SELECT keyword, last_ep, last_title FROM subscriptions"
                     " WHERE enabled=1 AND last_match_at IS NOT NULL ORDER BY last_match_at DESC LIMIT 5")
     if subs:
@@ -195,8 +202,8 @@ async def auto_backup_loop():
                                             slim_db=True,
                                             bundle_type="auto",
                                         )
-                                        up_res = client.upload_file(zip_path, fname)
-                                        pruned = client.prune_backups(dav_keep)
+                                        up_res = client.upload_file(zip_path, fname, kind="auto")
+                                        pruned = client.prune_backups(dav_keep, kind="auto")
                                         return fname, up_res["bytes"], pruned
                                     finally:
                                         if work_dir and Path(work_dir).exists():
