@@ -5,6 +5,8 @@ __pycache__/
 *.pyc
 backend/static/
 web/dist/
+# 发版脚本默认输出目录（scripts/package_release.py）
+/dist/
 方案.md
 # 安卓壳工程构建产物与签名密钥（密钥绝不入库）
 android/.gradle/

@@ -34,7 +34,10 @@ jobs:
           python-version: "3.12"
 
       - name: Package release zip
-        run: python scripts/package_release.py --out dist/115autosave.zip
+        run: |
+          python scripts/package_release.py --out dist/115autosave.zip
+          # 明确校验产物存在：曾因脚本硬编码输出路径导致 Release 静默缺失整包
+          test -s dist/115autosave.zip
 
       - name: Upload Release Zip
         if: startsWith(github.ref, 'refs/tags/')

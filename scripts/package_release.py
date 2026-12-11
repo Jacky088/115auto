@@ -12,6 +12,7 @@
 - 确认 docker-entrypoint.sh 为 LF 换行（防止 Linux 容器启动报 no such file or directory）
 - 确认 backend/config.py 与 web/package.json 版本号一致
 """
+import argparse
 import json
 import os
 import re
@@ -19,7 +20,7 @@ import zipfile
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-OUTPUT_ZIP = Path(r"C:\Users\littl\Desktop\115autosave.zip")
+DEFAULT_OUTPUT_ZIP = ROOT_DIR / "dist" / "115autosave.zip"
 
 EXCLUDE_DIRS = {
     ".git",
@@ -111,17 +112,21 @@ def preflight_check() -> str:
     return app_ver
 
 
-def build_zip():
+def build_zip(output_zip: Path = DEFAULT_OUTPUT_ZIP):
+    output_zip = Path(output_zip)
+    if not output_zip.is_absolute():
+        output_zip = (Path.cwd() / output_zip).resolve()
     ver = preflight_check()
-    print(f"预检通过（版本 v{ver}），正在从 {ROOT_DIR} 打包到 {OUTPUT_ZIP}...")
-    if OUTPUT_ZIP.exists():
+    print(f"预检通过（版本 v{ver}），正在从 {ROOT_DIR} 打包到 {output_zip}...")
+    output_zip.parent.mkdir(parents=True, exist_ok=True)
+    if output_zip.exists():
         try:
-            OUTPUT_ZIP.unlink()
+            output_zip.unlink()
         except Exception as e:
             print(f"删除旧 zip 失败: {e}")
 
     file_count = 0
-    with zipfile.ZipFile(OUTPUT_ZIP, "w", zipfile.ZIP_DEFLATED) as zf:
+    with zipfile.ZipFile(output_zip, "w", zipfile.ZIP_DEFLATED) as zf:
         for root, dirs, files in os.walk(ROOT_DIR):
             dirs[:] = sorted(d for d in dirs if d not in EXCLUDE_DIRS)
             for file in sorted(files):
@@ -132,11 +137,11 @@ def build_zip():
                 zf.write(abs_file, str(rel_file).replace("\\", "/"))
                 file_count += 1
 
-    size_mb = OUTPUT_ZIP.stat().st_size / (1024 * 1024)
+    size_mb = output_zip.stat().st_size / (1024 * 1024)
     print(f"打包完成！共写入 {file_count} 个文件，文件大小: {size_mb:.2f} MB")
 
     # 严格校验：黑名单阻断 + 核心容器/静态运行文件完备性 + LF 校验
-    with zipfile.ZipFile(OUTPUT_ZIP, "r") as zf:
+    with zipfile.ZipFile(output_zip, "r") as zf:
         names = zf.namelist()
         name_set = set(names)
         forbidden = [
@@ -202,5 +207,16 @@ def build_zip():
               "包内 Python 全部可编译")
 
 
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description="打包 115AutoSave 发行 zip")
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=DEFAULT_OUTPUT_ZIP,
+        help=f"输出 zip 路径（默认 {DEFAULT_OUTPUT_ZIP}）",
+    )
+    return parser.parse_args(argv)
+
+
 if __name__ == "__main__":
-    build_zip()
+    build_zip(parse_args().out)
