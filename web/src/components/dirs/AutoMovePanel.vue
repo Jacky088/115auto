@@ -37,6 +37,10 @@
       </div>
     </template>
 
+    <div class="tip-box" style="margin-bottom: 12px">
+      <strong>作用域提示：</strong>本页功能总开关与定时计划为<strong>全局共享</strong>，对所有已启用工作区生效；下方归档规则、目录映射与排除名单按当前工作区独立保存。停用某个工作区后，它将自动退出定时任务。
+    </div>
+
     <el-alert
       v-if="!systemRunning"
       type="warning"

@@ -83,6 +83,14 @@ def _redact(message: str) -> str:
 
 def log(level: str, module: str, message: str):
     message = _redact(message)
+    # 在调用线程快照当前工作区：事件循环内的日志会转交普通线程写 DB，
+    # 而 ContextVar 不会传播到 threading.Thread，必须在此刻取值后显式传入，
+    # 否则异步链路产生的日志会统一落到 account_id=0（全局），无法按工作区查询。
+    try:
+        from ..pan115.manager import current_account_id
+        account_id = current_account_id.get()
+    except Exception:
+        account_id = None
     with _buf_lock:
         entry = {"boot_id": BOOT_ID, "seq": next(_seq), "level": level, "module": module,
                  "message": message, "ts": time.time()}
@@ -96,9 +104,9 @@ def log(level: str, module: str, message: str):
             on_loop = False
         if on_loop:
             # 事件循环线程：DB 写入交给后台线程（fire-and-forget），绝不阻塞循环本身
-            _submit_log(lambda: db.add_log(level, module, message))
+            _submit_log(lambda: db.add_log(level, module, message, account_id))
         else:
-            db.add_log(level, module, message)
+            db.add_log(level, module, message, account_id)
     except Exception:
         pass
     target = _loop

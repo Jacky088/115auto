@@ -1,13 +1,14 @@
 """Phase 2 单元测试：多 115 账户管道隔离、队列跳过冷却账户、STRM/OpenList 隔离与日志隔离。"""
 from __future__ import annotations
 
+import asyncio
 import importlib
 import time
 from pathlib import Path
 from unittest.mock import patch
 
 from backend import config, database as db
-from backend.core import classifier, filters, pipeline, subscribe, transfer_gate
+from backend.core import classifier, filters, logstream, pipeline, subscribe, transfer_gate
 from backend.pan115 import client as pan, manager as pan_mgr
 from backend.worker import queue_worker
 from backend.worker.media_worker import common as mw_common, strm as mw_strm
@@ -146,6 +147,32 @@ def test_strm_openlist_settings_and_logs_isolated_per_account(tmp_path: Path):
             db.add_log("INFO", "test", "log_acc2", account_id=aid2)
             assert len(db.query("SELECT * FROM logs WHERE account_id=1 AND message='log_acc1'")) == 1
             assert len(db.query("SELECT * FROM logs WHERE account_id=? AND message='log_acc1'", (aid2,))) == 0
+        finally:
+            if getattr(db, "_conn", None) is not None:
+                db._conn.close()
+                db._conn = None
+
+
+def test_async_log_keeps_account_attribution(tmp_path: Path):
+    """事件循环内产生的日志转交后台写线程后，仍归属于发起时的工作区，而非落到 account_id=0。"""
+    p1, p2, p3 = _init_temp_db(tmp_path)
+    with p1, p2, p3:
+        importlib.reload(db)
+        db.init()
+        try:
+            acc2 = db.create_account("异步日志号")
+            aid2 = int(acc2["id"])
+
+            async def _emit():
+                with pan_mgr.account_scope(aid2):
+                    logstream.info("test", "async_log_acc2")
+
+            asyncio.run(_emit())
+            logstream._log_q.join()
+
+            rows = db.query("SELECT account_id FROM logs WHERE message='async_log_acc2'")
+            assert len(rows) == 1
+            assert int(rows[0]["account_id"]) == aid2
         finally:
             if getattr(db, "_conn", None) is not None:
                 db._conn.close()
