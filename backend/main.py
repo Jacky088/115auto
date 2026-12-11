@@ -3,11 +3,12 @@ import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import auth, config, database as db, pan115  # noqa: F401
-from .api import account, dedupe, ext, files, manage, media, ws
+from .api import account, accounts_manage, dedupe, ext, files, manage, media, ws
 from .core import logstream
 from .tg import episode_backfill, polling, userbot
 from .worker import bot_commands, jobs, queue_worker
@@ -38,6 +39,9 @@ def _harden_credential_files():
     candidates = [config.COOKIE_FILE, config.SECRET_FILE, auth.INITIAL_PASSWORD_FILE,
                   config.TG_SESSION_FILE.with_name(config.TG_SESSION_FILE.name + ".session"),
                   config.TG_SESSION_FILE.with_name(config.TG_SESSION_FILE.name + ".session-journal")]
+    cookies_dir = config.DATA_DIR / "cookies"
+    if cookies_dir.is_dir():
+        candidates.extend(cookies_dir.glob("*.txt"))
     for p in candidates:
         try:
             if p.exists():
@@ -90,7 +94,11 @@ async def lifespan(app: FastAPI):
     from .worker import media_worker
     _background.append(asyncio.create_task(media_worker.media_organize_loop()))
     if recovered_scrape:
-        media_worker.schedule_commit_runner_if_idle()
+        q_aids = db.query(
+            "SELECT DISTINCT account_id FROM media_tasks WHERE task_kind='scrape' AND status='queued' ORDER BY account_id ASC"
+        )
+        for r in (q_aids or [{"account_id": 1}]):
+            media_worker.schedule_commit_runner_if_idle(account_id=int(r["account_id"] or 1))
     yield
     # 优雅停机：先取消后台任务并等待退出，再断开 Userbot —— 保证 Telethon session
     # 与 SQLite（WAL）完整落盘，避免强杀后 session 文件损坏需要重新登录
@@ -156,6 +164,8 @@ class _BodyLimitMiddleware:
 
 
 app.add_middleware(_BodyLimitMiddleware)
+# 对 JS/CSS/HTML/JSON 等大响应启用 GZip 压缩（Starlette 自动跳过 zip/图片/woff2/SSE，大块转线程池不阻塞事件循环）
+app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=6)
 
 
 @app.middleware("http")
@@ -167,12 +177,18 @@ async def security_headers(request, call_next):
     cl = request.headers.get("content-length")
     if cl and cl.isdigit() and int(cl) > limit:
         return JSONResponse({"detail": "请求体过大"}, status_code=413)
-    resp = await call_next(request)
+    from .api.deps import resolve_request_account_id
+    from .pan115 import manager as _pan_mgr
+    tok = _pan_mgr.current_account_id.set(resolve_request_account_id(request))
+    try:
+        resp = await call_next(request)
+    finally:
+        _pan_mgr.current_account_id.reset(tok)
     # 升级友好缓存策略：index.html 不缓存（发版后浏览器立即拿到新资产清单，避免旧清单
     # 引用已不存在的哈希文件名导致白屏）；/assets/ 文件名带内容哈希，可安全永久缓存；
     # PWA sw.js 强制不走 HTTP 缓存以确保版本及时检测更新，并设置 Service-Worker-Allowed
     if request.url.path in ("/", "/index.html"):
-        resp.headers.setdefault("Cache-Control", "no-cache")
+        resp.headers.setdefault("Cache-Control", "no-cache, no-store, must-revalidate")
     elif request.url.path == "/sw.js":
         resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
         resp.headers.setdefault("Service-Worker-Allowed", "/")
@@ -202,6 +218,7 @@ app.include_router(media.poster_router)
 app.include_router(dedupe.router)
 app.include_router(ext.router)
 app.include_router(account.router)
+app.include_router(accounts_manage.router)
 app.include_router(files.router)
 app.include_router(ws.router)
 

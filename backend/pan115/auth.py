@@ -9,6 +9,7 @@ import qrcode.image.svg
 
 from .. import config, database as db
 from ..core import logstream
+from . import manager as _mgr
 
 
 def _pan():
@@ -89,14 +90,11 @@ def _login_err_hint(resp: dict) -> str:
     return f"获取 cookie 失败: {_pan().Pan115Error._scrub(raw)}"
 
 
-def qrcode_finish(uid: str, app: str) -> dict:
-    """扫码确认成功后取 cookie 并保存。
-
-    取 cookie 接口对并发/重复调用敏感（易报"IP登录异常"），这里：
-    - 进程内加锁串行化，避免多端同时轮询时并发取 cookie
-    - 失败自动重试 3 次（间隔 1.5s），规避瞬时风控；确定性风控错误（如 40101017）不重试
-    """
+def qrcode_finish(uid: str, app: str, account_id: int | None = None) -> dict:
+    """扫码确认成功后取 cookie 并保存（支持按 account_id 写入独立 Cookie 文件）。"""
     from p115client import P115Client
+    aid = _mgr.resolve_account_id(account_id)
+    cookie_path = _mgr.get_cookie_path(aid)
     last_err: Exception | None = None
     app = _norm_qr_app(app)  # 白名单校验（qrcode_poll 的 app 来自请求体）
     with _finish_lock:
@@ -105,12 +103,15 @@ def qrcode_finish(uid: str, app: str) -> dict:
                 resp = P115Client.login_qrcode_scan_result(uid, app)
                 cookie = (resp.get("data") or {}).get("cookie", "") or resp.get("cookie", "")
                 if cookie:
-                    config.COOKIE_FILE.write_text(cookie)
-                    config.secure_file(config.COOKIE_FILE)
-                    _pan().reset_client()
-                    db.set_setting("cookie_ok", True)
-                    logstream.info("115", "扫码登录成功")
-                    return {"ok": True}
+                    cookie_path.parent.mkdir(parents=True, exist_ok=True)
+                    cookie_path.write_text(cookie)
+                    config.secure_file(cookie_path)
+                    _pan().reset_client(account_id=aid)
+                    db.update_account(aid, cookie_ok=1, cookie_file=str(cookie_path))
+                    if aid == db.get_default_account_id():
+                        db.set_setting("cookie_ok", True)
+                    logstream.info("115", f"扫码登录成功（账户 #{aid}）", )
+                    return {"ok": True, "account_id": aid}
                 # 确定性风控错误（老乡验证等）：重试无意义且会加重风控，直接给出指引
                 errno = str(resp.get("errno") or resp.get("code") or "")
                 if errno in _LOGIN_RISK_HINT:
@@ -147,19 +148,32 @@ def validate_cookie(cookie: str) -> dict:
         return {"ok": False, "name": "", "cookie": cookie, "err": f"Cookie 校验失败: {str(resp)[:200]}"}
     data = resp.get("data", {}) or {}
     name = data.get("user_name", "") or data.get("uname", "")
-    return {"ok": True, "name": name, "cookie": cookie, "err": ""}
+    uid = str(data.get("user_id") or data.get("uid") or "").strip()
+    return {"ok": True, "name": name, "uid": uid, "cookie": cookie, "err": ""}
 
 
-def import_cookie(cookie: str) -> dict:
+def import_cookie(cookie: str, account_id: int | None = None) -> dict:
     """手动导入 cookie（海外 VPS 扫码被风控时的替代方案）：经统一校验入口通过后保存。"""
+    aid = _mgr.resolve_account_id(account_id)
     v = validate_cookie(cookie)
     if not v["ok"]:
         raise _pan().Pan115Error(v["err"])
-    config.COOKIE_FILE.write_text(v["cookie"])  # 落盘用校验时归一化后的同一份
-    config.secure_file(config.COOKIE_FILE)
-    _pan().reset_client()
-    db.set_setting("cookie_ok", True)
-    logstream.info("115", f"手动导入 Cookie 成功（账号：{v['name']}）")
-    return {"ok": True, "name": v["name"]}
+    uid = str(v.get("uid") or "").strip()
+    if uid:
+        for acc in db.list_accounts():
+            if int(acc["id"]) != aid and str(acc.get("uid") or "").strip() == uid:
+                raise _pan().Pan115Error(
+                    f"该 115 账号（UID={uid}）已绑定到工作区「{acc['name']}」，请勿重复导入同一账号"
+                )
+    cookie_path = _mgr.get_cookie_path(aid)
+    cookie_path.parent.mkdir(parents=True, exist_ok=True)
+    cookie_path.write_text(v["cookie"])  # 落盘用校验时归一化后的同一份
+    config.secure_file(cookie_path)
+    _pan().reset_client(account_id=aid)
+    db.update_account(aid, uid=uid, cookie_ok=1, cookie_file=str(cookie_path))
+    if aid == db.get_default_account_id():
+        db.set_setting("cookie_ok", True)
+    logstream.info("115", f"手动导入 Cookie 成功（账户 #{aid}：{v['name']}）")
+    return {"ok": True, "name": v["name"], "uid": uid, "account_id": aid}
 
 

@@ -3,11 +3,31 @@ import json
 import time
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS accounts(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL DEFAULT '默认账户',
+    uid TEXT NOT NULL DEFAULT '',
+    cookie_file TEXT NOT NULL DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    is_default INTEGER NOT NULL DEFAULT 0,
+    priority INTEGER NOT NULL DEFAULT 100,
+    cookie_ok INTEGER,
+    space_total INTEGER NOT NULL DEFAULT 0,
+    space_used INTEGER NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS account_settings(
+    account_id INTEGER NOT NULL,
+    key TEXT NOT NULL,
+    value TEXT,
+    PRIMARY KEY(account_id, key)
+);
 CREATE TABLE IF NOT EXISTS settings(
     key TEXT PRIMARY KEY, value TEXT
 );
 CREATE TABLE IF NOT EXISTS channels(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL DEFAULT 1,
     type TEXT NOT NULL,               -- polling | userbot
     name TEXT NOT NULL,               -- 频道名（不含 @）
     enabled INTEGER NOT NULL DEFAULT 1,
@@ -19,6 +39,7 @@ CREATE TABLE IF NOT EXISTS channels(
 );
 CREATE TABLE IF NOT EXISTS rules(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL DEFAULT 1,
     pattern TEXT NOT NULL,
     category TEXT NOT NULL,
     priority INTEGER NOT NULL DEFAULT 100,
@@ -26,20 +47,24 @@ CREATE TABLE IF NOT EXISTS rules(
     note TEXT DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS routes(
-    category TEXT PRIMARY KEY,
+    account_id INTEGER NOT NULL DEFAULT 1,
+    category TEXT NOT NULL,
     target_dir TEXT NOT NULL,          -- 分享转存目标目录；'skip' 表示不转存
-    offline_dir TEXT NOT NULL DEFAULT ''  -- 云下载目标目录；留空=与分享转存相同；'skip' 表示不云下载
+    offline_dir TEXT NOT NULL DEFAULT '', -- 云下载目标目录；留空=与分享转存相同；'skip' 表示不云下载
+    PRIMARY KEY(account_id, category)
 );
 CREATE TABLE IF NOT EXISTS blacklist(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL DEFAULT 1,
     type TEXT NOT NULL,                -- channel | keyword | file_pattern
     value TEXT NOT NULL,
     note TEXT DEFAULT '',
     created_at REAL NOT NULL,
-    UNIQUE(type, value)
+    UNIQUE(account_id, type, value)
 );
 CREATE TABLE IF NOT EXISTS blacklist_hits(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL DEFAULT 1,
     channel TEXT, message_id INTEGER,
     text TEXT, share_code TEXT,
     rule_type TEXT, rule_value TEXT,   -- 命中的规则
@@ -48,7 +73,8 @@ CREATE TABLE IF NOT EXISTS blacklist_hits(
 );
 CREATE TABLE IF NOT EXISTS subscriptions(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    keyword TEXT NOT NULL UNIQUE,      -- 匹配关键词（对消息标题/正文做不区分大小写的子串匹配）
+    account_id INTEGER NOT NULL DEFAULT 1,
+    keyword TEXT NOT NULL,             -- 匹配关键词（对消息标题/正文做不区分大小写的子串匹配）
     note TEXT DEFAULT '',
     enabled INTEGER NOT NULL DEFAULT 1,
     aliases TEXT DEFAULT '',           -- 别名（JSON 数组）：TMDB 原始名等，任一命中即算命中
@@ -62,17 +88,20 @@ CREATE TABLE IF NOT EXISTS subscriptions(
     last_match_at REAL,                -- 最近命中时间
     min_quality TEXT DEFAULT '',       -- 该订阅最低画质（空=跟随全局设置）
     auto_disable_movie INTEGER NOT NULL DEFAULT 1,  -- 电影类型命中转存后是否自动停用
-    created_at REAL NOT NULL
+    created_at REAL NOT NULL,
+    UNIQUE(account_id, keyword)
 );
 CREATE TABLE IF NOT EXISTS messages(
+    account_id INTEGER NOT NULL DEFAULT 1,
     channel TEXT NOT NULL,
     message_id INTEGER NOT NULL,
     text TEXT,
     processed_at REAL NOT NULL,
-    PRIMARY KEY(channel, message_id)
+    PRIMARY KEY(account_id, channel, message_id)
 );
 CREATE TABLE IF NOT EXISTS transfers(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL DEFAULT 1,
     kind TEXT NOT NULL DEFAULT 'share',   -- share 分享转存 | offline 云下载(ed2k/磁力)
     share_code TEXT NOT NULL,
     receive_code TEXT DEFAULT '',
@@ -110,15 +139,20 @@ CREATE INDEX IF NOT EXISTS idx_transfers_created ON transfers(created_at);
 -- 消息列表页按 (channel, message_id) 关联转存状态（相关子查询），无索引会随记录量线性变慢
 CREATE INDEX IF NOT EXISTS idx_transfers_channel_msg ON transfers(channel, message_id);
 CREATE TABLE IF NOT EXISTS daily_quota(
-    day TEXT PRIMARY KEY, count INTEGER NOT NULL DEFAULT 0
+    account_id INTEGER NOT NULL DEFAULT 1,
+    day TEXT NOT NULL,
+    count INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(account_id, day)
 );
 CREATE TABLE IF NOT EXISTS logs(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL DEFAULT 0,
     level TEXT, module TEXT, message TEXT, created_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_logs_created ON logs(created_at);
 CREATE TABLE IF NOT EXISTS auto_move_rules(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL DEFAULT 1,
     source_dir TEXT NOT NULL,
     target_dir TEXT NOT NULL,
     keyword TEXT NOT NULL,
@@ -132,6 +166,7 @@ CREATE TABLE IF NOT EXISTS auto_move_rules(
 );
 CREATE TABLE IF NOT EXISTS media_rules(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL DEFAULT 1,
     name TEXT DEFAULT '',
     source_dir TEXT NOT NULL,
     target_dir TEXT NOT NULL DEFAULT '',
@@ -145,6 +180,7 @@ CREATE TABLE IF NOT EXISTS media_rules(
 );
 CREATE TABLE IF NOT EXISTS media_tasks(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL DEFAULT 1,
     task_kind TEXT NOT NULL DEFAULT 'scrape',
     rule_id INTEGER NOT NULL DEFAULT 0,
     media_type TEXT DEFAULT '',
@@ -180,6 +216,7 @@ CREATE INDEX IF NOT EXISTS idx_media_tasks_status ON media_tasks(status, task_ki
 CREATE INDEX IF NOT EXISTS idx_media_tasks_batch ON media_tasks(tg_batch_id);
 CREATE TABLE IF NOT EXISTS organized_records(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL DEFAULT 1,
     task_id INTEGER DEFAULT 0,
     file_id TEXT DEFAULT '',
     parent_cid TEXT DEFAULT '',
@@ -204,6 +241,7 @@ CREATE INDEX IF NOT EXISTS idx_org_records_orig ON organized_records(orig_name, 
 CREATE INDEX IF NOT EXISTS idx_org_records_batch ON organized_records(batch_id);
 CREATE TABLE IF NOT EXISTS media_strm_logs(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL DEFAULT 1,
     action TEXT NOT NULL DEFAULT 'generate',
     title TEXT DEFAULT '',
     strm_path TEXT DEFAULT '',
@@ -215,6 +253,7 @@ CREATE TABLE IF NOT EXISTS media_strm_logs(
 CREATE INDEX IF NOT EXISTS idx_strm_logs_created ON media_strm_logs(created_at DESC);
 CREATE TABLE IF NOT EXISTS dedupe_rules(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL DEFAULT 1,
     name TEXT DEFAULT '',
     source_dir TEXT NOT NULL,
     include_subdirs INTEGER NOT NULL DEFAULT 1,
@@ -226,6 +265,7 @@ CREATE TABLE IF NOT EXISTS dedupe_rules(
 );
 CREATE TABLE IF NOT EXISTS dedupe_records(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL DEFAULT 1,
     batch_id TEXT DEFAULT '',
     rule_id INTEGER NOT NULL DEFAULT 0,
     file_id TEXT DEFAULT '',
@@ -256,15 +296,18 @@ CREATE TABLE IF NOT EXISTS media_tg_batches(
 -- ---- 扫描索引（三套预览共用：分流整理 / 目录整理刮削 / 重复清理）----
 -- 目录级索引：TTL 内直接读索引零请求；本程序写操作后置 dirty 触发增量重扫
 CREATE TABLE IF NOT EXISTS scan_dirs(
-    cid INTEGER PRIMARY KEY,
+    account_id INTEGER NOT NULL DEFAULT 1,
+    cid INTEGER NOT NULL,
     path TEXT DEFAULT '',
     entry_count INTEGER NOT NULL DEFAULT 0,
     last_scan_at REAL,
     last_full_at REAL,
-    dirty INTEGER NOT NULL DEFAULT 0
+    dirty INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(account_id, cid)
 );
--- 条目级索引：cid+file_id 唯一，gone_at 标记已消失条目（软删，便于判重与续扫）
+-- 条目级索引：account_id+cid+file_id 唯一，gone_at 标记已消失条目（软删，便于判重与续扫）
 CREATE TABLE IF NOT EXISTS scan_entries(
+    account_id INTEGER NOT NULL DEFAULT 1,
     cid INTEGER NOT NULL,
     file_id TEXT NOT NULL,
     name TEXT NOT NULL DEFAULT '',
@@ -276,7 +319,7 @@ CREATE TABLE IF NOT EXISTS scan_entries(
     uptime REAL NOT NULL DEFAULT 0,
     seen_at REAL NOT NULL DEFAULT 0,
     gone_at REAL,
-    PRIMARY KEY(cid, file_id)
+    PRIMARY KEY(account_id, cid, file_id)
 );
 CREATE INDEX IF NOT EXISTS idx_scan_entries_file ON scan_entries(file_id);
 CREATE INDEX IF NOT EXISTS idx_scan_entries_uptime ON scan_entries(cid, uptime);

@@ -15,6 +15,7 @@ import time
 import unicodedata
 
 from .. import database as db
+from ..pan115 import manager as _pan_mgr
 from . import episode
 
 # 归一化时仅保留：数字、小写字母、中日韩文字（汉字/假名/谚文）
@@ -24,28 +25,30 @@ MAX_KEYWORD_LEN = 100
 MAX_ALIASES = 20
 
 _subs_cache_lock = threading.Lock()
-_subs_cache: tuple[list[dict], float] = ([], 0.0)
+_subs_cache: dict[int, tuple[list[dict], float]] = {}
 _SUBS_CACHE_TTL = 5.0
 
 
-def invalidate_cache() -> None:
+def invalidate_cache(account_id: int | None = None) -> None:
     """订阅增删改后立即清空进程内订阅缓存。"""
-    global _subs_cache
     with _subs_cache_lock:
-        _subs_cache = ([], 0.0)
+        if account_id is None:
+            _subs_cache.clear()
+        else:
+            _subs_cache.pop(_pan_mgr.resolve_account_id(account_id), None)
 
 
-def _get_enabled_subs() -> list[dict]:
+def _get_enabled_subs(account_id: int | None = None) -> list[dict]:
     """带 5 秒 TTL 的启用订阅缓存，降低高频消息进线时的重复读库开销。"""
-    global _subs_cache
+    aid = _pan_mgr.resolve_account_id(account_id)
     now = time.monotonic()
     with _subs_cache_lock:
-        rows, exp = _subs_cache
-        if now < exp:
-            return rows
-    fresh = [dict(r) for r in db.query("SELECT * FROM subscriptions WHERE enabled=1 ORDER BY id")]
+        cached = _subs_cache.get(aid)
+        if cached is not None and now < cached[1]:
+            return cached[0]
+    fresh = [dict(r) for r in db.query("SELECT * FROM subscriptions WHERE account_id=? AND enabled=1 ORDER BY id", (aid,))]
     with _subs_cache_lock:
-        _subs_cache = (fresh, time.monotonic() + _SUBS_CACHE_TTL)
+        _subs_cache[aid] = (fresh, time.monotonic() + _SUBS_CACHE_TTL)
     return fresh
 
 
@@ -115,7 +118,7 @@ def excludes_of(sub: dict) -> list[str]:
     return aliases_of({"aliases": sub.get("exclude_keywords") or ""})
 
 
-def match_all(text: str) -> list[dict]:
+def match_all(text: str, account_id: int | None = None) -> list[dict]:
     """返回所有命中的启用中订阅（一条消息可同时命中多个订阅）。
 
     匹配策略（两级 + 排除词过滤）：
@@ -129,7 +132,7 @@ def match_all(text: str) -> list[dict]:
     low = str(text).lower()
     text_norm = normalize(text)
     hits = []
-    for row in _get_enabled_subs():
+    for row in _get_enabled_subs(account_id=account_id):
         if any(_term_hit(t, text_norm, low) for t in terms_of(row)):
             ex = excludes_of(row)
             if ex and any(_term_hit(e, text_norm, low) for e in ex):
@@ -144,12 +147,14 @@ def match(text: str) -> dict | None:
     return hits[0] if hits else None
 
 
-def find_conflict(keyword: str, aliases=None, exclude_id: int | None = None) -> dict | None:
+def find_conflict(keyword: str, aliases=None, exclude_id: int | None = None,
+                  account_id: int | None = None) -> dict | None:
     """按归一化口径检查重复订阅（关键词与别名交叉比对）。"""
+    aid = _pan_mgr.resolve_account_id(account_id)
     incoming = {normalize(x) for x in [keyword, *(aliases or [])] if normalize(x)}
     if not incoming:
         return None
-    for r in db.query("SELECT * FROM subscriptions ORDER BY id"):
+    for r in db.query("SELECT * FROM subscriptions WHERE account_id=? ORDER BY id", (aid,)):
         if exclude_id and r["id"] == exclude_id:
             continue
         row = dict(r)

@@ -5,6 +5,7 @@
 本模块末尾保留全部既有符号重导出以维持 100% 向后兼容。
 """
 import asyncio
+import contextvars
 import functools
 import re
 import threading
@@ -23,100 +24,61 @@ _NET_EXC_TYPES = (
     else (httpx.HTTPError, ConnectionError, TimeoutError, OSError)
 )
 
-from .. import config, database as db
-_lock = threading.Lock()
-_client = None  # P115Client 单例（懒加载）
+from .. import database as db
+from . import manager as _mgr
 
-# ---- 115 风控自适应限速 ----
-# 连续出现风控征兆错误时放大转存间隔（1→2→3→5→8 倍），成功若干次后逐级恢复。
-# 转存节奏由 queue_worker 读取 pace_factor() 应用。
-_risk_lock = threading.Lock()
-_consec_risk = 0
-_risk_cooldown_until = 0.0
-_last_risk_err = ""
-_last_risk_at = 0.0
-_RISK_KEYWORDS = ("频繁", "风控", "验证码", "ip登录异常", "too many")
-# limit / 405 / 429 / 990001 用词边界匹配：errno=405/429/990001、HTTP 405/429、rate limit 命中；
-# "abc405xx"（分享码）、"file size limitation" 等无关错误串不命中（子串匹配误升退避档）
-_RISK_WORD_RE = re.compile(r"(?<![0-9a-z])(?:limit|405|429|990001)(?![0-9a-z])")
-_PACE_STEPS = (1, 2, 3, 5, 8)
-_COOLDOWN_STEPS = (0, 60, 180, 600, 1800)  # 各风控档位对应的自适应冷却秒数
+_lock = threading.Lock()
+_client = None  # 兼容旧单测直接 patch _client 的兜底引用
+
+# ---- 115 风控自适应限速（已迁移至 pan115/manager.py 按 account_id 独立维护） ----
+_RISK_KEYWORDS = _mgr._RISK_KEYWORDS
+_RISK_WORD_RE = _mgr._RISK_WORD_RE
+_PACE_STEPS = _mgr._PACE_STEPS
+_COOLDOWN_STEPS = _mgr._COOLDOWN_STEPS
 
 
 def _hits_risk_keyword(s: str) -> bool:
-    return any(k in s for k in _RISK_KEYWORDS) or bool(_RISK_WORD_RE.search(s))
+    return _mgr.hits_risk_keyword(s)
 
 
-def note_115_error(err: str):
-    """转存相关接口报错后调用：命中风控征兆词则升级退避档位并启动指数冷却。"""
-    global _consec_risk, _risk_cooldown_until, _last_risk_err, _last_risk_at
-    s = (err or "").lower()
-    with _risk_lock:
-        if _hits_risk_keyword(s):
-            _consec_risk = min(_consec_risk + 1, len(_PACE_STEPS) - 1)
-            now = time.time()
-            _last_risk_at = now
-            _last_risk_err = (err or "").strip()[:160]
-            cd = _COOLDOWN_STEPS[_consec_risk]
-            if cd > 0:
-                _risk_cooldown_until = max(_risk_cooldown_until, now + cd)
+def note_115_error(err: str, account_id: int | None = None):
+    """转存相关接口报错后调用：命中风控征兆词则升级对应账户退避档位并启动指数冷却。"""
+    _mgr.get_runtime(account_id).note_error(err)
 
 
-def note_115_ok():
-    """一次完整成功后调用：逐级恢复到正常节奏并解除冷却。"""
-    global _consec_risk, _risk_cooldown_until
-    with _risk_lock:
-        if _consec_risk > 0:
-            _consec_risk -= 1
-        if _consec_risk == 0:
-            _risk_cooldown_until = 0.0
+def note_115_ok(account_id: int | None = None):
+    """一次完整成功后调用：逐级恢复对应账户到正常节奏并解除冷却。"""
+    _mgr.get_runtime(account_id).note_ok()
 
 
-def pace_factor() -> int:
-    """当前应使用的间隔倍数（1 = 正常）。"""
-    with _risk_lock:
-        return _PACE_STEPS[_consec_risk]
+def pace_factor(account_id: int | None = None) -> int:
+    """当前账户应使用的间隔倍数（1 = 正常）。"""
+    return _mgr.get_runtime(account_id).pace_factor()
 
 
-def risk_cooldown_remaining() -> int:
-    """当前仍需等待的风控冷却剩余秒数（0 表示无冷却）。"""
-    with _risk_lock:
-        rem = _risk_cooldown_until - time.time()
-        return max(0, int(rem))
+def risk_cooldown_remaining(account_id: int | None = None) -> int:
+    """当前账户仍需等待的风控冷却剩余秒数（0 表示无冷却）。"""
+    return _mgr.get_runtime(account_id).risk_cooldown_remaining()
 
 
-def risk_status() -> dict:
-    """返回当前 115 风控退避与冷却状态，供仪表盘看板展示。"""
-    with _risk_lock:
-        now = time.time()
-        rem = max(0, int(_risk_cooldown_until - now))
-        return {
-            "level": _consec_risk,
-            "max_level": len(_PACE_STEPS) - 1,
-            "pace_factor": _PACE_STEPS[_consec_risk],
-            "cooling": rem > 0,
-            "cooldown_remaining_sec": rem,
-            "cooldown_until": _risk_cooldown_until if rem > 0 else 0.0,
-            "last_error": _last_risk_err,
-            "last_risk_at": _last_risk_at,
-        }
+def risk_status(account_id: int | None = None) -> dict:
+    """返回指定账户的 115 风控退避与冷却状态，供仪表盘看板展示。"""
+    return _mgr.get_runtime(account_id).risk_status()
 
 
-def probe_and_recover_risk() -> dict:
-    """手动探测 115 接口健康度：若恢复正常则清零冷却并重置风控档位。"""
-    global _consec_risk, _risk_cooldown_until
+def probe_and_recover_risk(account_id: int | None = None) -> dict:
+    """手动探测指定账户 115 接口健康度：若恢复正常则清零冷却并重置风控档位。"""
     from ..core import logstream
-    st = check_login(force=True)
+    rt = _mgr.get_runtime(account_id)
+    st = check_login(force=True, account_id=rt.account_id)
     if st.get("ok"):
-        with _risk_lock:
-            _consec_risk = 0
-            _risk_cooldown_until = 0.0
-        logstream.info("115", "手动探测 115 接口正常，已解除风控冷却并恢复标准转存节奏")
-        return {"ok": True, "risk": risk_status(), "msg": "115 接口探测正常，已退出风控冷却"}
+        rt.clear_risk()
+        logstream.info("115", f"手动探测 115 接口正常（账户 #{rt.account_id}），已解除风控冷却并恢复标准转存节奏")
+        return {"ok": True, "risk": rt.risk_status(), "msg": "115 接口探测正常，已退出风控冷却"}
     err = st.get("err") or "115 接口暂未恢复"
     if _hits_risk_keyword(err.lower()):
-        note_115_error(err)
-    return {"ok": False, "risk": risk_status(), "msg": f"探测未通过：{err[:120]}"}
+        rt.note_error(err)
+    return {"ok": False, "risk": rt.risk_status(), "msg": f"探测未通过：{err[:120]}"}
 
 
 # ---- 进程级 115 后台/写接口串行队列与最小冷却间隔 ----
@@ -142,39 +104,30 @@ _pan_executor = ThreadPoolExecutor(max_workers=8, thread_name_prefix="pan115")
 
 
 async def run_pan_thread(fn, *args, **kwargs):
-    """在专用线程池中执行阻塞型 115 / 外部网络任务，避免挤占默认 asyncio.to_thread 池。"""
+    """在专用线程池中执行阻塞型 115 / 外部网络任务，避免挤占默认 asyncio.to_thread 池（保留 ContextVar 账户上下文）。"""
     loop = asyncio.get_running_loop()
-    if kwargs:
-        return await loop.run_in_executor(_pan_executor, functools.partial(fn, *args, **kwargs))
-    return await loop.run_in_executor(_pan_executor, fn, *args)
+    ctx = contextvars.copy_context()
+    return await loop.run_in_executor(_pan_executor, functools.partial(ctx.run, fn, *args, **kwargs))
+
+
+def pan_call_for(account_id: int | None, fn, *args, **kwargs):
+    """指定账户的 115 后台/写请求串行入口（可重入互斥 + 最小间隔节流）。"""
+    return _mgr.get_runtime(account_id).pan_call(fn, *args, **kwargs)
 
 
 def pan_call(fn, *args, **kwargs):
-    """进程级 115 后台/写请求串行入口（可重入互斥 + 最小间隔节流）。"""
-    global _last_api_at
-    with _api_lock:
-        gap = min(_MAX_API_GAP, _MIN_API_GAP * pace_factor())
-        wait = (_last_api_at + gap) - time.monotonic()
-        if wait > 0:
-            time.sleep(wait)
-        try:
-            return fn(*args, **kwargs)
-        finally:
-            _last_api_at = time.monotonic()
+    """当前上下文或默认账户的 115 后台/写请求串行入口。"""
+    return _mgr.get_runtime(None).pan_call(fn, *args, **kwargs)
+
+
+def read_call_for(account_id: int | None, fn, *args, **kwargs):
+    """指定账户的 115 轻量只读请求节流入口。"""
+    return _mgr.get_runtime(account_id).read_call(fn, *args, **kwargs)
 
 
 def read_call(fn, *args, **kwargs):
-    """进程级 115 轻量只读请求节流入口：不阻塞于后台长任务锁，但防止 F5/多标签并发撞车。"""
-    global _last_read_at
-    with _read_lock:
-        gap = min(_MAX_READ_GAP, _MIN_READ_GAP * pace_factor())
-        wait = (_last_read_at + gap) - time.monotonic()
-        if wait > 0:
-            time.sleep(wait)
-        try:
-            return fn(*args, **kwargs)
-        finally:
-            _last_read_at = time.monotonic()
+    """当前上下文或默认账户的 115 轻量只读请求节流入口。"""
+    return _mgr.get_runtime(None).read_call(fn, *args, **kwargs)
 
 # 登录态/容量查询缓存：后台仪表盘与文件浏览会频繁调用，避免每次都打 115 接口
 _cache_lock = threading.Lock()
@@ -182,6 +135,15 @@ _login_cache: tuple[float, dict] | None = None  # (过期时间, 结果)
 _space_cache: tuple[float, dict] | None = None
 _login_call_lock = threading.Lock()  # 缓存未命中时合并并发：同一时刻只放一个真实校验
 _space_call_lock = threading.Lock()
+# 兼容旧单测直接引用模块级锁与缓存变量（映射到 1 号账户运行态）
+_default_rt = _mgr.get_runtime(1)
+_risk_lock = _default_rt.risk_lock
+_space_call_lock = _default_rt.space_call_lock
+_login_call_lock = _default_rt.login_call_lock
+_cache_lock = _default_rt.cache_lock
+_UNSET = object()
+_space_cache = _UNSET
+
 _LOGIN_OK_TTL = 60      # 登录有效：60 秒内复用
 _LOGIN_BAD_TTL = 30     # 登录失效：30 秒内复用（便于恢复后尽快识别）
 _LOGIN_TRANSIENT_TTL = 3  # 临时频控/网络抖动：仅短缓存 3 秒，不误锁死后续请求
@@ -204,38 +166,40 @@ class Pan115Error(Exception):
         super().__init__(*(self._scrub(a) if isinstance(a, str) else a for a in args))
 
 
-def _invalidate_caches():
-    global _login_cache, _space_cache
-    with _cache_lock:
-        _login_cache = None
-        _space_cache = None
+def _invalidate_caches(account_id: int | None = None):
+    _mgr.get_runtime(account_id).invalidate_caches()
 
 
-def _get_client():
-    global _client
-    with _lock:
-        if _client is not None:
-            return _client
-        if not config.COOKIE_FILE.exists():
+def _get_client(account_id: int | None = None):
+    if account_id is None and _client is not None:
+        return _client
+    rt = _mgr.get_runtime(account_id)
+    with rt.lock:
+        if rt.client is not None:
+            return rt.client
+        cookie_path = _mgr.get_cookie_path(rt.account_id)
+        if not cookie_path.exists():
             raise Pan115Error("115 未登录，请到「账号管理」重新扫码登录或导入 Cookie")
-        cookie = config.COOKIE_FILE.read_text().strip()
+        cookie = cookie_path.read_text().strip()
         if not cookie:
             raise Pan115Error("115 Cookie 为空，请到「账号管理」重新扫码登录或导入 Cookie")
         from p115client import P115Client
-        _client = P115Client(cookie)
-        _orig_req = _client.request
+        cli = P115Client(cookie)
+        _orig_req = cli.request
         def _req_with_timeout(*args, **kwargs):
             kwargs.setdefault("timeout", 30)
             return _orig_req(*args, **kwargs)
-        _client.request = _req_with_timeout
-        return _client
+        cli.request = _req_with_timeout
+        rt.client = cli
+        return rt.client
 
 
-def reset_client():
+def reset_client(account_id: int | None = None):
     global _client
-    with _lock:
-        _client = None
-    _invalidate_caches()
+    if account_id is None:
+        with _lock:
+            _client = None
+    _mgr.reset_runtime(account_id)
 
 
 # ---------- 账号 ----------
@@ -250,49 +214,52 @@ def _space_num(v) -> int:
         return 0
 
 
-def space_info(force: bool = False, timeout: int = 15) -> dict:
-    """容量信息 {total, use, free, ratio}（字节）。默认复用 5 分钟缓存。
-
-    `timeout` 为真实请求的秒级上限：调度热路径（如工作器门禁轮询）传入更短的上限，
-    保证内层网络请求先于外层 `wait_for` 超时，从而走「沿用上次状态」的降级分支，
-    而不是被外层计时器打断导致整轮调度被丢弃。
-
-    缓存未命中时非阻塞合并并发：同一时刻只放一个真实请求打 115，
-    若已有线程正在打接口，其余调用直接复用现有旧缓存（0 毫秒响应），绝不排队等锁。
-    """
-    global _space_cache
+def space_info(force: bool = False, timeout: int = 15, account_id: int | None = None) -> dict:
+    """容量信息 {total, use, free, ratio}（字节）。默认复用 5 分钟缓存。"""
+    rt = _mgr.get_runtime(account_id)
+    use_mod_cache = (account_id is None and _space_cache is not _UNSET)
     now = time.time()
     if not force:
-        with _cache_lock:
+        if use_mod_cache:
             cached = _space_cache
+        else:
+            with rt.cache_lock:
+                cached = rt.space_cache
         if cached and now < cached[0]:
             return cached[1]
     if force:
-        acquired = _space_call_lock.acquire(timeout=_SPACE_LOCK_TIMEOUT)
+        acquired = rt.space_call_lock.acquire(timeout=_SPACE_LOCK_TIMEOUT)
     else:
-        acquired = _space_call_lock.acquire(blocking=False)
+        acquired = rt.space_call_lock.acquire(blocking=False)
     if not acquired:
-        with _cache_lock:
-            if _space_cache is not None:
+        if use_mod_cache and _space_cache is not None:
+            return _space_cache[1]
+        if not use_mod_cache:
+            with rt.cache_lock:
+                if rt.space_cache is not None:
+                    return rt.space_cache[1]
+        if not rt.space_call_lock.acquire(timeout=_SPACE_LOCK_TIMEOUT):
+            if use_mod_cache and _space_cache is not None:
                 return _space_cache[1]
-        # 缓存为空（首次探测或上次失败）才真正等锁；限时等待，
-        # 避免 115 侧挂起时把调用线程（可能正是事件循环线程）无限期堵死。
-        if not _space_call_lock.acquire(timeout=_SPACE_LOCK_TIMEOUT):
-            with _cache_lock:
-                if _space_cache is not None:
-                    return _space_cache[1]
+            if not use_mod_cache:
+                with rt.cache_lock:
+                    if rt.space_cache is not None:
+                        return rt.space_cache[1]
             raise Pan115Error("115 容量查询排队超时，请稍后重试")
     try:
         if not force:
-            with _cache_lock:
+            if use_mod_cache:
                 cached = _space_cache
+            else:
+                with rt.cache_lock:
+                    cached = rt.space_cache
             if cached and now < cached[0]:
                 return cached[1]
-        client = _get_client()
+        client = _get_client(rt.account_id if account_id is not None else None)
         try:
-            resp = read_call(client.user_space_info, timeout=timeout)
+            resp = rt.read_call(client.user_space_info, timeout=timeout)
         except TypeError:
-            resp = read_call(client.user_space_info)
+            resp = rt.read_call(client.user_space_info)
         if not resp.get("state"):
             raise Pan115Error(str(resp)[:200])
         data = resp.get("data", {}) or {}
@@ -302,18 +269,23 @@ def space_info(force: bool = False, timeout: int = 15) -> dict:
         ratio = round(use / total * 100, 1) if total else 0
         result = {"total": total, "use": use, "free": free, "ratio": ratio}
         now_ts = time.time()
-        with _cache_lock:
-            _space_cache = (now_ts + _SPACE_TTL, result)
+        with rt.cache_lock:
+            rt.space_cache = (now_ts + _SPACE_TTL, result)
+        try:
+            if getattr(db, "_conn", None) is not None:
+                db.update_account(rt.account_id, space_total=total, space_used=use)
+        except Exception:
+            pass
         return result
     finally:
-        _space_call_lock.release()
+        rt.space_call_lock.release()
 
 
-def _get_cached_login(now: float, force: bool) -> dict | None:
+def _get_cached_login(rt: _mgr.AccountRuntime, now: float, force: bool) -> dict | None:
     if force:
         return None
-    with _cache_lock:
-        cached = _login_cache
+    with rt.cache_lock:
+        cached = rt.login_cache
     if cached and now < cached[0]:
         return cached[1]
     return None
@@ -333,39 +305,49 @@ def _is_transient_login_err(resp: dict) -> bool:
     return any(k in raw for k in ("系统繁忙", "请稍后", "timeout", "timed out", "temporarily"))
 
 
-def check_login(force: bool = False) -> dict:
+def check_login(force: bool = False, account_id: int | None = None) -> dict:
     """校验 cookie，返回 {ok, name, err, latency_ms, checked_at}。
     常规调用成功缓存 60s、失败缓存 30s；force=True 跳过缓存实时检测。
     """
-    global _login_cache
+    rt = _mgr.get_runtime(account_id)
     now = time.time()
-    hit = _get_cached_login(now, force)
+    hit = _get_cached_login(rt, now, force)
     if hit:
         return hit
 
-    with _login_call_lock:
+    with rt.login_call_lock:
         now = time.time()
-        hit = _get_cached_login(now, force)
+        hit = _get_cached_login(rt, now, force)
         if hit:
             return hit
 
         t0 = time.monotonic()
         try:
-            client = _get_client()
+            client = _get_client(rt.account_id if account_id is not None else None)
             try:
-                resp = read_call(client.user_my_info, timeout=12)
+                resp = rt.read_call(client.user_my_info, timeout=12)
             except TypeError:
-                resp = read_call(client.user_my_info)
+                resp = rt.read_call(client.user_my_info)
             if resp.get("state"):
                 data = resp.get("data", {})
-                db.set_setting("cookie_ok", True)
-                result = {"ok": True, "name": data.get("user_name", "") or data.get("uname", "")}
+                pan_name = str(data.get("user_name", "") or data.get("uname", "") or "").strip()
+                uid_val = str(data.get("user_id") or "").strip()
+                if rt.account_id == db.get_default_account_id():
+                    db.set_setting("cookie_ok", True)
+                db.set_account_setting(rt.account_id, "cookie_ok", True)
+                if pan_name:
+                    db.set_account_setting(rt.account_id, "pan_name", pan_name)
+                if uid_val:
+                    db.update_account(rt.account_id, uid=uid_val)
+                result = {"ok": True, "name": pan_name}
                 ttl = _LOGIN_OK_TTL
             elif _is_transient_login_err(resp):
                 result = {"ok": None, "err": f"115 接口临时繁忙: {str(resp)[:160]}", "transient": True}
                 ttl = _LOGIN_TRANSIENT_TTL
             else:
-                db.set_setting("cookie_ok", False)
+                if rt.account_id == db.get_default_account_id():
+                    db.set_setting("cookie_ok", False)
+                db.set_account_setting(rt.account_id, "cookie_ok", False)
                 result = {"ok": False, "err": str(resp)[:200]}
                 ttl = _LOGIN_BAD_TTL
         except Exception as e:
@@ -373,16 +355,19 @@ def check_login(force: bool = False) -> dict:
                 result = {"ok": None, "err": f"网络异常，无法确认 Cookie 状态: {e}", "network": True}
                 ttl = _LOGIN_TRANSIENT_TTL
             else:
-                db.set_setting("cookie_ok", False)
+                if rt.account_id == db.get_default_account_id():
+                    db.set_setting("cookie_ok", False)
+                db.set_account_setting(rt.account_id, "cookie_ok", False)
                 result = {"ok": False, "err": str(e)[:200]}
                 ttl = _LOGIN_BAD_TTL
 
         latency = round((time.monotonic() - t0) * 1000)
         result["latency_ms"] = latency
         result["checked_at"] = time.time()
+        result["account_id"] = rt.account_id
 
-        with _cache_lock:
-            _login_cache = (time.time() + ttl, result)
+        with rt.cache_lock:
+            rt.login_cache = (time.time() + ttl, result)
         return result
 
 
@@ -622,3 +607,28 @@ from .auto_move import (  # noqa: E402, F401
     parse_season_number,
     strip_duplicate_suffix,
 )
+
+
+import sys as _sys  # noqa: E402
+import types as _types  # noqa: E402
+
+
+class _CompatClientModule(_types.ModuleType):
+    @property
+    def _consec_risk(self) -> int:
+        return _mgr.get_runtime(None).consec_risk
+
+    @_consec_risk.setter
+    def _consec_risk(self, val: int) -> None:
+        _mgr.get_runtime(None).consec_risk = int(val)
+
+    @property
+    def _risk_cooldown_until(self) -> float:
+        return _mgr.get_runtime(None).risk_cooldown_until
+
+    @_risk_cooldown_until.setter
+    def _risk_cooldown_until(self, val: float) -> None:
+        _mgr.get_runtime(None).risk_cooldown_until = float(val)
+
+
+_sys.modules[__name__].__class__ = _CompatClientModule

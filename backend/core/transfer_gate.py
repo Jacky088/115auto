@@ -1,10 +1,9 @@
 """转存与整理/刮削互斥协调门闸（Transfer Gate）：
-实现排空 + 四向互斥独占（auto_move / organize / scrape 不能同时运行）：
+支持按 account_id 独立门闸实例（跨账户并线，单账户内部严格排空 + 四向互斥独占）：
 1. 排空阶段 (DRAINING)：记下进入时刻的转存水线 cutoff_id，停止接收新补全任务，
    让转存工作器与云下载核对消化 cutoff_id 之前已入队的全部在途任务直到终态；
-   新进 TG 消息可安全排队在 cutoff_id 之后等待恢复，不再无限饿死排空。
-2. 独占阶段 (ORGANIZING)：_active_mode 锁定为 'auto_move' | 'organize' | 'scrape' 之一，
-   转存/云下载工作器完全挂起，各独占模块严格 FIFO 串行访问 115，防止并发风控与冲突；
+2. 独占阶段 (ORGANIZING)：active_mode 锁定为 'auto_move' | 'organize' | 'scrape' | 'strm' | 'dedupe' 之一，
+   该账户的转存/云下载工作器挂起，独占模块严格 FIFO 串行访问 115；
 3. 恢复阶段 (IDLE)：释放独占锁与工作器门闸，恢复转存与云下载消费。
 """
 import asyncio
@@ -13,6 +12,7 @@ import time
 
 from . import logstream
 from .. import database as db
+from ..pan115 import manager as _pan_mgr
 
 _MODE_LABELS = {
     "none": "空闲",
@@ -23,187 +23,266 @@ _MODE_LABELS = {
     "dedupe": "重复清理",
 }
 
-# 运行状态：'idle' | 'draining' | 'organizing'
+# 兼容旧单测直接读写模块级属性（映射到默认账户门闸）
 _state: str = "idle"
-# 独占模式：'none' | 'auto_move' | 'organize' | 'scrape'
 _active_mode: str = "none"
 _cutoff_id: int | None = None
 _cancel_requested: bool = False
 _transfer_active: bool = False
-_mode_lock = threading.Lock()
 _media_progress: dict = {}
-
-# 事件：
-# _intake_event: 控制新任务接收（追剧补全等）。开闸 set()，关闸 clear()
 _intake_event: asyncio.Event | None = None
-
-# _worker_event: 控制转存工作器与云下载核对领取任务。开闸 set()，关闸 clear()
 _worker_event: asyncio.Event | None = None
 
 
-def _get_intake_event() -> asyncio.Event:
-    global _intake_event
-    if _intake_event is None:
-        _intake_event = asyncio.Event()
-        _intake_event.set()  # 默认开闸，允许接收新任务
-    return _intake_event
+class AccountGate:
+    """单个 115 账户的独立排空与独占协调门闸。"""
+
+    def __init__(self, account_id: int, *, is_legacy_default: bool = False) -> None:
+        self.account_id = int(account_id)
+        self.is_legacy_default = is_legacy_default
+        self.state: str = "idle"
+        self.active_mode: str = "none"
+        self.cutoff_id: int | None = None
+        self.cancel_requested: bool = False
+        self.transfer_active: bool = False
+        self.mode_lock = threading.Lock()
+        self.media_progress: dict = _media_progress if is_legacy_default else {}
+        self.intake_event: asyncio.Event | None = None
+        self.worker_event: asyncio.Event | None = None
+
+    def get_intake_event(self) -> asyncio.Event:
+        if self.intake_event is None:
+            self.intake_event = asyncio.Event()
+            self.intake_event.set()
+        return self.intake_event
+
+    def get_worker_event(self) -> asyncio.Event:
+        if self.worker_event is None:
+            self.worker_event = asyncio.Event()
+            self.worker_event.set()
+        return self.worker_event
+
+    def _effective_state(self) -> str:
+        if self.is_legacy_default and _state != "idle" and self.state == "idle":
+            return _state
+        return self.state
+
+    def is_exclusive_busy(self) -> bool:
+        return self.active_mode != "none" or self._effective_state() != "idle"
+
+    def set_media_progress(self, info: dict | None) -> None:
+        if info:
+            d = dict(info)
+            d.setdefault("updated_at", time.time())
+            self.media_progress.clear()
+            self.media_progress.update(d)
+        else:
+            self.media_progress.clear()
+
+    def try_begin_exclusive(self, mode: str, require_running: bool = True) -> tuple[bool, str]:
+        if mode not in ("auto_move", "organize", "scrape", "strm", "dedupe"):
+            return False, f"无效的独占模式: {mode}"
+        if require_running and str(db.get_setting("running", False)).lower() != "true":
+            return False, "系统处于停止状态，请先点击顶栏「运行」启动系统"
+        with self.mode_lock:
+            if self.active_mode != "none" or self._effective_state() != "idle":
+                cur = _MODE_LABELS.get(self.active_mode, self.active_mode)
+                return False, f"当前「{cur}」正在排队或执行中，同一时刻仅允许运行一个整理/刮削模块"
+            self.active_mode = mode
+            self.state = "draining"
+            self.cancel_requested = False
+            now = time.time()
+            self.set_media_progress({"mode": mode, "phase": "draining", "started_at": now, "updated_at": now})
+            return True, ""
+
+    def reset_on_drain_abort(self) -> None:
+        with self.mode_lock:
+            self.state = "idle"
+            self.active_mode = "none"
+            self.cutoff_id = None
+            self.media_progress.pop("drain_started_at", None)
+            self.get_intake_event().set()
+
+    def resume_all(self) -> None:
+        global _state, _active_mode, _cutoff_id, _cancel_requested
+        log_mod = self.active_mode if self.active_mode in ("organize", "scrape", "strm", "dedupe") else "auto_move"
+        with self.mode_lock:
+            self.state = "idle"
+            self.active_mode = "none"
+            self.cutoff_id = None
+            self.cancel_requested = False
+            self.media_progress.clear()
+            if self.is_legacy_default:
+                _state = "idle"
+                _active_mode = "none"
+                _cutoff_id = None
+                _cancel_requested = False
+        self.get_worker_event().set()
+        self.get_intake_event().set()
+        logstream.info(log_mod, "▶️ 整理/刮削独占任务已结束，已恢复新任务接收与转存工作器。")
+
+    def reset_for_tests(self) -> None:
+        with self.mode_lock:
+            self.state = "idle"
+            self.active_mode = "none"
+            self.cutoff_id = None
+            self.cancel_requested = False
+            self.transfer_active = False
+            self.media_progress.clear()
+        if self.intake_event is not None:
+            self.intake_event.set()
+        if self.worker_event is not None:
+            self.worker_event.set()
+        self.intake_event = None
+        self.worker_event = None
 
 
-def _get_worker_event() -> asyncio.Event:
-    global _worker_event
-    if _worker_event is None:
-        _worker_event = asyncio.Event()
-        _worker_event.set()  # 默认开闸，允许工作器运行
-    return _worker_event
+_gates_lock = threading.Lock()
+_gates: dict[int, AccountGate] = {}
 
 
-def get_gate_state() -> str:
+def for_account(account_id: int | None = None) -> AccountGate:
+    """获取指定账户的门闸实例（默认回退到当前上下文或默认账户）。"""
+    aid = _pan_mgr.resolve_account_id(account_id)
+    with _gates_lock:
+        g = _gates.get(aid)
+        if g is None:
+            g = AccountGate(aid, is_legacy_default=(aid == 1))
+            _gates[aid] = g
+        return g
+
+
+def _get_intake_event(account_id: int | None = None) -> asyncio.Event:
+    return for_account(account_id).get_intake_event()
+
+
+def _get_worker_event(account_id: int | None = None) -> asyncio.Event:
+    return for_account(account_id).get_worker_event()
+
+
+def get_gate_state(account_id: int | None = None) -> str:
     """获取当前门闸状态：idle | draining | organizing"""
-    return _state
+    return for_account(account_id)._effective_state()
 
 
-def get_active_mode() -> str:
+def get_active_mode(account_id: int | None = None) -> str:
     """获取当前占用的独占模块：none | auto_move | organize | scrape"""
-    return _active_mode
+    return for_account(account_id).active_mode
 
 
-def is_auto_move_running() -> bool:
-    """兼容旧接口：auto_move 整理处于执行期（含 legacy 未标注模式）时返回 True；全域互斥请使用 `is_exclusive_busy()`。"""
-    return _state == "organizing" and _active_mode in ("auto_move", "none")
+def get_active_mode_label(account_id: int | None = None) -> str:
+    """获取当前占用独占模块的中文显示名（禁止向用户直接暴露内部 mode 变量）。"""
+    mode = get_active_mode(account_id)
+    return _MODE_LABELS.get(mode, mode)
 
 
-def is_organize_running() -> bool:
-    """目录整理是否处于独占占用期（含排空中）。"""
-    return _active_mode == "organize" and _state in ("draining", "organizing")
+def is_auto_move_running(account_id: int | None = None) -> bool:
+    """兼容旧接口：auto_move 整理处于执行期时返回 True。"""
+    g = for_account(account_id)
+    return g._effective_state() == "organizing" and g.active_mode in ("auto_move", "none")
 
 
-def is_scrape_running() -> bool:
-    """媒体刮削是否处于独占占用期（含排空中）。"""
-    return _active_mode == "scrape" and _state in ("draining", "organizing")
+def is_organize_running(account_id: int | None = None) -> bool:
+    g = for_account(account_id)
+    return g.active_mode == "organize" and g._effective_state() in ("draining", "organizing")
 
 
-def is_exclusive_busy() -> bool:
-    """是否有任一独占任务（auto_move / organize / scrape）占用或正在排空。"""
-    return _active_mode != "none" or _state != "idle"
+def is_scrape_running(account_id: int | None = None) -> bool:
+    g = for_account(account_id)
+    return g.active_mode == "scrape" and g._effective_state() in ("draining", "organizing")
 
 
-def request_cancel() -> None:
-    """请求温和中止当前正在运行的整理/刮削批次（处理完当前条目即退出并归还门闸）。"""
+def is_exclusive_busy(account_id: int | None = None) -> bool:
+    return for_account(account_id).is_exclusive_busy()
+
+
+def request_cancel(account_id: int | None = None) -> None:
+    """请求温和中止当前正在运行的整理/刮削批次。"""
     global _cancel_requested
-    _cancel_requested = True
+    g = for_account(account_id)
+    g.cancel_requested = True
+    if g.is_legacy_default:
+        _cancel_requested = True
 
 
-def clear_cancel() -> None:
-    """清除中止请求标志。"""
+def clear_cancel(account_id: int | None = None) -> None:
     global _cancel_requested
-    _cancel_requested = False
+    g = for_account(account_id)
+    g.cancel_requested = False
+    if g.is_legacy_default:
+        _cancel_requested = False
 
 
-async def is_cancel_requested_async() -> bool:
-    """协程内非阻塞判断：是否已收到中止请求或系统总开关已关闭。"""
-    if _cancel_requested:
+async def is_cancel_requested_async(account_id: int | None = None) -> bool:
+    g = for_account(account_id)
+    if g.cancel_requested or (g.is_legacy_default and _cancel_requested):
         return True
     val = await asyncio.to_thread(db.get_setting, "running", False)
     return str(val).lower() != "true"
 
 
-def is_cancel_requested() -> bool:
-    """是否已被手动请求停止或系统总开关已关闭。"""
-    if _cancel_requested:
+def is_cancel_requested(account_id: int | None = None) -> bool:
+    g = for_account(account_id)
+    if g.cancel_requested or (g.is_legacy_default and _cancel_requested):
         return True
     return str(db.get_setting("running", False)).lower() != "true"
 
 
-def set_media_progress(info: dict | None) -> None:
-    """更新当前整理/刮削执行的实时进度摘要。"""
-    global _media_progress
-    if info:
-        d = dict(info)
-        d.setdefault("updated_at", time.time())
-        _media_progress = d
-    else:
-        _media_progress = {}
+def set_media_progress(info: dict | None, account_id: int | None = None) -> None:
+    for_account(account_id).set_media_progress(info)
 
 
-def try_begin_exclusive(mode: str, require_running: bool = True) -> tuple[bool, str]:
-    """原子申请占用独占执行权（auto_move | organize | scrape | strm | dedupe）。
-
-    强制约束：
-    1. 顶部全局系统运行开关必须为开启（除非 require_running=False，如台账撤销）；
-    2. 任一时刻仅允许一个独占模块运行（整理与刮削、自动分流彼此完全互斥）。
-    """
-    global _active_mode, _state, _cancel_requested, _media_progress
-    if mode not in ("auto_move", "organize", "scrape", "strm", "dedupe"):
-        return False, f"无效的独占模式: {mode}"
-    if require_running and str(db.get_setting("running", False)).lower() != "true":
-        return False, "系统处于停止状态，请先点击顶栏「运行」启动系统"
-    with _mode_lock:
-        if _active_mode != "none" or _state != "idle":
-            cur = _MODE_LABELS.get(_active_mode, _active_mode)
-            return False, f"当前「{cur}」正在排队或执行中，同一时刻仅允许运行一个整理/刮削模块"
-        _active_mode = mode
-        _state = "draining"
-        _cancel_requested = False
-        now = time.time()
-        _media_progress = {"mode": mode, "phase": "draining", "started_at": now, "updated_at": now}
-        return True, ""
+def try_begin_exclusive(mode: str, require_running: bool = True, account_id: int | None = None) -> tuple[bool, str]:
+    return for_account(account_id).try_begin_exclusive(mode, require_running=require_running)
 
 
-def release_exclusive(mode: str | None = None) -> None:
-    """释放独占占用（异常兜底时使用）。"""
-    if mode is None or _active_mode == mode:
-        resume_all()
+def release_exclusive(mode: str | None = None, account_id: int | None = None) -> None:
+    g = for_account(account_id)
+    if mode is None or g.active_mode == mode:
+        g.resume_all()
 
 
-def check_exclusive_watchdog(max_idle_seconds: float = 7200.0) -> bool:
-    """看门狗：若独占任务超过 max_idle_seconds 无任何进度更新，强制中断并复位门闸防永久卡死。"""
-    if not is_exclusive_busy():
+def check_exclusive_watchdog(max_idle_seconds: float = 7200.0, account_id: int | None = None) -> bool:
+    g = for_account(account_id)
+    if not g.is_exclusive_busy():
         return False
-    last_ts = float(_media_progress.get("updated_at") or _media_progress.get("started_at") or 0.0)
+    last_ts = float(g.media_progress.get("updated_at") or g.media_progress.get("started_at") or 0.0)
     if last_ts <= 0:
         return False
     if time.time() - last_ts > max_idle_seconds:
-        cur_mode = _MODE_LABELS.get(_active_mode, _active_mode)
+        cur_mode = _MODE_LABELS.get(g.active_mode, g.active_mode)
         logstream.error("system", f"🚨 看门狗检测到「{cur_mode}」超过 {int(max_idle_seconds // 60)} 分钟无进度推进，已强制复位门闸恢复主队列")
-        request_cancel()
-        resume_all()
+        request_cancel(account_id=g.account_id)
+        g.resume_all()
         return True
     return False
 
 
-def _reset_gate_on_drain_abort() -> None:
-    """排空阶段收到取消信号时将门闸复位为空闲（不触碰工作器事件，保持转存继续运行）。
-
-    intake 在此一并恢复开闸：本函数被调用意味着本次独占任务已彻底放弃，
-    若调用方遗漏 finally resume_all，追剧补全等 intake 门闸消费者也不会被永久挂起。"""
-    global _state, _active_mode, _cutoff_id
-    with _mode_lock:
-        _state = "idle"
-        _active_mode = "none"
-        _cutoff_id = None
-        _media_progress.pop("drain_started_at", None)
-        _get_intake_event().set()
+def _reset_gate_on_drain_abort(account_id: int | None = None) -> None:
+    for_account(account_id).reset_on_drain_abort()
 
 
-def get_exclusive_status() -> dict:
-    """返回完整的门闸、模式与排空水线状态（供管理面板实时展示）。"""
-    busy = is_exclusive_busy()
-    drain_stat = get_drain_status()
-    mp = dict(_media_progress)
+def get_exclusive_status(account_id: int | None = None) -> dict:
+    g = for_account(account_id)
+    st = g._effective_state()
+    busy = g.is_exclusive_busy()
+    drain_stat = get_drain_status(account_id=g.account_id)
+    mp = dict(g.media_progress)
     drain_started_at = mp.pop("drain_started_at", None)
-    elapsed_sec = int(max(0, time.time() - drain_started_at)) if (_state == "draining" and drain_started_at) else 0
+    elapsed_sec = int(max(0, time.time() - drain_started_at)) if (st == "draining" and drain_started_at) else 0
     return {
-        "active_mode": _active_mode,
-        "mode_label": _MODE_LABELS.get(_active_mode, "空闲"),
-        "gate_state": _state,
+        "account_id": g.account_id,
+        "active_mode": g.active_mode,
+        "mode_label": _MODE_LABELS.get(g.active_mode, "空闲"),
+        "gate_state": st,
         "busy": busy,
         "exclusive_busy": busy,
-        "organize_running": (_active_mode == "organize" and busy),
-        "scrape_running": (_active_mode == "scrape" and busy),
-        "strm_running": (_active_mode == "strm" and busy),
-        "auto_move_running": (_active_mode == "auto_move" and busy),
-        "cancel_requested": _cancel_requested,
-        "cutoff_id": _cutoff_id,
+        "organize_running": (g.active_mode == "organize" and busy),
+        "scrape_running": (g.active_mode == "scrape" and busy),
+        "strm_running": (g.active_mode == "strm" and busy),
+        "auto_move_running": (g.active_mode == "auto_move" and busy),
+        "cancel_requested": g.cancel_requested,
+        "cutoff_id": g.cutoff_id,
         "progress": mp,
         "media_progress": mp,
         "drain_status": drain_stat,
@@ -215,22 +294,16 @@ def get_exclusive_status() -> dict:
     }
 
 
-def is_draining() -> bool:
-    """当前是否处于排空等待阶段（等待现有转存队列处理完毕）。"""
-    return _state == "draining"
+def is_draining(account_id: int | None = None) -> bool:
+    return for_account(account_id)._effective_state() == "draining"
 
 
-def drain_cutoff() -> int:
-    """排空/独占期的任务水线：id 大于该值的任务应继续排队等待（0 = 无水线限制）。
-
-    供转存工作器领取任务时使用：排空期新进 TG 消息入库的任务留在队列里，
-    待整理/刮削结束后再继续，与 get_drain_status 的统计口径一致。"""
-    return int(_cutoff_id or 0) if _state in ("draining", "organizing") else 0
+def drain_cutoff(account_id: int | None = None) -> int:
+    g = for_account(account_id)
+    return int(g.cutoff_id or 0) if g._effective_state() in ("draining", "organizing") else 0
 
 
 def _norm_hhmm(raw: str, fallback: str) -> str:
-    """把用户输入的窗口时间规范为补零 HH:MM（「9:00」→「09:00」），
-    与 now 的 %H:%M 字符串比较口径一致；无法解析时回退默认值。"""
     s = str(raw or "").strip()
     try:
         hh, mm = s.split(":")
@@ -240,91 +313,97 @@ def _norm_hhmm(raw: str, fallback: str) -> str:
 
 
 def is_hm_in_schedule_window(hm: str) -> bool:
-    """判断指定 HH:MM 时钟是否处于允许运行窗口内（未开启定时计划时恒为 True）。"""
     if not db.get_setting("schedule_enabled", False):
         return True
     now = _norm_hhmm(hm, "")
     if not now:
         return True
-    # 入口统一补零规范化，避免 "9:00" 与 "09:30" 的字符串比较错位（'9' > '0'）
     start = _norm_hhmm(db.get_setting("schedule_start", "22:00") or "22:00", "22:00")
     end = _norm_hhmm(db.get_setting("schedule_end", "08:00") or "08:00", "08:00")
     if not start or not end or start == end:
         return True
     if start <= end:
         return start <= now <= end
-    return now >= start or now <= end  # 跨零点情况
+    return now >= start or now <= end
 
 
 def is_in_schedule_window() -> bool:
-    """115 防风控定时计划判断：
-    未开启时放行全天候运行；开启后判定当前时钟是否处于运行窗口（支持跨零点，如 22:00 ~ 08:00）。
-    若 start == end 则视为全天放行。
-    """
     from datetime import datetime
     return is_hm_in_schedule_window(datetime.now().strftime("%H:%M"))
 
 
-def mark_transfer_active(active: bool):
-    """转存工作器在开始/结束执行单笔任务时标记。"""
+def mark_transfer_active(active: bool, account_id: int | None = None):
     global _transfer_active
-    _transfer_active = bool(active)
+    g = for_account(account_id)
+    g.transfer_active = bool(active)
+    if g.is_legacy_default:
+        _transfer_active = bool(active)
 
 
-def is_transfer_active() -> bool:
-    """当前是否有单笔转存/云下载任务正在线程池中执行。"""
-    return bool(_transfer_active)
+def is_transfer_active(account_id: int | None = None) -> bool:
+    return bool(for_account(account_id).transfer_active)
 
 
-async def wait_intake_allowed():
-    """TG 轮询与 Userbot 抓取消息前调用：
-    若处于排空或整理期，异步挂起等待整理完成；空闲期立即放行。
-    """
-    event = _get_intake_event()
+async def wait_intake_allowed(account_id: int | None = None):
+    event = _get_intake_event(account_id)
     if not event.is_set():
         logstream.info("transfer", "📁 正在执行文件整理/排空，新消息与新转存任务暂停接收，等待整理结束...")
         await event.wait()
         logstream.info("transfer", "📁 文件整理已结束，新转存任务接收已恢复。")
 
 
-async def wait_transfer_worker_allowed():
-    """转存工作器每次领取任务前调用：
-    若处于整理移动期，挂起等待整理结束；排空期和空闲期放行（排空期允许工作器消化现有队列）。
-    """
-    event = _get_worker_event()
+async def wait_transfer_worker_allowed(account_id: int | None = None):
+    event = _get_worker_event(account_id)
     if not event.is_set():
         logstream.info("transfer", "📁 文件整理正在独占移动中，转存工作器已暂停，等待整理完成...")
         await event.wait()
         logstream.info("transfer", "📁 文件整理流程已结束，转存工作器自动恢复运行。")
 
 
-def _get_unfinished_transfers_count() -> int:
-    """查询当前未完成的转存与云下载任务数（queued / running / submitted）。"""
+async def wait_any_worker_allowed(account_ids: list[int] | None = None):
+    """多工作区门闸等待：仅当全部启用账户都在独占执行时挂起，任一账户释放即恢复。"""
+    aids = [int(a) for a in (account_ids or [])] or [_pan_mgr.resolve_account_id(None)]
+    events = [for_account(aid).get_worker_event() for aid in aids]
+    if any(ev.is_set() for ev in events):
+        return
+    if len(events) == 1:
+        await wait_transfer_worker_allowed(account_id=aids[0])
+        return
+    logstream.info("transfer", "📁 所有启用工作区均在执行整理/刮削独占任务，转存工作器暂挂等待...")
+    waiters = [asyncio.create_task(ev.wait()) for ev in events]
+    try:
+        await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for w in waiters:
+            if not w.done():
+                w.cancel()
+        await asyncio.gather(*waiters, return_exceptions=True)
+    logstream.info("transfer", "📁 已有工作区释放独占门闸，转存工作器恢复运行。")
+
+
+def _get_unfinished_transfers_count(account_id: int | None = None) -> int:
+    aid = _pan_mgr.resolve_account_id(account_id)
     row = db.query(
-        "SELECT count(*) c FROM transfers WHERE status IN ('queued', 'running', 'submitted')",
-        one=True
+        "SELECT count(*) c FROM transfers WHERE account_id=? AND status IN ('queued', 'running', 'submitted')",
+        (aid,),
+        one=True,
     )
     return int(row["c"] if row else 0)
 
 
-def get_drain_status() -> dict:
-    """获取当前排空与未完成任务的详细明细（包括转存中、云下载中、重试倒计时中）。
-
-    排空期若已锁定番号水线 _cutoff_id，queued / retrying / running / submitted 只统计
-    水线之前的任务：running/submitted 的任务必然在排空开始前就已入队（id<=水线），
-    水线之后刚由 TG 采集入库的新任务留在队列里等待整理/刮削完毕后再继续——
-    活跃频道持续来新消息时排空不会被新任务无限饿死。
-    """
-    cutoff = _cutoff_id
-    if cutoff is not None and _state in ("draining", "organizing"):
+def get_drain_status(account_id: int | None = None) -> dict:
+    g = for_account(account_id)
+    st = g._effective_state()
+    cutoff = g.cutoff_id
+    if cutoff is not None and st in ("draining", "organizing"):
         row = db.query("""
             SELECT
                 SUM(CASE WHEN status='queued' AND (attempts IS NULL OR attempts=0) AND id<=? THEN 1 ELSE 0 END) as queued_count,
                 SUM(CASE WHEN status='queued' AND attempts>0 AND id<=? THEN 1 ELSE 0 END) as retry_count,
                 SUM(CASE WHEN status='running' AND id<=? THEN 1 ELSE 0 END) as running_count,
                 SUM(CASE WHEN status='submitted' AND id<=? THEN 1 ELSE 0 END) as submitted_count
-            FROM transfers WHERE status IN ('queued', 'running', 'submitted')
-        """, (cutoff, cutoff, cutoff, cutoff), one=True)
+            FROM transfers WHERE account_id=? AND status IN ('queued', 'running', 'submitted')
+        """, (cutoff, cutoff, cutoff, cutoff, g.account_id), one=True)
     else:
         row = db.query("""
             SELECT
@@ -332,15 +411,16 @@ def get_drain_status() -> dict:
                 SUM(CASE WHEN status='queued' AND attempts>0 THEN 1 ELSE 0 END) as retry_count,
                 SUM(CASE WHEN status='running' THEN 1 ELSE 0 END) as running_count,
                 SUM(CASE WHEN status='submitted' THEN 1 ELSE 0 END) as submitted_count
-            FROM transfers WHERE status IN ('queued', 'running', 'submitted')
-        """, one=True)
+            FROM transfers WHERE account_id=? AND status IN ('queued', 'running', 'submitted')
+        """, (g.account_id,), one=True)
     q = int(row["queued_count"] or 0) if row else 0
     ret = int(row["retry_count"] or 0) if row else 0
     run = int(row["running_count"] or 0) if row else 0
     sub = int(row["submitted_count"] or 0) if row else 0
     return {
-        "gate_state": _state,
-        "active_mode": _active_mode,
+        "account_id": g.account_id,
+        "gate_state": st,
+        "active_mode": g.active_mode,
         "cutoff_id": cutoff,
         "unfinished": q + ret + run + sub,
         "queued": q,
@@ -350,45 +430,49 @@ def get_drain_status() -> dict:
     }
 
 
-async def prepare_and_drain_transfers(max_wait_seconds: float = 3600.0, mode: str = "auto_move"):
-    """文件整理/刮削开始前的排空与独占协调：
-    1. 记录水线 cutoff_id 并关停 intake 门闸；
-    2. 转存工作器与云下载核对循环保持运转，消化 cutoff_id 之前已入队的 queued/running/submitted 任务；
-    3. 队列全部到达终态后，关停转存工作器（worker 门闸），进入独占状态。
-    """
-    global _state, _active_mode, _cutoff_id
-    intake = _get_intake_event()
-    intake.clear()  # 停止接收新补全任务
-    with _mode_lock:
-        if _active_mode == "none":
-            _active_mode = mode
-        _state = "draining"
-        row = db.query("SELECT COALESCE(MAX(id), 0) m FROM transfers", one=True)
-        _cutoff_id = int(row["m"] or 0) if row else 0
+async def prepare_and_drain_transfers(
+    max_wait_seconds: float = 3600.0,
+    mode: str = "auto_move",
+    account_id: int | None = None,
+):
+    g = for_account(account_id)
+    intake = g.get_intake_event()
+    intake.clear()
+    with g.mode_lock:
+        if g.active_mode == "none":
+            g.active_mode = mode
+        g.state = "draining"
+        row = db.query("SELECT COALESCE(MAX(id), 0) m FROM transfers WHERE account_id=?", (g.account_id,), one=True)
+        g.cutoff_id = int(row["m"] or 0) if row else 0
 
-    mode_name = _MODE_LABELS.get(_active_mode, "文件整理")
-    log_mod = _active_mode if _active_mode in ("organize", "scrape", "strm", "dedupe") else "auto_move"
+    mode_name = _MODE_LABELS.get(g.active_mode, "文件整理")
+    log_mod = g.active_mode if g.active_mode in ("organize", "scrape", "strm", "dedupe") else "auto_move"
     start_time = time.time()
     last_log_time = 0.0
 
     def _drain_snapshot():
-        stat = get_drain_status()
-        # 与 queue_worker 口径一致：daily_limit<=0 按 1 处理（旧的 `0 or 50` 写法会把 0 当成 50）
-        limit = max(1, int(float(db.get_setting("daily_limit", 50))))
-        quota_exhausted = (limit > 0 and db.quota_today() >= limit)
+        stat = get_drain_status(account_id=g.account_id)
+        limit = max(1, int(float(db.get_account_setting(g.account_id, "daily_limit", 50))))
+        quota_row = db.query(
+            "SELECT count FROM daily_quota WHERE account_id=? AND day=date('now','localtime')",
+            (g.account_id,),
+            one=True,
+        )
+        used = int(quota_row["count"]) if quota_row else 0
+        quota_exhausted = (limit > 0 and used >= limit)
         running_flag = (str(db.get_setting("running", False)).lower() == "true")
         return stat, limit, quota_exhausted, running_flag
 
     started_with_running = await asyncio.to_thread(
         lambda: str(db.get_setting("running", False)).lower() == "true"
     )
-    _media_progress["drain_started_at"] = start_time
+    g.media_progress["drain_started_at"] = start_time
 
     def _check_abort(running_flag: bool) -> bool:
-        if _cancel_requested:
+        if g.cancel_requested:
             return True
         if started_with_running and not running_flag:
-            request_cancel()
+            request_cancel(account_id=g.account_id)
             return True
         return False
 
@@ -396,27 +480,25 @@ async def prepare_and_drain_transfers(max_wait_seconds: float = 3600.0, mode: st
         drain_stat, limit, quota_exhausted, running_flag = await asyncio.to_thread(_drain_snapshot)
         if _check_abort(running_flag):
             logstream.info(log_mod, f"⏹ 收到中断/停止信号，已放弃本次{mode_name}排空等待（主转存队列保持运行）。")
-            _reset_gate_on_drain_abort()
+            g.reset_on_drain_abort()
             return False
 
         unfinished = drain_stat["unfinished"]
         q, ret, run, sub = drain_stat["queued"], drain_stat["retrying"], drain_stat["running"], drain_stat["submitted"]
 
         if quota_exhausted:
-            if run == 0 and sub == 0 and not _transfer_active:
-                logstream.info(log_mod,
-                               f"今日转存已达每日限额（{limit} 条），在途转存与云下载已全部落盘，开始{mode_name}。")
+            if run == 0 and sub == 0 and not g.transfer_active:
+                logstream.info(log_mod, f"今日转存已达每日限额（{limit} 条），在途转存与云下载已全部落盘，开始{mode_name}。")
                 break
         else:
-            if unfinished == 0 and not _transfer_active:
-                logstream.info(log_mod, f"📁 现有转存队列（水线 #{_cutoff_id}）已全部到达终态，开始独占{mode_name}。")
+            if unfinished == 0 and not g.transfer_active:
+                logstream.info(log_mod, f"📁 现有转存队列（水线 #{g.cutoff_id}）已全部到达终态，开始独占{mode_name}。")
                 break
-            # 外部条件无法消费队列（明确开启定时计划但在时段外，或转存已暂停）：排空等待 30 秒确认无在途任务后放行，避免死等超时
             now_t = time.time()
             sched_closed = bool(db.get_setting("schedule_enabled", False)) and not is_in_schedule_window()
             paused = bool(db.get_setting("paused", False))
             if (sched_closed or paused) and (now_t - start_time >= 30.0):
-                if run == 0 and sub == 0 and not _transfer_active:
+                if run == 0 and sub == 0 and not g.transfer_active:
                     reason = "转存已暂停" if paused else "当前不在允许转存时段"
                     logstream.info(log_mod, f"转存工作器当前无在途任务（{reason}），排队任务安全留存，开始独占{mode_name}。")
                     break
@@ -441,67 +523,51 @@ async def prepare_and_drain_transfers(max_wait_seconds: float = 3600.0, mode: st
             last_log_time = now
 
         await asyncio.sleep(min(0.5, max(0.05, max_wait_seconds / 4)))
-        if _cancel_requested:
+        if g.cancel_requested:
             logstream.info(log_mod, f"⏹ 收到中断信号，已立即退出{mode_name}排空等待（主转存队列保持运行）。")
-            _reset_gate_on_drain_abort()
+            g.reset_on_drain_abort()
             return False
 
-    _media_progress.pop("drain_started_at", None)
-    # 排空完毕（或超时触发），关停转存工作器阻止领取新任务，等待在途单笔线程收尾后进入独占阶段
-    worker = _get_worker_event()
+    g.media_progress.pop("drain_started_at", None)
+    worker = g.get_worker_event()
     worker.clear()
-    if _transfer_active:
+    if g.transfer_active:
         grace_limit = min(120.0, max(5.0, max_wait_seconds))
         grace_start = time.time()
         logstream.warn(log_mod, f"转存队列排空已达收口点，等待最后一笔在途转存线程退出后开始{mode_name}...")
-        while _transfer_active and (time.time() - grace_start < grace_limit):
+        while g.transfer_active and (time.time() - grace_start < grace_limit):
             await asyncio.sleep(0.5)
-    with _mode_lock:
-        _state = "organizing"  # 状态迁移与 resume_all 同锁：读侧不会看到中间态组合
-    set_media_progress({**_media_progress, "phase": "running", "exclusive_at": time.time()})
+    with g.mode_lock:
+        g.state = "organizing"
+    g.set_media_progress({**g.media_progress, "phase": "running", "exclusive_at": time.time()})
     logstream.info(log_mod, f"⏸️ 转存/云下载工作器已挂起，开始独占执行{mode_name}（严格队列串行，防 115 风控）。")
 
 
-def resume_all():
-    """独占任务完全结束后调用：释放独占模式锁，恢复转存工作器与新任务接收门闸。"""
-    global _state, _active_mode, _cutoff_id, _cancel_requested, _media_progress
-    log_mod = _active_mode if _active_mode in ("organize", "scrape", "strm", "dedupe") else "auto_move"
-    with _mode_lock:
-        _state = "idle"
-        _active_mode = "none"
-        _cutoff_id = None
-        _cancel_requested = False
-        _media_progress = {}
-    worker = _get_worker_event()
-    worker.set()
-    intake = _get_intake_event()
-    intake.set()
-    logstream.info(log_mod, "▶️ 整理/刮削独占任务已结束，已恢复新任务接收与转存工作器。")
+def resume_all(account_id: int | None = None):
+    for_account(account_id).resume_all()
 
 
-# 兼容旧函数签名
-async def pause_transfers_for_auto_move(timeout: float = 120.0):
-    await prepare_and_drain_transfers(max_wait_seconds=timeout, mode="auto_move")
+async def pause_transfers_for_auto_move(timeout: float = 120.0, account_id: int | None = None):
+    await prepare_and_drain_transfers(max_wait_seconds=timeout, mode="auto_move", account_id=account_id)
 
 
-def resume_transfers_after_auto_move():
-    resume_all()
+def resume_transfers_after_auto_move(account_id: int | None = None):
+    resume_all(account_id=account_id)
 
 
 def reset_for_tests():
-    """测试用重置函数。"""
+    """测试用重置函数：复位所有账户门闸与模块级兼容状态。"""
     global _state, _active_mode, _cutoff_id, _cancel_requested, _transfer_active
-    global _intake_event, _worker_event, _media_progress
-    with _mode_lock:
-        _state = "idle"
-        _active_mode = "none"
-        _cutoff_id = None
-        _cancel_requested = False
-        _transfer_active = False
-        _media_progress = {}
-    if _intake_event is not None:
-        _intake_event.set()
-    if _worker_event is not None:
-        _worker_event.set()
+    global _intake_event, _worker_event
+    with _gates_lock:
+        gates = list(_gates.values())
+    for g in gates:
+        g.reset_for_tests()
+    _state = "idle"
+    _active_mode = "none"
+    _cutoff_id = None
+    _cancel_requested = False
+    _transfer_active = False
+    _media_progress.clear()
     _intake_event = None
     _worker_event = None

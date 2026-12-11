@@ -15,9 +15,10 @@ def _pan():
 
 _CHINESE_CHAR_RE = re.compile(r"[一-龥]")
 
+_SUBTITLE_EXTENSIONS = {".srt", ".ass", ".vtt", ".sub"}
 _MEDIA_EXTENSIONS = {
     ".mp4", ".mkv", ".ts", ".mov", ".avi", ".flv", ".wmv", ".m2ts", ".rmvb", ".iso",
-    ".srt", ".ass", ".vtt", ".sub"
+    *_SUBTITLE_EXTENSIONS,
 }
 _EXTRA_KEYWORDS = (
     "预告", "预告片", "花絮", "特辑", "彩蛋", "片段", "宣传片", "制作特辑",
@@ -163,7 +164,8 @@ def _should_skip_auto_move_dir(dir_name: str) -> bool:
 
 
 def collect_library_keyword_conflicts(targets: list[str], fuzzy_t2s: bool = True,
-                                      scan_cache: dict | None = None) -> set[str]:
+                                      scan_cache: dict | None = None,
+                                      create_missing: bool = True) -> set[str]:
     """跨规则同名歧义预检：返回被 ≥2 个总库同时拥有的剧名关键词集合。
 
     对每个总库目标列出一级子目录，按与 move_matched_files_for_rule 完全相同的口径
@@ -186,7 +188,7 @@ def collect_library_keyword_conflicts(targets: list[str], fuzzy_t2s: bool = True
             per_rule.append(set())
             continue
         try:
-            cid = _pan().mkdirs(t)
+            cid = _pan().mkdirs(t) if create_missing else _pan().resolve_dir_cid(t)
         except Exception as e:
             if _pan()._hits_risk_keyword(str(e).lower()):
                 raise

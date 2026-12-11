@@ -68,32 +68,44 @@ def _list_dir(pid: int = 0) -> dict[str, int]:
 # 目录路径 → cid 缓存：同一目标目录每个任务都会 mkdirs（去重检查 + 正式转存各一次），
 # 逐层 _list_dir 还要每层 sleep 0.5s，缓存后命中直接返回，省 115 请求与等待。
 # 带 TTL：用户在网页里改了目录结构时最多滞后 cache_ttl 过期一次，出错自动清空。
-_dir_cache: dict[str, tuple[float, int]] = {}
+_dir_cache: dict[tuple[int, str], tuple[float, int]] = {}
 _dir_cache_lock = threading.Lock()
 _DIR_CACHE_TTL = 600.0  # 10 分钟
 
 
+def _cur_aid() -> int:
+    from . import manager as _pan_mgr
+    return _pan_mgr.resolve_account_id(None)
+
+
 def _dir_cache_get(path: str) -> int:
+    key = (_cur_aid(), path)
     with _dir_cache_lock:
-        hit = _dir_cache.get(path)
+        hit = _dir_cache.get(key)
         if hit and time.time() < hit[0]:
             return hit[1]
         if hit:
-            _dir_cache.pop(path, None)
+            _dir_cache.pop(key, None)
     return 0
 
 
 def _dir_cache_put(path: str, cid: int) -> None:
+    key = (_cur_aid(), path)
     with _dir_cache_lock:
-        if len(_dir_cache) > 200:
+        if len(_dir_cache) > 400:
             _dir_cache.clear()  # 简单兜底防无限增长
-        _dir_cache[path] = (time.time() + _DIR_CACHE_TTL, cid)
+        _dir_cache[key] = (time.time() + _DIR_CACHE_TTL, cid)
 
 
-def clear_dir_cache():
+def clear_dir_cache(account_id: int | None = None):
     """目录失效（转存/云下载报目录不存在等）时调用：下次重新逐级解析。"""
     with _dir_cache_lock:
-        _dir_cache.clear()
+        if account_id is None:
+            _dir_cache.clear()
+        else:
+            aid = int(account_id)
+            for k in [k for k in _dir_cache if k[0] == aid]:
+                _dir_cache.pop(k, None)
 
 
 def resolve_dir_cid(path: str) -> int:

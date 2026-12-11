@@ -27,6 +27,7 @@ from .auto_move_utils import (
     _GENERIC_LIBRARY_SKIP_FOLDERS,
     _MEDIA_EXTENSIONS,
     _ROMAN_NUMS,
+    _SUBTITLE_EXTENSIONS,
     _should_skip_auto_move_dir,
     _strip_ad_brackets,
     collect_library_keyword_conflicts,
@@ -411,6 +412,9 @@ def move_matched_files_for_rule(source_dir: str, target_dir: str,
         ext = os.path.splitext(fname)[1].lower()
         if ext not in _MEDIA_EXTENSIONS:
             continue
+        # 云下载目录模式：仅移动正片视频，不移动独立字幕文件
+        if match_by_dir and ext in _SUBTITLE_EXTENSIONS:
+            continue
         # 中文硬指标：默认必须含有汉字（纯数字、纯英文坚决不移动）；
         # 云下载目录或开启 allow_english 后放开文件名中文要求
         if not match_by_dir and not allow_english and not _CHINESE_CHAR_RE.search(fname):
@@ -659,7 +663,6 @@ def move_matched_files_for_rule(source_dir: str, target_dir: str,
                     err = str(resp.get("error") or resp.get("msg") or "").strip()
                     errno = resp.get("errno") or resp.get("errNo") or resp.get("code") or ""
                     msg = f"{err} (errno={errno})".strip() if errno else (err or str(resp)[:200])
-                    _pan().note_115_error(msg)
                     raise _pan().Pan115Error(f"移动文件被 115 拒绝: {msg}")
                 moved_count += len(ids)
                 sample_names.extend([x["name"] for x in batch][:2])

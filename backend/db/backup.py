@@ -61,6 +61,8 @@ BACKUP_RUNTIME_SETTINGS = frozenset({
 BACKUP_RUNTIME_PREFIXES = ("poll_fail_",)
 
 BACKUP_TABLES = (
+    "accounts",
+    "account_settings",
     "channels",
     "rules",
     "routes",
@@ -72,7 +74,18 @@ BACKUP_TABLES = (
     "organized_records",
     "media_tasks",
 )
+ACCOUNT_KEEP_SETTINGS = BACKUP_KEEP_SETTINGS | frozenset({
+    "media_emby_api_key",
+    "media_local_meta_dir",
+    "pan_name",
+    "space_blocked",
+    "space_blocked_reason",
+    "space_alert_level",
+    "space_alert_at",
+})
 _BACKUP_TABLE_SQL = {
+    "accounts": "SELECT * FROM accounts ORDER BY id",
+    "account_settings": "SELECT * FROM account_settings ORDER BY account_id, key",
     "transfers": "SELECT * FROM transfers ORDER BY id",
     "auto_move_rules": "SELECT * FROM auto_move_rules ORDER BY id",
     "media_rules": "SELECT * FROM media_rules ORDER BY id",
@@ -267,21 +280,46 @@ def restore_payload(data: dict) -> dict:
                 row = cur.execute("SELECT value FROM settings WHERE key=?", (k,)).fetchone()
                 if row is not None:
                     keep[k] = row["value"]
-            seen_active: set[str] = set()
+            acc_local = {
+                int(r["id"]): dict(r)
+                for r in cur.execute("SELECT id, uid, cookie_file, cookie_ok, space_total, space_used FROM accounts").fetchall()
+            }
+            acc_keep_settings = [
+                (int(r["account_id"]), str(r["key"]), str(r["value"]))
+                for r in cur.execute("SELECT account_id, key, value FROM account_settings").fetchall()
+                if str(r["key"]) in ACCOUNT_KEEP_SETTINGS
+            ]
+            seen_active: set[tuple[int, str]] = set()
             for t in BACKUP_TABLES:
                 rows = data[t] or []
                 cur.execute(f"DELETE FROM {t}")
                 for r in rows:
                     if t == "transfers":
                         r = dict(r)
-                        # 同分享码的多条活动行（旧版竞态遗留）只保留第一条，
+                        # 同账户同分享码的多条活动行（旧版竞态遗留）只保留第一条，
                         # 其余降级为 duplicate，避免触发活动任务唯一索引
                         if str(r.get("status")) in ("queued", "running", "submitted"):
-                            sc = str(r.get("share_code") or "")
-                            if sc in seen_active:
+                            key = (int(r.get("account_id") or 1), str(r.get("share_code") or ""))
+                            if key in seen_active:
                                 r["status"] = "duplicate"
                             else:
-                                seen_active.add(sc)
+                                seen_active.add(key)
+                    elif t == "accounts":
+                        r = dict(r)
+                        aid_r = int(r.get("id") or 1)
+                        prev = acc_local.get(aid_r)
+                        if prev:
+                            r.update(prev)
+                        else:
+                            r["uid"] = ""
+                            r["cookie_file"] = ""
+                            r["cookie_ok"] = None
+                            r["space_total"] = 0
+                            r["space_used"] = 0
+                    elif t == "account_settings":
+                        k_acc = str((r or {}).get("key") or "")
+                        if k_acc in ACCOUNT_KEEP_SETTINGS or is_runtime_setting_key(k_acc):
+                            continue
                     elif t == "media_tasks":
                         r = _normalize_restored_media_task(r)
                     if not r:
@@ -289,6 +327,24 @@ def restore_payload(data: dict) -> dict:
                     cols = ",".join(r.keys())
                     qs = ",".join("?" * len(r))
                     cur.execute(f"INSERT INTO {t}({cols}) VALUES({qs})", tuple(r.values()))
+                if t == "accounts" and not rows:
+                    # 兼容旧版无 accounts 段的备份：保留本机 #1 默认工作区记录
+                    prev1 = acc_local.get(1) or {}
+                    cur.execute(
+                        "INSERT INTO accounts(id,name,uid,cookie_file,enabled,is_default,priority,cookie_ok,space_total,space_used,created_at) "
+                        "VALUES(1,'默认账户',?,?,1,1,100,?,?,?,?)",
+                        (
+                            prev1.get("uid", ""), prev1.get("cookie_file", ""),
+                            prev1.get("cookie_ok"), int(prev1.get("space_total") or 0),
+                            int(prev1.get("space_used") or 0), time.time(),
+                        ),
+                    )
+                elif t == "account_settings":
+                    for a_id, k_acc, v_acc in acc_keep_settings:
+                        cur.execute(
+                            "INSERT OR REPLACE INTO account_settings(account_id,key,value) VALUES(?,?,?)",
+                            (a_id, k_acc, v_acc),
+                        )
                 # 自增序列对齐到恢复后的最大 id，防止后续新记录与恢复记录撞 id
                 try:
                     if rows:
@@ -351,7 +407,18 @@ def backup_payload() -> dict:
         },
     }
     for t in BACKUP_TABLES:
-        out[t] = dump(_BACKUP_TABLE_SQL.get(t, f"SELECT * FROM {t}"))
+        rows = dump(_BACKUP_TABLE_SQL.get(t, f"SELECT * FROM {t}"))
+        if t == "accounts":
+            rows = [
+                {**r, "uid": "", "cookie_file": "", "cookie_ok": None, "space_total": 0, "space_used": 0}
+                for r in rows
+            ]
+        elif t == "account_settings":
+            rows = [
+                r for r in rows
+                if r.get("key") not in ACCOUNT_KEEP_SETTINGS and not is_runtime_setting_key(str(r.get("key") or ""))
+            ]
+        out[t] = rows
     return out
 
 
@@ -397,6 +464,9 @@ def export_db_snapshot(dest_path: Path, exclude_credentials: bool = True, slim_d
         if exclude_credentials:
             qs = ",".join("?" * len(BACKUP_KEEP_SETTINGS))
             dst.execute(f"DELETE FROM settings WHERE key IN ({qs})", tuple(BACKUP_KEEP_SETTINGS))
+            aqs = ",".join("?" * len(ACCOUNT_KEEP_SETTINGS))
+            dst.execute(f"DELETE FROM account_settings WHERE key IN ({aqs})", tuple(ACCOUNT_KEEP_SETTINGS))
+            dst.execute("UPDATE accounts SET uid='', cookie_file='', cookie_ok=NULL, space_total=0, space_used=0")
         if slim_db:
             for tbl in ("logs", "tmdb_cache", "media_tg_batches"):
                 dst.execute(f"DELETE FROM {tbl}")
@@ -438,6 +508,17 @@ def restore_db_snapshot(
                 "SELECT value FROM settings WHERE key='media_local_meta_dir'"
             ).fetchone()
             cur_meta_val = cur_meta_row["value"] if cur_meta_row is not None else None
+            acc_local = {
+                int(r["id"]): dict(r)
+                for r in _db()._conn.execute(
+                    "SELECT id, uid, cookie_file, cookie_ok, space_total, space_used FROM accounts"
+                ).fetchall()
+            }
+            acc_keep_settings = [
+                (int(r["account_id"]), str(r["key"]), str(r["value"]))
+                for r in _db()._conn.execute("SELECT account_id, key, value FROM account_settings").fetchall()
+                if str(r["key"]) in ACCOUNT_KEEP_SETTINGS
+            ]
 
             src.backup(_db()._conn)
             migrate_warnings = _db()._migrate()
@@ -460,6 +541,26 @@ def restore_db_snapshot(
                 _db()._conn.execute(f"DELETE FROM settings WHERE key IN ({qs})", tuple(BACKUP_KEEP_SETTINGS))
                 for k, v in keep.items():
                     _db()._conn.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (k, v))
+                aqs = ",".join("?" * len(ACCOUNT_KEEP_SETTINGS))
+                _db()._conn.execute(f"DELETE FROM account_settings WHERE key IN ({aqs})", tuple(ACCOUNT_KEEP_SETTINGS))
+                for a_id, k_acc, v_acc in acc_keep_settings:
+                    _db()._conn.execute(
+                        "INSERT OR REPLACE INTO account_settings(account_id,key,value) VALUES(?,?,?)",
+                        (a_id, k_acc, v_acc),
+                    )
+                for a_row in _db()._conn.execute("SELECT id FROM accounts").fetchall():
+                    aid_r = int(a_row["id"])
+                    prev = acc_local.get(aid_r)
+                    if prev:
+                        _db()._conn.execute(
+                            "UPDATE accounts SET uid=?, cookie_file=?, cookie_ok=?, space_total=?, space_used=? WHERE id=?",
+                            (prev["uid"], prev["cookie_file"], prev["cookie_ok"], prev["space_total"], prev["space_used"], aid_r),
+                        )
+                    else:
+                        _db()._conn.execute(
+                            "UPDATE accounts SET uid='', cookie_file='', cookie_ok=NULL, space_total=0, space_used=0 WHERE id=?",
+                            (aid_r,),
+                        )
             elif not _db()._conn.execute("SELECT 1 FROM settings WHERE key='web_password_hash' AND value != ''").fetchone():
                 # 兜底防锁死：若导入包意外缺少登录密码哈希，保留当前实例登录凭据
                 for k in ("web_username", "web_password_hash"):

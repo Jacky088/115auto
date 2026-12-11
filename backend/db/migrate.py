@@ -96,28 +96,51 @@ def _migrate(conn=None):
     if "allow_english" not in am_cols:
         conn.execute("ALTER TABLE auto_move_rules ADD COLUMN allow_english INTEGER NOT NULL DEFAULT 0")
 
-    # 活动任务唯一性：同一分享码同时最多一个 排队/转存中/已提交 任务。
+    # 活动任务唯一性：同一账户下同一分享码同时最多一个 排队/转存中/已提交 任务。
     # 先清理历史竞态产生的重复活动行（保留优先级最高、最早入队的一条），再建部分唯一索引；
     # 运行期的并发入队冲突由 pipeline 捕获 IntegrityError 转判重兜底
-    dup = conn.execute(
-        "SELECT share_code, count(*) c FROM transfers"
-        " WHERE status IN ('queued','running','submitted') GROUP BY share_code HAVING c > 1"
-    ).fetchall()
-    for r in dup:
-        keep = conn.execute(
-            "SELECT id FROM transfers WHERE share_code=? AND status IN ('queued','running','submitted')"
-            " ORDER BY priority DESC, id ASC LIMIT 1", (r["share_code"],)).fetchone()
-        conn.execute(
-            "DELETE FROM transfers WHERE share_code=? AND status IN ('queued','running','submitted')"
-            " AND id != ?", (r["share_code"], keep["id"]))
-        _warnings.append(f"清理同分享码的重复活动任务（share_code={r['share_code']}，"
-                         f"保留 #{keep['id']}）")
-    try:
-        conn.execute(
-            "CREATE UNIQUE INDEX IF NOT EXISTS idx_transfers_active_code ON transfers(share_code)"
-            " WHERE status IN ('queued','running','submitted')")
-    except sqlite3.Error:
-        pass  # 极端情况下仍有冲突数据：跳过索引，竞态兜底由 pipeline 捕获冲突
+    has_tr_aid = "account_id" in cols
+    if has_tr_aid:
+        dup = conn.execute(
+            "SELECT account_id, share_code, count(*) c FROM transfers"
+            " WHERE status IN ('queued','running','submitted') GROUP BY account_id, share_code HAVING c > 1"
+        ).fetchall()
+        for r in dup:
+            keep = conn.execute(
+                "SELECT id FROM transfers WHERE account_id=? AND share_code=?"
+                " AND status IN ('queued','running','submitted')"
+                " ORDER BY priority DESC, id ASC LIMIT 1",
+                (r["account_id"], r["share_code"]),
+            ).fetchone()
+            conn.execute(
+                "DELETE FROM transfers WHERE account_id=? AND share_code=?"
+                " AND status IN ('queued','running','submitted') AND id != ?",
+                (r["account_id"], r["share_code"], keep["id"]),
+            )
+            _warnings.append(
+                f"清理同账户同分享码的重复活动任务（account_id={r['account_id']}, share_code={r['share_code']}，"
+                f"保留 #{keep['id']}）"
+            )
+    else:
+        dup = conn.execute(
+            "SELECT share_code, count(*) c FROM transfers"
+            " WHERE status IN ('queued','running','submitted') GROUP BY share_code HAVING c > 1"
+        ).fetchall()
+        for r in dup:
+            keep = conn.execute(
+                "SELECT id FROM transfers WHERE share_code=? AND status IN ('queued','running','submitted')"
+                " ORDER BY priority DESC, id ASC LIMIT 1", (r["share_code"],)).fetchone()
+            conn.execute(
+                "DELETE FROM transfers WHERE share_code=? AND status IN ('queued','running','submitted')"
+                " AND id != ?", (r["share_code"], keep["id"]))
+            _warnings.append(f"清理同分享码的重复活动任务（share_code={r['share_code']}，"
+                             f"保留 #{keep['id']}）")
+        try:
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_transfers_active_code ON transfers(share_code)"
+                " WHERE status IN ('queued','running','submitted')")
+        except sqlite3.Error:
+            pass  # 极端情况下仍有冲突数据：跳过索引，竞态兜底由 pipeline 捕获冲突
 
     # 迁移：脱钩定时自动备份的默认 TG Bot 开通状态；
     # 旧版本升级时 auto_backup_channels 尚不存在，若此前已开启定时备份，回填 TG Bot 通道，
@@ -138,6 +161,9 @@ def _migrate(conn=None):
             conn.execute("UPDATE settings SET value='[]' WHERE key='auto_backup_channels'")
     except Exception:
         pass
+
+    from .accounts import migrate_multi_account
+    migrate_multi_account(conn, _warnings)
 
     return _warnings
 

@@ -11,6 +11,7 @@ TG 频道轮询、Userbot 与本地 SQLite 读写（事件循环拿不到线程�
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import functools
 from concurrent.futures import ThreadPoolExecutor
 
@@ -19,8 +20,7 @@ _ext_executor = ThreadPoolExecutor(max_workers=6, thread_name_prefix="ext-net")
 
 
 async def run_ext_thread(fn, *args, **kwargs):
-    """在外部网络专用池中执行阻塞调用，避免占用默认 asyncio 池。"""
+    """在外部网络专用池中执行阻塞调用，避免占用默认 asyncio 池（保留 ContextVar 账户上下文）。"""
     loop = asyncio.get_running_loop()
-    if kwargs:
-        return await loop.run_in_executor(_ext_executor, functools.partial(fn, *args, **kwargs))
-    return await loop.run_in_executor(_ext_executor, fn, *args)
+    ctx = contextvars.copy_context()
+    return await loop.run_in_executor(_ext_executor, functools.partial(ctx.run, fn, *args, **kwargs))

@@ -1,7 +1,8 @@
 """FastAPI 依赖：JWT 鉴权（Bearer 头 / HttpOnly Cookie 双通道）+ 滑动续期。"""
 from fastapi import Header, HTTPException, Request, Response
 
-from .. import auth
+from .. import auth, database as db
+from ..pan115 import manager as _pan_mgr
 
 # 登录态 HttpOnly Cookie：token 不再存 localStorage（脚本不可读），
 # 与 sa_poster 的机制对齐；SameSite=Strict 同源使用，天然免疫跨站 CSRF。
@@ -65,3 +66,27 @@ def require_user(request: Request = None, response: Response = None,
         except Exception:
             pass
     return username
+
+
+def resolve_request_account_id(request: Request | None = None) -> int:
+    """从请求头 X-Account-Id 或查询参数 account_id 解析工作区账户 ID（失效时回退默认账户）。"""
+    raw = ""
+    if request is not None:
+        raw = str(
+            request.headers.get("X-Account-Id")
+            or request.query_params.get("account_id")
+            or ""
+        ).strip()
+    if raw:
+        try:
+            aid = int(raw)
+            if aid > 0 and getattr(db, "_conn", None) is not None and db.get_account(aid):
+                return aid
+        except (TypeError, ValueError):
+            pass
+    return _pan_mgr.resolve_account_id(None)
+
+
+def require_account_id(request: Request) -> int:
+    """FastAPI 依赖：返回当前请求绑定的 115 工作区账户 ID。"""
+    return resolve_request_account_id(request)

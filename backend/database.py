@@ -11,6 +11,7 @@ from pathlib import Path
 
 from . import config
 from .db import (
+    ACCOUNT_KEEP_SETTINGS,
     BACKUP_EXCLUDE_SETTINGS,
     BACKUP_KEEP_SETTINGS,
     BACKUP_LOCAL_STATE_SETTINGS,
@@ -32,14 +33,24 @@ from .db import (
     _restore_idle_checks_locked,
     _seed,
     _validate_restored_meta_dir,
+    account_cookie_path,
     backup_counts,
     backup_payload,
+    create_account,
+    delete_account,
     ensure_restore_idle_guard,
     export_db_snapshot,
+    get_account,
+    get_account_setting,
+    get_default_account_id,
     is_runtime_setting_key,
+    list_accounts,
     parse_backup_bytes,
     restore_db_snapshot,
     restore_payload,
+    set_account_setting,
+    set_default_account,
+    update_account,
 )
 
 logger = logging.getLogger("database")
@@ -177,24 +188,53 @@ def get_setting(key, default=None):
 
 
 def set_setting(key, value):
+    raw = json.dumps(value, ensure_ascii=False)
     execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            (key, json.dumps(value, ensure_ascii=False)))
+            (key, raw))
+    from .db.accounts import ACCOUNT_SETTING_KEYS
+    if key in ACCOUNT_SETTING_KEYS:
+        aid = get_default_account_id()
+        execute(
+            "INSERT INTO account_settings(account_id,key,value) VALUES(?,?,?) "
+            "ON CONFLICT(account_id,key) DO UPDATE SET value=excluded.value",
+            (aid, key, raw),
+        )
 
 
 # ---- 转存 ----
-def quota_today() -> int:
-    row = query("SELECT count FROM daily_quota WHERE day=?", (date.today().isoformat(),), one=True)
+def quota_today(account_id: int | None = None) -> int:
+    aid = int(account_id) if account_id is not None else get_default_account_id()
+    row = query(
+        "SELECT count FROM daily_quota WHERE account_id=? AND day=?",
+        (aid, date.today().isoformat()),
+        one=True,
+    )
     return row["count"] if row else 0
 
 
-def quota_incr():
-    execute("INSERT INTO daily_quota VALUES(?,1) ON CONFLICT(day) DO UPDATE SET count=count+1",
-            (date.today().isoformat(),))
+def quota_incr(account_id: int | None = None):
+    aid = int(account_id) if account_id is not None else get_default_account_id()
+    execute(
+        "INSERT INTO daily_quota(account_id,day,count) VALUES(?,?,1) "
+        "ON CONFLICT(account_id,day) DO UPDATE SET count=count+1",
+        (aid, date.today().isoformat()),
+    )
 
 
-def add_log(level: str, module: str, message: str):
-    execute("INSERT INTO logs(level,module,message,created_at) VALUES(?,?,?,?)",
-            (level, module, message[:2000], time.time()))
+def add_log(level: str, module: str, message: str, account_id: int | None = None):
+    if account_id is None:
+        try:
+            from .pan115.manager import current_account_id
+            ctx_aid = current_account_id.get()
+            aid = int(ctx_aid) if ctx_aid is not None else 0
+        except Exception:
+            aid = 0
+    else:
+        aid = int(account_id)
+    execute(
+        "INSERT INTO logs(account_id,level,module,message,created_at) VALUES(?,?,?,?,?)",
+        (aid, level, module, message[:2000], time.time()),
+    )
 
 
 __all__ = [
@@ -221,6 +261,7 @@ __all__ = [
     "quota_incr",
     "add_log",
     "BACKUP_EXCLUDE_SETTINGS",
+    "ACCOUNT_KEEP_SETTINGS",
     "BACKUP_LOCAL_STATE_SETTINGS",
     "BACKUP_KEEP_SETTINGS",
     "BACKUP_RUNTIME_SETTINGS",
@@ -241,4 +282,14 @@ __all__ = [
     "_collect_conn_counts",
     "export_db_snapshot",
     "restore_db_snapshot",
+    "account_cookie_path",
+    "list_accounts",
+    "get_account",
+    "get_default_account_id",
+    "create_account",
+    "update_account",
+    "set_default_account",
+    "delete_account",
+    "get_account_setting",
+    "set_account_setting",
 ]
