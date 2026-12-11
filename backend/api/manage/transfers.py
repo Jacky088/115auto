@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from ... import database as db
 from ...core import logstream, pipeline
+from ...pan115 import manager as pan_mgr
 from ..deps import require_user
 from ._common import _clamp_page, _like_escape
 
@@ -15,10 +16,16 @@ router = APIRouter()
 @router.get("/transfers")
 def list_transfers(status: str = "", category: str = "", kind: str = "", search: str = "",
                    page: int = 1, size: int = 30, _=Depends(require_user)):
+    aid = pan_mgr.resolve_account_id(None)
     page, size = _clamp_page(page, size, 200)
-    where, params = ["1=1"], []
+    where, params = ["account_id=?"], [aid]
     if status:
-        where.append("status=?"); params.append(status)
+        statuses = [s.strip() for s in status.split(",") if s.strip()]
+        if len(statuses) == 1:
+            where.append("status=?"); params.append(statuses[0])
+        elif statuses:
+            where.append("status IN (" + ",".join("?" for _ in statuses) + ")")
+            params.extend(statuses)
     if category:
         where.append("category=?"); params.append(category)
     if kind == "offline":
@@ -39,7 +46,7 @@ def list_transfers(status: str = "", category: str = "", kind: str = "", search:
     rows = db.query(
         f"SELECT * FROM transfers WHERE {w} ORDER BY id DESC LIMIT ? OFFSET ?",
         tuple(params + [size, (page - 1) * size]))
-    stat_rows = db.query("SELECT status, count(*) c FROM transfers GROUP BY status")
+    stat_rows = db.query("SELECT status, count(*) c FROM transfers WHERE account_id=? GROUP BY status", (aid,))
     status_counts = {r["status"]: int(r["c"]) for r in stat_rows}
     status_counts["all"] = sum(status_counts.values())
     return {"total": total, "items": [dict(r) for r in rows], "status_counts": status_counts}
@@ -47,23 +54,22 @@ def list_transfers(status: str = "", category: str = "", kind: str = "", search:
 
 @router.post("/transfers/{t_id}/retry")
 def retry_transfer(t_id: int, _=Depends(require_user)):
-    row = db.query("SELECT status, share_code FROM transfers WHERE id=?", (t_id,), one=True)
+    aid = pan_mgr.resolve_account_id(None)
+    row = db.query("SELECT status, share_code FROM transfers WHERE id=? AND account_id=?", (t_id, aid), one=True)
     if not row:
         raise HTTPException(404, "记录不存在")
-    # 成功/已提交下载/正在转存的任务不能重试，否则会重复转存
     if row["status"] in ("success", "submitted", "running"):
         label = {"success": "已成功", "submitted": "已提交云下载", "running": "正在转存"}[row["status"]]
         raise HTTPException(400, f"{label}的任务不能重试")
-    # 活动任务唯一：同分享码已有排队/转存中任务时不重复入队（避免 115 生成副本）
-    if db.query("SELECT 1 FROM transfers WHERE share_code=? AND status IN ('queued','running','submitted')"
-                " AND id!=?", (row["share_code"], t_id), one=True):
+    if db.query("SELECT 1 FROM transfers WHERE account_id=? AND share_code=? AND status IN ('queued','running','submitted')"
+                " AND id!=?", (aid, row["share_code"], t_id), one=True):
         raise HTTPException(400, "该分享已有排队/转存中的任务，无法重复入队")
     import sqlite3
     try:
         changed = db.execute(
             "UPDATE transfers SET status='queued', attempts=0, error='', next_retry_at=NULL"
-            " WHERE id=? AND status NOT IN ('success','submitted','running')",
-            (t_id,),
+            " WHERE id=? AND account_id=? AND status NOT IN ('success','submitted','running')",
+            (t_id, aid),
         )
     except sqlite3.IntegrityError:
         raise HTTPException(400, "该分享已有排队/转存中的任务，无法重复入队")
@@ -75,18 +81,16 @@ def retry_transfer(t_id: int, _=Depends(require_user)):
 
 @router.post("/transfers/retry-failed")
 def retry_all_failed(_=Depends(require_user)):
-    """批量重试全部失败任务。
-
-    活动任务唯一约束下的安全批量：同一分享码只重试最新一条失败记录，
-    且跳过已有排队/转存中任务的分享码（避免触发唯一索引冲突）。
-    """
+    """批量重试全部失败任务。"""
+    aid = pan_mgr.resolve_account_id(None)
     n = db.execute(
         "UPDATE transfers SET status='queued', attempts=0, error='', next_retry_at=NULL"
-        " WHERE status='failed'"
+        " WHERE account_id=? AND status='failed'"
         " AND id=(SELECT MAX(id) FROM transfers t2"
-        "         WHERE t2.share_code=transfers.share_code AND t2.status='failed')"
+        "         WHERE t2.account_id=? AND t2.share_code=transfers.share_code AND t2.status='failed')"
         " AND share_code NOT IN (SELECT share_code FROM transfers"
-        "                         WHERE status IN ('queued','running','submitted'))")
+        "                         WHERE account_id=? AND status IN ('queued','running','submitted'))",
+        (aid, aid, aid))
     logstream.info("transfer", f"批量重试 {n} 个失败任务")
     return {"ok": True, "count": n}
 
@@ -94,6 +98,7 @@ def retry_all_failed(_=Depends(require_user)):
 @router.post("/transfers/batch-delete")
 def batch_delete_transfers(body: dict, _=Depends(require_user)):
     """批量删除任务记录（正在转存/已成功的不可删）。"""
+    aid = pan_mgr.resolve_account_id(None)
     raw = body.get("ids") if isinstance(body, dict) else None
     if not isinstance(raw, list) or not raw:
         raise HTTPException(400, "请选择要删除的记录")
@@ -107,16 +112,16 @@ def batch_delete_transfers(body: dict, _=Depends(require_user)):
         raise HTTPException(400, "记录 id 无效")
     ids = list(dict.fromkeys(ids))
     rows = db.query(
-        f"SELECT id, status FROM transfers WHERE id IN ({','.join('?' * len(ids))})",
-        tuple(ids))
+        f"SELECT id, status FROM transfers WHERE account_id=? AND id IN ({','.join('?' * len(ids))})",
+        (aid, *ids))
     deletable = [r["id"] for r in rows if r["status"] not in ("running", "success")]
     skipped = len(ids) - len(deletable)  # 含不存在/正在转存/已成功
     n = 0
     if deletable:
         n = db.execute(
-            f"DELETE FROM transfers WHERE id IN ({','.join('?' * len(deletable))})"
+            f"DELETE FROM transfers WHERE account_id=? AND id IN ({','.join('?' * len(deletable))})"
             " AND status NOT IN ('running','success')",
-            tuple(deletable))
+            (aid, *deletable))
         skipped = len(ids) - n
         logstream.info("transfer", f"批量删除 {n} 条任务记录（跳过 {skipped} 条不可删除记录）")
     return {"ok": True, "deleted": n, "skipped": skipped}
@@ -125,6 +130,7 @@ def batch_delete_transfers(body: dict, _=Depends(require_user)):
 @router.post("/transfers/clear-stale")
 def clear_stale_transfers(body: dict | None = None, _=Depends(require_user)):
     """安全清理非活动且未成功的陈旧记录（仅允许 skipped/duplicate/failed/blocked）。"""
+    aid = pan_mgr.resolve_account_id(None)
     allowed = {"skipped", "duplicate", "failed", "blocked"}
     raw = (body or {}).get("statuses") if isinstance(body, dict) else None
     if isinstance(raw, list) and raw:
@@ -134,8 +140,8 @@ def clear_stale_transfers(body: dict | None = None, _=Depends(require_user)):
     if not targets:
         raise HTTPException(400, "未指定可清理的状态（仅支持 skipped / duplicate / failed / blocked）")
     n = db.execute(
-        f"DELETE FROM transfers WHERE status IN ({','.join('?' * len(targets))})",
-        tuple(targets),
+        f"DELETE FROM transfers WHERE account_id=? AND status IN ({','.join('?' * len(targets))})",
+        (aid, *targets),
     )
     logstream.info("transfer", f"已清理陈旧转存记录 {n} 条（状态: {', '.join(targets)}）")
     return {"ok": True, "deleted": n}
@@ -144,6 +150,7 @@ def clear_stale_transfers(body: dict | None = None, _=Depends(require_user)):
 @router.post("/transfers/manual")
 def manual_transfer(body: dict, _=Depends(require_user)):
     """网页手动输入或 PWA 系统分享链接直接入队转存。"""
+    aid = pan_mgr.resolve_account_id(None)
     text = str(body.get("text") or body.get("share_url") or "").strip()
     if not text:
         raise HTTPException(400, "请提供转存链接或包含链接的文本")
@@ -163,7 +170,8 @@ def manual_transfer(body: dict, _=Depends(require_user)):
         res = pipeline.process_message(channel="web", message_id=mid,
                                        text=text, bypass=True,
                                        force_category=force_category,
-                                       force_target=force_target)
+                                       force_target=force_target,
+                                       account_id=aid)
     except Exception as e:
         logstream.error("transfer", f"网页手动转存失败: {logstream.exc(e)}")
         raise HTTPException(500, f"处理失败: {str(e)[:120]}")
@@ -172,15 +180,14 @@ def manual_transfer(body: dict, _=Depends(require_user)):
 
 @router.delete("/transfers/{t_id}")
 def cancel_transfer(t_id: int, _=Depends(require_user)):
-    row = db.query("SELECT status FROM transfers WHERE id=?", (t_id,), one=True)
+    aid = pan_mgr.resolve_account_id(None)
+    row = db.query("SELECT status FROM transfers WHERE id=? AND account_id=?", (t_id, aid), one=True)
     if not row:
         raise HTTPException(404, "记录不存在")
-    # 与前端删除按钮保持一致：可删除排队/已提交跟踪/失败/跳过/拦截的记录；
-    # 正在转存或已成功的记录不允许删除，避免误删正在使用/已完成的数据。
     if row["status"] in ("running", "success"):
         label = {"running": "正在转存", "success": "已成功"}[row["status"]]
         raise HTTPException(400, f"{label}的任务不能删除")
-    changed = db.execute("DELETE FROM transfers WHERE id=? AND status NOT IN ('running','success')", (t_id,))
+    changed = db.execute("DELETE FROM transfers WHERE id=? AND account_id=? AND status NOT IN ('running','success')", (t_id, aid))
     if not changed:
         raise HTTPException(409, "任务正在转存或已成功，无法删除")
     logstream.info("transfer", f"已删除任务记录 #{t_id}（原状态：{row['status']}）")
@@ -207,12 +214,13 @@ async def backfill_episodes(body: dict, _=Depends(require_user)):
         tid = int(body.get("transfer_id"))
     except (TypeError, ValueError):
         tid = 0
+    aid = pan_mgr.resolve_account_id(None)
     row = None
     if tid:
         row = await asyncio.to_thread(
             db.query,
-            "SELECT id, title, channel, message_id, status, kind, category, target_dir"
-            " FROM transfers WHERE id=?", (tid,), one=True)
+            "SELECT id, account_id, title, channel, message_id, status, kind, category, target_dir"
+            " FROM transfers WHERE id=? AND account_id=?", (tid, aid), one=True)
         if not row:
             raise HTTPException(404, "转存记录不存在")
         if row["status"] != "success" or row["kind"] != "share" \
@@ -221,22 +229,22 @@ async def backfill_episodes(body: dict, _=Depends(require_user)):
     elif keyword:
         def _find_anchor_by_keyword():
             r = db.query(
-                "SELECT id, title, channel, message_id, status, kind, category, target_dir FROM transfers"
-                " WHERE status='success' AND kind='share' AND message_id>0 AND title LIKE ? ESCAPE '\\'"
-                " ORDER BY id DESC LIMIT 1", (f"%{_like_escape(keyword)}%",), one=True)
+                "SELECT id, account_id, title, channel, message_id, status, kind, category, target_dir FROM transfers"
+                " WHERE account_id=? AND status='success' AND kind='share' AND message_id>0 AND title LIKE ? ESCAPE '\\'"
+                " ORDER BY id DESC LIMIT 1", (aid, f"%{_like_escape(keyword)}%"), one=True)
             if r:
                 return r
             # 别名匹配兜底：查订阅表 aliases 并匹配对应标题
             sub = db.query(
-                "SELECT keyword, aliases FROM subscriptions WHERE keyword=? LIMIT 1",
-                (keyword,), one=True)
+                "SELECT keyword, aliases FROM subscriptions WHERE account_id=? AND keyword=? LIMIT 1",
+                (aid, keyword), one=True)
             if sub and sub["aliases"]:
                 from ...core import subscribe as submod
                 for alias in submod.aliases_of(dict(sub)):
                     r = db.query(
-                        "SELECT id, title, channel, message_id, status, kind, category, target_dir FROM transfers"
-                        " WHERE status='success' AND kind='share' AND message_id>0 AND title LIKE ? ESCAPE '\\'"
-                        " ORDER BY id DESC LIMIT 1", (f"%{_like_escape(alias)}%",), one=True)
+                        "SELECT id, account_id, title, channel, message_id, status, kind, category, target_dir FROM transfers"
+                        " WHERE account_id=? AND status='success' AND kind='share' AND message_id>0 AND title LIKE ? ESCAPE '\\'"
+                        " ORDER BY id DESC LIMIT 1", (aid, f"%{_like_escape(alias)}%"), one=True)
                     if r:
                         return r
             return None
@@ -266,7 +274,8 @@ async def backfill_episodes(body: dict, _=Depends(require_user)):
         summary = await submit_backfill(row["channel"], row["message_id"], row["title"] or "",
                                         base=base, season=season, ep=ep,
                                         anchor_category=row["category"] or "",
-                                        anchor_target=row["target_dir"] or "")
+                                        anchor_target=row["target_dir"] or "",
+                                        account_id=int(row["account_id"] or aid))
     except ValueError as e:
         raise HTTPException(400, str(e))
     logstream.info("system", f"用户发起向前补全：《{summary['base']}》{summary['episodes']}"

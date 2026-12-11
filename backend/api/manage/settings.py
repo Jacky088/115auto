@@ -6,6 +6,8 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from ... import database as db
 from ...core import logstream
+from ...db.accounts import ACCOUNT_SETTING_KEYS
+from ...pan115 import manager as pan_mgr
 from ...worker import jobs
 from ..deps import require_user
 from ._common import SECRET_MASK, _clamp_page, _clean_dir_action, _like_escape
@@ -24,6 +26,7 @@ _INT_SETTINGS = {
     "running_timeout_min": (15, 720),
     # 115 单账号每日转存安全上限：1~50（0 不再表示「不限制」）
     "daily_limit": (1, 50),
+    "offline_min_valid_mb": (0, 10240),
     "tg_api_id": (0, 2 ** 31 - 1),
     "auto_backup_days": (1, 365),
 }
@@ -125,7 +128,7 @@ def _norm_setting(k: str, v):
         if s:
             import json
             sample = s
-            for ph in ("{{title}}", "{{text}}", "{{event}}", "{{time}}"):
+            for ph in ("{{title}}", "{{message}}", "{{text}}", "{{event}}", "{{time}}"):
                 sample = sample.replace(ph, "test")
             try:
                 json.loads(sample)
@@ -245,10 +248,11 @@ def _norm_setting(k: str, v):
 
 @router.get("/settings")
 def get_settings(_=Depends(require_user)):
+    aid = pan_mgr.resolve_account_id(None)
     keys = ["tg_mode", "enable_share_transfer", "enable_offline_download",
             "poll_interval_min", "poll_interval_max", "transfer_interval_min",
             "transfer_interval_max", "running_timeout_min", "daily_limit",
-            "retry_backoff", "min_size_gb",
+            "retry_backoff", "min_size_gb", "offline_min_valid_mb",
             "unclassified_action", "notify_token", "notify_chat_id",
             "notify_transfer_success", "proxy",
             "schedule_enabled", "schedule_start", "schedule_end",
@@ -274,7 +278,7 @@ def get_settings(_=Depends(require_user)):
     # 未配置过的键必须回代码默认值而非 null：前端会把 null 当「关」显示，
     # 且保存时 bool(null)=false 落库，把默认开启的功能（如每日摘要）悄悄关掉
     defaults = {"enable_share_transfer": True, "enable_offline_download": True,
-                "tg_mode": "poll",
+                "tg_mode": "polling",
                 "notify_transfer_success": True, "schedule_enabled": False,
                 "schedule_start": "22:00", "schedule_end": "08:00",
                 "schedule_jitter_min": 5, "batch_rest_enabled": True,
@@ -293,12 +297,20 @@ def get_settings(_=Depends(require_user)):
                 "bundle_restore_credentials": False, "bundle_restore_meta": True,
                 "auto_move_enabled": False, "auto_move_dedup_by_episode": True,
                 "running_timeout_min": 60,
+                "offline_min_valid_mb": 50,
                 "webhook_preset": "wecom", "webhook_template": ""}
     # 密钥类键不回传明文（token/api_hash/推送 key/代理凭据等，口径与备份脱敏一致）：
     # 已配置 → 回哨兵值 SECRET_MASK（前端据此显示「已配置」），未配置 → 空串
     _SECRET_KEYS = {"notify_token", "tg_api_hash", "tg_phone", "proxy",
                     "bark_url", "pushplus_token", "ntfy_token", "webhook_url", "api_token", "tmdb_api_key"}
-    out = {k: db.get_setting(k, defaults.get(k)) for k in keys}
+    out = {
+        k: (
+            db.get_account_setting(aid, k, defaults.get(k))
+            if k in ACCOUNT_SETTING_KEYS
+            else db.get_setting(k, defaults.get(k))
+        )
+        for k in keys
+    }
     for k in _SECRET_KEYS:
         out[k] = SECRET_MASK if str(out.get(k) or "").strip() else ""
     return out
@@ -306,10 +318,11 @@ def get_settings(_=Depends(require_user)):
 
 @router.put("/settings")
 def put_settings(body: dict, _=Depends(require_user)):
+    aid = pan_mgr.resolve_account_id(None)
     allowed = {"tg_mode", "enable_share_transfer", "enable_offline_download",
                "poll_interval_min", "poll_interval_max", "transfer_interval_min",
                "transfer_interval_max", "running_timeout_min", "daily_limit",
-               "retry_backoff", "min_size_gb",
+               "retry_backoff", "min_size_gb", "offline_min_valid_mb",
                "unclassified_action", "notify_token", "notify_chat_id",
                "notify_transfer_success", "proxy",
                "schedule_enabled", "schedule_start", "schedule_end",
@@ -402,7 +415,10 @@ def put_settings(body: dict, _=Depends(require_user)):
                                      "升级后的旧版本会移入该目录而不是被删除")
 
     for k, v in updates.items():
-        db.set_setting(k, v)
+        if k in ACCOUNT_SETTING_KEYS:
+            db.set_account_setting(aid, k, v)
+        else:
+            db.set_setting(k, v)
     # 若清空了旧版归档目录且媒体整理仍处于高画质替换，自动降级为安全跳过避免媒体设置页锁死
     if "wash_archive_dir" in updates and not str(updates["wash_archive_dir"] or "").strip("/"):
         if str(db.get_setting("media_conflict_policy", "skip") or "skip") == "replace_if_better":
@@ -482,29 +498,38 @@ def digest_test(_=Depends(require_user)):
 
 # ---------- logs ----------
 @router.get("/logs/days")
-def log_days(_=Depends(require_user)):
+def log_days(include_system: bool = True, _=Depends(require_user)):
     """最近 7 天按天统计（天、总数、错误数、警告数）。"""
+    aid = pan_mgr.resolve_account_id(None)
+    acc_cond = "(account_id=? OR account_id=0)" if include_system else "account_id=?"
     rows = db.query(
         "SELECT date(created_at,'unixepoch','localtime') d, count(*) c,"
         " sum(CASE WHEN level='error' THEN 1 ELSE 0 END) err,"
         " sum(CASE WHEN level='warn' THEN 1 ELSE 0 END) warn"
-        " FROM logs GROUP BY d ORDER BY d DESC LIMIT 7")
+        f" FROM logs WHERE {acc_cond} GROUP BY d ORDER BY d DESC LIMIT 7",
+        (aid,),
+    )
     return [dict(r) for r in rows]
 
 
 @router.get("/logs/modules")
-def log_modules(_=Depends(require_user)):
-    rows = db.query("SELECT DISTINCT module FROM logs ORDER BY module")
+def log_modules(include_system: bool = True, _=Depends(require_user)):
+    aid = pan_mgr.resolve_account_id(None)
+    acc_cond = "(account_id=? OR account_id=0)" if include_system else "account_id=?"
+    rows = db.query(f"SELECT DISTINCT module FROM logs WHERE {acc_cond} ORDER BY module", (aid,))
     return [r["module"] for r in rows if r["module"]]
 
 
 @router.get("/logs")
 def get_logs(date: str = "", level: str = "", module: str = "", search: str = "",
+             include_system: bool = True,
              page: int = 1, size: int = 100, _=Depends(require_user)):
     """历史日志查询：按天（服务器本地时区）/级别/模块/关键词筛选，最多回溯 7 天。"""
     from datetime import datetime, timedelta
+    aid = pan_mgr.resolve_account_id(None)
     page, size = _clamp_page(page, size, 500)
-    where, params = ["1=1"], []
+    where = ["(account_id=? OR account_id=0)" if include_system else "account_id=?"]
+    params: list = [aid]
     if date:
         try:
             start = datetime.strptime(date, "%Y-%m-%d")
@@ -531,20 +556,21 @@ def get_logs(date: str = "", level: str = "", module: str = "", search: str = ""
 
 @router.get("/logs/export")
 def export_logs(date: str = "", _=Depends(require_user)):
-    """导出某天（默认最近 7 天）日志为文本文件（分批流式输出，避免高并发/大日志 OOM）。"""
+    """导出当前工作区某天（默认最近 7 天）日志为文本文件（分批流式输出，避免高并发/大日志 OOM）。"""
     from datetime import datetime, timedelta
     from fastapi.responses import StreamingResponse
+    aid = pan_mgr.resolve_account_id(None)
     if date:
         try:
             start = datetime.strptime(date, "%Y-%m-%d")
         except ValueError:
             raise HTTPException(400, "日期格式应为 YYYY-MM-DD")
-        where_sql = "created_at>=? AND created_at<?"
-        base_params = (start.timestamp(), (start + timedelta(days=1)).timestamp())
+        where_sql = "(account_id=? OR account_id=0) AND created_at>=? AND created_at<?"
+        base_params = (aid, start.timestamp(), (start + timedelta(days=1)).timestamp())
         fname = f"logs_{date}.txt"
     else:
-        where_sql = "created_at>=?"
-        base_params = (time.time() - 7 * 86400,)
+        where_sql = "(account_id=? OR account_id=0) AND created_at>=?"
+        base_params = (aid, time.time() - 7 * 86400)
         fname = "logs_7days.txt"
 
     def _iter_lines():

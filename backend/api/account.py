@@ -5,7 +5,7 @@ import time
 from fastapi import APIRouter, Depends, HTTPException
 
 from .. import database as db
-from ..pan115 import client as pan
+from ..pan115 import client as pan, manager as pan_mgr
 from ..tg import userbot
 from .deps import require_user
 
@@ -42,45 +42,51 @@ def _reject(key: str, hint: str):
 
 # ---------- 115 ----------
 _FORCE_CHECK_COOLDOWN = 5.0
-_last_force_status: tuple[float, dict] | None = None
+_last_force_status: dict[int, tuple[float, dict]] = {}
 _status_lock = threading.Lock()
 
 
-def _invalidate_force_status() -> None:
-    global _last_force_status
+def _invalidate_force_status(aid: int | None = None) -> None:
     with _status_lock:
-        _last_force_status = None
+        if aid is None:
+            _last_force_status.clear()
+        else:
+            _last_force_status.pop(int(aid), None)
 
 
 @router.get("/account/115/status")
 def status_115(force: bool = False, _=Depends(require_user)):
-    global _last_force_status
+    aid = pan_mgr.resolve_account_id(None)
     now = time.time()
     if force:
         with _status_lock:
-            if _last_force_status and (now - _last_force_status[0] < _FORCE_CHECK_COOLDOWN):
-                res = dict(_last_force_status[1])
+            cached = _last_force_status.get(aid)
+            if cached and (now - cached[0] < _FORCE_CHECK_COOLDOWN):
+                res = dict(cached[1])
                 res["cooldown"] = True
                 return res
 
-    st = pan.check_login(force=bool(force))
+    st = pan.check_login(force=bool(force), account_id=aid)
+    acc = db.get_account(aid) or {}
     data = {
+        "account_id": aid,
+        "account_name": acc.get("name", ""),
         "login": st["ok"],
         "name": st.get("name", ""),
         "err": st.get("err", ""),
         "latency_ms": st.get("latency_ms"),
         "checked_at": st.get("checked_at"),
         "cooldown": False,
-        "cookie_ok": db.get_setting("cookie_ok", None),
+        "cookie_ok": db.get_account_setting(aid, "cookie_ok", None),
     }
     if st["ok"]:
         try:
-            data["space"] = pan.space_info(force=bool(force))
+            data["space"] = pan.space_info(force=bool(force), account_id=aid)
         except Exception as e:
             data["space_err"] = str(e)[:200]
     if force:
         with _status_lock:
-            _last_force_status = (now, data)
+            _last_force_status[aid] = (now, data)
     return data
 
 
@@ -96,27 +102,27 @@ def qrcode_create(_=Depends(require_user)):
 
 @router.post("/account/115/qrcode/poll")
 def qrcode_poll(body: dict, _=Depends(require_user)):
+    aid = pan_mgr.resolve_account_id(None)
     token = body.get("token")
     if not isinstance(token, dict) or not token.get("uid"):
         raise HTTPException(400, "二维码已失效，请重新生成")
     try:
         result = pan.qrcode_poll(token)
         if result["status"] == 2:  # 已确认 → 取 cookie
-            from .. import config
-            pre_mtime = config.COOKIE_FILE.stat().st_mtime if config.COOKIE_FILE.exists() else None
+            cookie_file = pan_mgr.get_cookie_path(aid)
+            pre_mtime = cookie_file.stat().st_mtime if cookie_file.exists() else None
             try:
                 res = {"status": 2, **pan.qrcode_finish(str(token["uid"]),
-                                                      str(body.get("app") or "alipaymini"))}
-                _invalidate_force_status()
+                                                      str(body.get("app") or "alipaymini"),
+                                                      account_id=aid)}
+                _invalidate_force_status(aid)
                 return res
             except Exception as e:
-                # 仅当本次并发扫码新写入/更新了 cookie 文件时才视为成功，避免误判重登前的旧文件
-                if config.COOKIE_FILE.exists():
-                    post_mtime = config.COOKIE_FILE.stat().st_mtime
+                if cookie_file.exists():
+                    post_mtime = cookie_file.stat().st_mtime
                     if pre_mtime is None or post_mtime > pre_mtime:
-                        _invalidate_force_status()
-                        return {"status": 2, "ok": True}
-                # 显式把失败原因带回前端展示，而不是抛 500 被前端静默吞掉
+                        _invalidate_force_status(aid)
+                        return {"status": 2, "ok": True, "account_id": aid}
                 return {"status": 2, "ok": False, "error": str(e)[:300]}
         return result
     except HTTPException:
@@ -128,6 +134,7 @@ def qrcode_poll(body: dict, _=Depends(require_user)):
 @router.post("/account/115/cookie")
 def import_115_cookie(body: dict, _=Depends(require_user)):
     """手动导入 Cookie（海外 VPS 扫码被风控时的替代登录方式）。body: {cookie}"""
+    aid = pan_mgr.resolve_account_id(None)
     if _rate_limited("cookie_import"):
         _reject("cookie_import", "每次导入都会向 115 发起校验请求")
     cookie = str(body.get("cookie") or "")
@@ -136,8 +143,8 @@ def import_115_cookie(body: dict, _=Depends(require_user)):
     if len(cookie) > 4000:
         raise HTTPException(400, "Cookie 内容过长，请只粘贴 UID/CID/SEID 部分")
     try:
-        res = pan.import_cookie(cookie)
-        _invalidate_force_status()
+        res = pan.import_cookie(cookie, account_id=aid)
+        _invalidate_force_status(aid)
         return res
     except Exception as e:
         raise HTTPException(400, str(e)[:400])

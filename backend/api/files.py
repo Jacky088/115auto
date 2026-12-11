@@ -7,7 +7,7 @@ import time
 from fastapi import APIRouter, Depends, HTTPException, Query
 from p115pickcode import to_id as _pickcode_to_id
 
-from ..pan115 import client as pan
+from ..pan115 import client as pan, manager as pan_mgr
 from .deps import require_user
 
 router = APIRouter(prefix="/api/files")
@@ -27,8 +27,8 @@ _LIST_TTL = 15.0
 _LIST_MAX_ENTRIES = 200
 _stat_cache_lock = threading.Lock()
 _stat_cache: dict[int, tuple[float, dict]] = {}
-_name_cache: dict[int, tuple[float, str]] = {}
-_counts_cache: dict[int, tuple[float, int, int, int]] = {}  # cid -> (expire_at, f_count, n_count, total)
+_name_cache: dict[tuple[int, int], tuple[float, str]] = {}
+_counts_cache: dict[tuple[int, int], tuple[float, int, int, int]] = {}  # (aid, cid) -> (expire_at, f_count, n_count, total)
 _list_cache: dict[tuple, tuple[float, dict]] = {}
 _stat_call_lock = threading.Lock()
 _last_stat_at = 0.0
@@ -43,19 +43,21 @@ def _clear_stat_cache():
 
 
 def _get_counts_cache(cid: int) -> tuple[int, int, int] | None:
+    key = (pan_mgr.resolve_account_id(None), cid)
     now = time.monotonic()
     with _stat_cache_lock:
-        item = _counts_cache.get(cid)
+        item = _counts_cache.get(key)
         if item and item[0] > now:
             return item[1], item[2], item[3]
     return None
 
 
 def _set_counts_cache(cid: int, f_count: int, n_count: int, total: int):
+    key = (pan_mgr.resolve_account_id(None), cid)
     with _stat_cache_lock:
         if len(_counts_cache) > _STAT_MAX_ENTRIES:
             _counts_cache.clear()
-        _counts_cache[cid] = (time.monotonic() + _STAT_TTL, f_count, n_count, total)
+        _counts_cache[key] = (time.monotonic() + _STAT_TTL, f_count, n_count, total)
 
 
 def _int(v, default: int = 0) -> int:
@@ -415,7 +417,9 @@ def _list_files_sync(
     scope = "dir" if (search_scope or "").strip().lower() == "dir" else "all"
 
     if not search:
-        lkey = (cid, order_col, asc_flag, file_type, page, size)
+        from ..pan115 import manager as _pan_mgr
+        aid = _pan_mgr.resolve_account_id(None)
+        lkey = (aid, cid, order_col, asc_flag, file_type, page, size)
         if not refresh:
             cached = _get_list_cache(lkey)
             if cached is not None:
@@ -534,6 +538,16 @@ def _list_files_uncached(
     n_end = max(0, min(known_n, end - known_f))
     n_need = n_end - n_start
 
+    if f_need == 0 and n_need <= 0:
+        return {
+            "items": [],
+            "total": known_tot,
+            "folder_count": known_f,
+            "file_count": known_n,
+            "cid": cid,
+            "path": [],
+        }
+
     if f_need == 0:
         # 纯文件页：明确 show_dir=0，传精准的文件 offset 与 limit，115 不会返回多余置顶文件夹
         payload = {
@@ -603,10 +617,12 @@ async def stat_dir(
 
 def _stat_dir_sync(cid: int, refresh: bool = False):
     global _last_stat_at
+    from ..pan115 import manager as _pan_mgr
+    skey = (_pan_mgr.resolve_account_id(None), cid)
     now = time.monotonic()
     if not refresh:
         with _stat_cache_lock:
-            hit = _stat_cache.get(cid)
+            hit = _stat_cache.get(skey)
             if hit and hit[0] > now:
                 return {**hit[1], "cached": True}
 
@@ -617,7 +633,7 @@ def _stat_dir_sync(cid: int, refresh: bool = False):
         now = time.monotonic()
         if not refresh:
             with _stat_cache_lock:
-                hit = _stat_cache.get(cid)
+                hit = _stat_cache.get(skey)
                 if hit and hit[0] > now:
                     return {**hit[1], "cached": True}
         wait = (_last_stat_at + (_STAT_MIN_GAP * pan.pace_factor())) - time.monotonic()
@@ -671,7 +687,7 @@ def _stat_dir_sync(cid: int, refresh: bool = False):
         if len(_stat_cache) >= _STAT_MAX_ENTRIES:
             oldest_cid = min(_stat_cache, key=lambda k: _stat_cache[k][0])
             _stat_cache.pop(oldest_cid, None)
-        _stat_cache[cid] = (time.monotonic() + _STAT_TTL, result)
+        _stat_cache[skey] = (time.monotonic() + _STAT_TTL, result)
     return {**result, "cached": False}
 
 

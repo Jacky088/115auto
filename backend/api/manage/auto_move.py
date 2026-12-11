@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from ... import database as db
 from ...core import logstream, transfer_gate
-from ...pan115 import client as pan
+from ...pan115 import client as pan, manager as pan_mgr
 from ...worker import jobs, scan_index
 from ..deps import require_user
 from ._common import _clamp_page, _like_escape
@@ -19,7 +19,8 @@ router = APIRouter()
 # ---------- auto_move (定时文件整理) ----------
 @router.get("/auto-move/rules")
 def get_auto_move_rules(_=Depends(require_user)):
-    rules = [dict(r) for r in db.query("SELECT * FROM auto_move_rules ORDER BY id ASC")]
+    aid = pan_mgr.resolve_account_id(None)
+    rules = [dict(r) for r in db.query("SELECT * FROM auto_move_rules WHERE account_id=? ORDER BY id ASC", (aid,))]
     raw_ft = db.get_setting("auto_move_fixed_times", '["06:00", "12:00", "18:00"]')
     try:
         fixed_times = json.loads(raw_ft) if isinstance(raw_ft, str) else raw_ft
@@ -67,6 +68,7 @@ def _norm_move_dir(raw: str, label: str) -> str:
 
 @router.post("/auto-move/rules")
 def save_auto_move_rule(body: dict, _=Depends(require_user)):
+    aid = pan_mgr.resolve_account_id(None)
     source_dir = _norm_move_dir(body.get("source_dir", ""), "源目录")
     target_dir = _norm_move_dir(body.get("target_dir", ""), "目标目录")
     if source_dir == target_dir or target_dir.startswith(source_dir + "/") or source_dir.startswith(target_dir + "/"):
@@ -103,20 +105,24 @@ def save_auto_move_rule(body: dict, _=Depends(require_user)):
     rule_id = body.get("id")
     if rule_id:
         db.execute(
-            "UPDATE auto_move_rules SET source_dir=?, target_dir=?, keyword=?, mode=?, media_type=?, dir_match=?, allow_english=?, enabled=? WHERE id=?",
-            (source_dir, target_dir, keyword, mode, media_type, dir_match, allow_english, enabled, rule_id)
+            "UPDATE auto_move_rules SET source_dir=?, target_dir=?, keyword=?, mode=?, media_type=?, dir_match=?, allow_english=?, enabled=? WHERE id=? AND account_id=?",
+            (source_dir, target_dir, keyword, mode, media_type, dir_match, allow_english, enabled, rule_id, aid)
         )
     else:
         db.execute(
-            "INSERT INTO auto_move_rules(source_dir, target_dir, keyword, mode, media_type, dir_match, allow_english, enabled, created_at, last_run_at, last_moved_count) "
-            "VALUES(?,?,?,?,?,?,?,?,?,NULL,0)",
-            (source_dir, target_dir, keyword, mode, media_type, dir_match, allow_english, enabled, time.time())
+            "INSERT INTO auto_move_rules(account_id, source_dir, target_dir, keyword, mode, media_type, dir_match, allow_english, enabled, created_at, last_run_at, last_moved_count) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,NULL,0)",
+            (aid, source_dir, target_dir, keyword, mode, media_type, dir_match, allow_english, enabled, time.time())
         )
     mode_desc = "总库分流" if mode == "library" else ("精确匹配" if mode == "exact" else "跟随全局")
     type_desc = {"movie": "，电影库", "tv": "，剧集库"}.get(media_type, "")
     logstream.info("auto_move", f"已保存整理规则 [{source_dir} ➔ {target_dir} / {mode_desc}{type_desc}] (关键词: {keyword or '自动'})")
     if not enabled:
-        rem = db.query("SELECT count(*) c FROM auto_move_rules WHERE enabled=1", one=True)
+        rem = db.query(
+            "SELECT count(*) c FROM auto_move_rules r JOIN accounts a ON a.id=r.account_id"
+            " WHERE a.enabled=1 AND r.enabled=1",
+            one=True,
+        )
         if not rem or int(rem["c"]) == 0:
             if bool(db.get_setting("auto_move_enabled", False)):
                 db.set_setting("auto_move_enabled", False)
@@ -126,9 +132,14 @@ def save_auto_move_rule(body: dict, _=Depends(require_user)):
 
 @router.delete("/auto-move/rules/{rule_id}")
 def delete_auto_move_rule(rule_id: int, _=Depends(require_user)):
-    db.execute("DELETE FROM auto_move_rules WHERE id=?", (rule_id,))
+    aid = pan_mgr.resolve_account_id(None)
+    db.execute("DELETE FROM auto_move_rules WHERE id=? AND account_id=?", (rule_id, aid))
     logstream.info("auto_move", f"已删除整理规则 #{rule_id}")
-    rem = db.query("SELECT count(*) c FROM auto_move_rules WHERE enabled=1", one=True)
+    rem = db.query(
+        "SELECT count(*) c FROM auto_move_rules r JOIN accounts a ON a.id=r.account_id"
+        " WHERE a.enabled=1 AND r.enabled=1",
+        one=True,
+    )
     if not rem or int(rem["c"]) == 0:
         if bool(db.get_setting("auto_move_enabled", False)):
             db.set_setting("auto_move_enabled", False)
@@ -138,8 +149,6 @@ def delete_auto_move_rule(rule_id: int, _=Depends(require_user)):
 
 @router.put("/auto-move/settings")
 def update_auto_move_settings(body: dict, _=Depends(require_user)):
-    sys_running = str(db.get_setting("running", False)).lower() == "true"
-
     # 提取目标调度类型和固定时段
     target_sched_type = body.get("auto_move_schedule_type", db.get_setting("auto_move_schedule_type", "interval"))
 
@@ -166,18 +175,16 @@ def update_auto_move_settings(body: dict, _=Depends(require_user)):
     else:
         target_enabled = bool(target_enabled)
 
-    # 如果要开启总开关（或在开启状态下变更调度规则），进行闭环校验
+    # 如果要开启总开关（或在开启状态下变更调度规则），进行配置完整性校验（对齐媒体中心：停机时允许配置保存，执行时由 running 总闸门控）
     if target_enabled:
-        if not sys_running:
-            raise HTTPException(400, "系统处于停止状态，请先在顶栏点击「运行」启动系统后再开启定时整理！")
-
         # 1. 检查固定时间点是否为空
         if target_sched_type == "fixed_times":
             if not parsed_fixed_times or len(parsed_fixed_times) == 0:
                 raise HTTPException(400, "每天固定时间点列表为空，请至少添加一个执行时段后再开启总开关！")
 
         # 2. 检查是否有启用的整理规则
-        rule_cnt = db.query("SELECT count(*) c FROM auto_move_rules WHERE enabled=1", one=True)
+        aid = pan_mgr.resolve_account_id(None)
+        rule_cnt = db.query("SELECT count(*) c FROM auto_move_rules WHERE account_id=? AND enabled=1", (aid,), one=True)
         if not rule_cnt or int(rule_cnt["c"]) == 0:
             raise HTTPException(400, "当前没有启用的整理规则，请至少添加并启用一条整理规则后再开启总开关！")
 
@@ -246,7 +253,8 @@ async def run_auto_move_now(body: dict | None = None, _=Depends(require_user)):
     if not bool(await asyncio.to_thread(db.get_setting, "auto_move_enabled", False)):
         raise HTTPException(400, "定时文件整理功能未开启，请先打开功能总开关后再执行！")
 
-    excl = transfer_gate.get_exclusive_status()
+    aid = pan_mgr.resolve_account_id(None)
+    excl = transfer_gate.get_exclusive_status(account_id=aid)
     active_mode = excl.get("active_mode", "none")
     if excl.get("exclusive_busy") and active_mode in ("organize", "scrape", "strm", "dedupe"):
         mode_cn = {"organize": "媒体整理", "scrape": "媒体刮削", "strm": "STRM 生成", "dedupe": "重复清理"}.get(active_mode, "独占任务")
@@ -255,23 +263,23 @@ async def run_auto_move_now(body: dict | None = None, _=Depends(require_user)):
             f"当前正在执行「{mode_cn}」，同一时刻仅允许运行一个独占任务，请等待其完成或安全中断后再执行分流归档！",
         )
 
-    lock = jobs._get_auto_move_lock()
-    if lock.locked() or excl.get("exclusive_busy") or transfer_gate.get_gate_state() != "idle":
+    lock = jobs._get_auto_move_lock(aid)
+    if lock.locked() or excl.get("exclusive_busy") or transfer_gate.get_gate_state(account_id=aid) != "idle":
         return {
             "ok": True,
             "already_running": True,
-            "gate_state": transfer_gate.get_gate_state(),
-            "drain_status": transfer_gate.get_drain_status(),
+            "gate_state": transfer_gate.get_gate_state(account_id=aid),
+            "drain_status": transfer_gate.get_drain_status(account_id=aid),
             "msg": "整理任务已在排队执行中，正在等待队列终点并执行移动..."
         }
 
     # 异步启动后台执行：即便需要等待转存/云下载/重试数分钟，也不会阻塞 HTTP 接口
-    asyncio.create_task(jobs.execute_auto_move(trigger="manual", include_ids=include_ids))
+    asyncio.create_task(jobs.execute_auto_move(trigger="manual", include_ids=include_ids, account_id=aid))
     return {
         "ok": True,
         "started": True,
         "gate_state": "draining",
-        "drain_status": transfer_gate.get_drain_status(),
+        "drain_status": transfer_gate.get_drain_status(account_id=aid),
         "msg": "已触发排队整理：系统正在等待现有转存/云下载及重试全部完成，完成后将自动开启移动归档。"
     }
 
@@ -282,7 +290,8 @@ async def preview_auto_move_now(body: dict | None = None, _=Depends(require_user
     rule_ids = (body or {}).get("rule_ids")
     if rule_ids is not None and not isinstance(rule_ids, list):
         raise HTTPException(400, "rule_ids 必须是数组")
-    res = await jobs.preview_auto_move(rule_ids)
+    aid = pan_mgr.resolve_account_id(None)
+    res = await jobs.preview_auto_move(rule_ids, account_id=aid)
     if not res.get("ok"):
         raise HTTPException(400 if not res.get("msg", "").startswith("当前有互斥") else 409, res.get("msg", "预览失败"))
     return res
@@ -298,16 +307,19 @@ async def preview_auto_move_start(body: dict | None = None, _=Depends(require_us
         raise HTTPException(400, "系统处于停止状态，请先在顶栏点击「运行」后再预览")
     if not bool(await asyncio.to_thread(db.get_setting, "auto_move_enabled", False)):
         raise HTTPException(400, "定时文件整理功能未开启，请先打开功能总开关")
-    sql = "SELECT source_dir FROM auto_move_rules WHERE enabled=1"
+    aid = pan_mgr.resolve_account_id(None)
+    sql = "SELECT source_dir FROM auto_move_rules WHERE account_id=? AND enabled=1"
+    params: list = [aid]
     want_ids = [int(x) for x in rule_ids if str(x).isdigit()] if rule_ids else []
     if want_ids:
         sql += " AND id IN (" + ",".join("?" for _ in want_ids) + ")"
-    paths = [r["source_dir"] for r in await asyncio.to_thread(db.query, sql, tuple(want_ids))]
+        params.extend(want_ids)
+    paths = [r["source_dir"] for r in await asyncio.to_thread(db.query, sql, tuple(params))]
     guard = await asyncio.to_thread(scan_index.scope_guard, paths, bool((body or {}).get("confirm_large")))
     if guard:
         return guard
     res = scan_index.start_job(
-        "auto_move_preview", lambda ctx: jobs.preview_auto_move(rule_ids, ctx))
+        "auto_move_preview", lambda ctx: jobs.preview_auto_move(rule_ids, ctx, account_id=aid))
     if not res.get("ok"):
         raise HTTPException(409, res.get("msg") or "扫描任务发起失败")
     return res
@@ -328,7 +340,8 @@ def list_auto_move_records(rule_id: int = 0, undone: str = "all", batch_id: str 
                            keyword: str = "", page: int = 1, size: int = 50,
                            _=Depends(require_user)):
     """整理账本（定时文件整理的移动记录）：平铺分页 + 批次列表。"""
-    where, params = ["action='auto_move'"], []
+    aid = pan_mgr.resolve_account_id(None)
+    where, params = ["account_id=? AND action='auto_move'"], [aid]
     if rule_id > 0:
         where.append("task_id=?")
         params.append(int(rule_id))
@@ -348,7 +361,7 @@ def list_auto_move_records(rule_id: int = 0, undone: str = "all", batch_id: str 
     rows = db.query(
         f"SELECT * FROM organized_records WHERE {w} ORDER BY id DESC LIMIT ? OFFSET ?",
         tuple(params + [size_n, (page_n - 1) * size_n]))
-    rule_rows = db.query("SELECT id, source_dir, target_dir, keyword, mode FROM auto_move_rules")
+    rule_rows = db.query("SELECT id, source_dir, target_dir, keyword, mode FROM auto_move_rules WHERE account_id=?", (aid,))
     rule_map = {r["id"]: r for r in (dict(x) for x in rule_rows)}
     items = []
     for r in rows:
@@ -360,7 +373,8 @@ def list_auto_move_records(rule_id: int = 0, undone: str = "all", batch_id: str 
         "SELECT batch_id, count(*) c, min(created_at) t0, max(created_at) t1,"
         " sum(CASE WHEN undone=0 THEN 1 ELSE 0 END) alive,"
         " GROUP_CONCAT(DISTINCT task_id) rule_ids"
-        " FROM organized_records WHERE action='auto_move' GROUP BY batch_id ORDER BY t0 DESC LIMIT 60")]
+        " FROM organized_records WHERE account_id=? AND action='auto_move' GROUP BY batch_id ORDER BY t0 DESC LIMIT 60",
+        (aid,))]
     return {"total": total, "items": items, "page": page_n, "size": size_n, "batches": batches}
 
 

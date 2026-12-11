@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from ... import database as db
 from ...core import logstream, subscribe as submod
+from ...pan115 import manager as pan_mgr
 from ..deps import require_user
 from .tmdb_browse import (  # noqa: F401  # 向后兼容重导出
     _DISCOVER_CACHE,
@@ -87,8 +88,9 @@ def _reset_progress_sql(sub_id: int):
 
 @router.get("/subscriptions")
 def list_subscriptions(_=Depends(require_user)):
+    aid = pan_mgr.resolve_account_id(None)
     items = []
-    for r in db.query("SELECT * FROM subscriptions ORDER BY id DESC"):
+    for r in db.query("SELECT * FROM subscriptions WHERE account_id=? ORDER BY id DESC", (aid,)):
         row = dict(r)
         row["aliases"] = submod.aliases_of(row)  # 统一返回数组，前端好比对/展示
         row["exclude_keywords"] = submod.excludes_of(row)
@@ -108,6 +110,7 @@ def _as_bool(v) -> bool:
 
 @router.post("/subscriptions")
 def add_subscription(body: dict, _=Depends(require_user)):
+    aid = pan_mgr.resolve_account_id(None)
     kw = str(body.get("keyword") or "").strip()
     if not kw:
         raise HTTPException(400, "关键词不能为空")
@@ -117,27 +120,28 @@ def add_subscription(body: dict, _=Depends(require_user)):
         raise HTTPException(400, f"关键词最长 {submod.MAX_KEYWORD_LEN} 字符")
     aliases = _clean_aliases(body.get("aliases"))
     excludes = _clean_aliases(body.get("exclude_keywords"))
-    conflict = submod.find_conflict(kw, aliases)
+    conflict = submod.find_conflict(kw, aliases, account_id=aid)
     if conflict:
         raise HTTPException(400, f"订阅「{kw}」与现有订阅「{conflict['keyword']}」重复")
     tmdb_id, kind = _clean_tmdb_meta(body)
     min_quality = _clean_min_quality(body.get("min_quality"))
     auto_dis = 1 if _as_bool(body.get("auto_disable_movie", True)) else 0
     db.execute(
-        "INSERT INTO subscriptions(keyword,note,aliases,exclude_keywords,tmdb_id,kind,min_quality,auto_disable_movie,created_at)"
-        " VALUES(?,?,?,?,?,?,?,?,?)",
-        (kw, (body.get("note") or "")[:200],
+        "INSERT INTO subscriptions(account_id,keyword,note,aliases,exclude_keywords,tmdb_id,kind,min_quality,auto_disable_movie,created_at)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?)",
+        (aid, kw, (body.get("note") or "")[:200],
          json.dumps(aliases, ensure_ascii=False),
          json.dumps(excludes, ensure_ascii=False),
          tmdb_id, kind, min_quality, auto_dis, time.time()))
-    submod.invalidate_cache()
+    submod.invalidate_cache(aid)
     logstream.info("subscribe", f"添加追剧订阅：{kw}（别名 {len(aliases)} 个）")
     return {"ok": True}
 
 
 @router.put("/subscriptions/{sub_id}")
 def update_subscription(sub_id: int, body: dict, _=Depends(require_user)):
-    sub = db.query("SELECT * FROM subscriptions WHERE id=?", (sub_id,), one=True)
+    aid = pan_mgr.resolve_account_id(None)
+    sub = db.query("SELECT * FROM subscriptions WHERE id=? AND account_id=?", (sub_id, aid), one=True)
     if not sub:
         raise HTTPException(404, "订阅不存在")
     row = dict(sub)
@@ -166,7 +170,7 @@ def update_subscription(sub_id: int, body: dict, _=Depends(require_user)):
         new_aliases = _clean_aliases(body.get("aliases"))
         aliases_changed = new_aliases != submod.aliases_of(row)
     if kw_changed or aliases_changed:
-        conflict = submod.find_conflict(new_kw, new_aliases, exclude_id=sub_id)
+        conflict = submod.find_conflict(new_kw, new_aliases, exclude_id=sub_id, account_id=aid)
         if conflict:
             raise HTTPException(400, f"订阅「{new_kw}」与现有订阅「{conflict['keyword']}」重复")
     if kw_changed:
@@ -198,20 +202,21 @@ def update_subscription(sub_id: int, body: dict, _=Depends(require_user)):
         params.append(1 if _as_bool(body.get("auto_disable_movie")) else 0)
 
     if sets:
-        params.append(sub_id)
-        db.execute(f"UPDATE subscriptions SET {', '.join(sets)} WHERE id=?", tuple(params))
+        params.extend([sub_id, aid])
+        db.execute(f"UPDATE subscriptions SET {', '.join(sets)} WHERE id=? AND account_id=?", tuple(params))
     # 关键词变更后旧剧的进度不再适用；reset_progress 显式重置也可
     if body.get("reset_progress") or kw_changed:
         _reset_progress_sql(sub_id)
-    submod.invalidate_cache()
+    submod.invalidate_cache(aid)
     return {"ok": True}
 
 
 @router.delete("/subscriptions/{sub_id}")
 def delete_subscription(sub_id: int, _=Depends(require_user)):
-    row = db.query("SELECT keyword FROM subscriptions WHERE id=?", (sub_id,), one=True)
-    db.execute("DELETE FROM subscriptions WHERE id=?", (sub_id,))
-    submod.invalidate_cache()
+    aid = pan_mgr.resolve_account_id(None)
+    row = db.query("SELECT keyword FROM subscriptions WHERE id=? AND account_id=?", (sub_id, aid), one=True)
+    db.execute("DELETE FROM subscriptions WHERE id=? AND account_id=?", (sub_id, aid))
+    submod.invalidate_cache(aid)
     if row:
         logstream.info("subscribe", f"删除追剧订阅: {row['keyword']}")
     return {"ok": True}

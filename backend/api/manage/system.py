@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from ... import config, database as db
 from ...core import logstream
-from ...pan115 import client as pan
+from ...pan115 import client as pan, manager as pan_mgr
 from ..deps import require_user
 
 router = APIRouter()
@@ -14,11 +14,13 @@ router = APIRouter()
 # ---------- wizard ----------
 @router.get("/wizard/status")
 def wizard_status(_=Depends(require_user)):
+    aid = pan_mgr.resolve_account_id(None)
+    ck = db.get_account_setting(aid, "cookie_ok", None)
     return {
         "completed": bool(db.get_setting("setup_completed", False)),
-        "cookie_ok": db.get_setting("cookie_ok", None),
+        "cookie_ok": ck,
         "userbot_ok": db.get_setting("userbot_ok", None),
-        "channels": db.query("SELECT count(*) c FROM channels", one=True)["c"],
+        "channels": db.query("SELECT count(*) c FROM channels WHERE account_id=?", (aid,), one=True)["c"],
         "tg_mode": db.get_setting("tg_mode", "polling"),
     }
 
@@ -32,8 +34,9 @@ def wizard_complete(_=Depends(require_user)):
 
 def _readiness(strict_115: bool) -> dict:
     """启动就绪检查：115 登录 + 启用中频道 +（纯 Userbot 频道时）Userbot 在线。"""
+    aid = pan_mgr.resolve_account_id(None)
     st = pan.check_login(strict_115)  # strict=True 强制校验真实登录态（绕过缓存）
-    rows = db.query("SELECT type, enabled FROM channels")
+    rows = db.query("SELECT type, enabled FROM channels WHERE account_id=?", (aid,))
     enabled = [dict(r) for r in rows if r["enabled"]]
     polling = [r for r in enabled if r["type"] == "polling"]
     userbots = [r for r in enabled if r["type"] == "userbot"]
@@ -80,13 +83,12 @@ def system_start(_=Depends(require_user)):
 
 @router.post("/system/stop")
 def system_stop(_=Depends(require_user)):
-    """停止运行：暂停监听与转存（队列与配置保留）。联动关闭自动整理功能。"""
+    """停止运行：暂停监听、转存与定时调度（队列与功能开关配置保留）。"""
     from ...core import transfer_gate
     db.set_setting("running", False)
     db.set_setting("auto_stop_reason", "")  # 手动停止时清除自动停止标记
-    db.set_setting("auto_move_enabled", False)  # 顶部停止时，自动归档功能联动关闭
     transfer_gate.request_cancel()
-    logstream.warn("system", "⏸ 系统已停止运行（自动归档功能已联动关闭，开关已重置为禁用状态）")
+    logstream.warn("system", "⏸ 系统已停止运行（队列与功能开关配置已保留，定时调度暂停）")
     return {"ok": True}
 
 
@@ -124,14 +126,16 @@ def system_state(_=Depends(require_user)):
         if not reason:
             db.set_setting("auto_stop_reason", "")
             logstream.info("system", "故障已恢复，自动停止警示已清除（点击「开始运行」恢复转存）")
+    from ...pan115 import manager as _pan_mgr
+    cur_aid = _pan_mgr.resolve_account_id(None)
     return {
         "running": bool(db.get_setting("running", False)),
         "setup_completed": bool(db.get_setting("setup_completed", False)),
         "paused": bool(db.get_setting("paused", False)),
         "auto_stop_reason": reason,
-        # 空间门闸：任务仍在排队（不是失败），仅暂停消费，供顶栏醒目提示
-        "space_blocked": bool(db.get_setting("space_blocked", False)),
-        "space_blocked_reason": str(db.get_setting("space_blocked_reason", "") or ""),
+        # 空间门闸：任务仍在排队（不是失败），仅暂停消费，供顶栏醒目提示（按工作区隔离）
+        "space_blocked": bool(db.get_account_setting(cur_aid, "space_blocked", False)),
+        "space_blocked_reason": str(db.get_account_setting(cur_aid, "space_blocked_reason", "") or ""),
         **r,
     }
 
@@ -209,8 +213,10 @@ def system_doctor(_=Depends(require_user)):
     run("pan_space", "115 网盘容量", _space)
 
     # 6. 频道
+    aid = pan_mgr.resolve_account_id(None)
+
     def _channels():
-        rows = db.query("SELECT type, enabled FROM channels")
+        rows = db.query("SELECT type, enabled FROM channels WHERE account_id=?", (aid,))
         enabled = [r for r in rows if r["enabled"]]
         if not enabled:
             return "fail", "没有启用中的频道，无法接收任何消息"
@@ -252,13 +258,13 @@ def system_doctor(_=Depends(require_user)):
             pass
         now = time.time()
         stale = db.query(
-            "SELECT COUNT(*) AS n FROM transfers WHERE status='running'"
+            "SELECT COUNT(*) AS n FROM transfers WHERE account_id=? AND status='running'"
             " AND running_at IS NOT NULL AND running_at < ?",
-            (now - (timeout * 60 + 300),), one=True)["n"]
-        queued = db.query("SELECT COUNT(*) AS n FROM transfers WHERE status='queued'", one=True)["n"]
+            (aid, now - (timeout * 60 + 300)), one=True)["n"]
+        queued = db.query("SELECT COUNT(*) AS n FROM transfers WHERE account_id=? AND status='queued'", (aid,), one=True)["n"]
         failed = db.query(
-            "SELECT COUNT(*) AS n FROM transfers WHERE status='failed' AND finished_at > ?",
-            (now - 86400,), one=True)["n"]
+            "SELECT COUNT(*) AS n FROM transfers WHERE account_id=? AND status='failed' AND finished_at > ?",
+            (aid, now - 86400), one=True)["n"]
         if stale:
             return "fail", f"{stale} 个任务长时间 running（超过 {timeout} 分钟未完成），等待看门狗回收"
         if failed:
@@ -312,6 +318,7 @@ def _category_breakdown() -> dict:
 
     单次聚合查询同时返回全部、近 30 天与近 7 天三个口径，零冗余存储、毫秒级开销。
     """
+    aid = pan_mgr.resolve_account_id(None)
     now = time.time()
     cut_30d = now - 30 * 86400
     cut_7d = now - 7 * 86400
@@ -324,9 +331,9 @@ def _category_breakdown() -> dict:
         " SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS cnt_7d,"
         " COALESCE(SUM(CASE WHEN created_at >= ? AND size > 0 THEN size ELSE 0 END), 0) AS size_7d"
         " FROM transfers"
-        " WHERE status IN ('success', 'submitted')"
+        " WHERE account_id=? AND status IN ('success', 'submitted')"
         " GROUP BY COALESCE(NULLIF(TRIM(category), ''), '未分类')",
-        (cut_30d, cut_30d, cut_7d, cut_7d),
+        (cut_30d, cut_30d, cut_7d, cut_7d, aid),
     )
 
     def _pack(cnt_key: str, size_key: str) -> dict:
@@ -355,14 +362,15 @@ def _transfer_trend(days: int = 30) -> list[dict]:
     """按天统计近 N 天转存成功、失败/拦截数量与成功转存体积（GB）。"""
     from datetime import date, datetime, timedelta
 
+    aid = pan_mgr.resolve_account_id(None)
     today = date.today()
     start_day = today - timedelta(days=days - 1)
     start_ts = datetime(start_day.year, start_day.month, start_day.day).timestamp()
     rows = db.query(
         "SELECT date(created_at,'unixepoch','localtime') d, status, count(*) c,"
         " sum(CASE WHEN status='success' THEN COALESCE(size, 0) ELSE 0 END) sz"
-        " FROM transfers WHERE created_at>=? GROUP BY d, status",
-        (start_ts,),
+        " FROM transfers WHERE account_id=? AND created_at>=? GROUP BY d, status",
+        (aid, start_ts),
     )
     by_day: dict[str, dict] = {}
     for r in rows:
@@ -397,26 +405,28 @@ def _transfer_trend(days: int = 30) -> list[dict]:
 @router.get("/dashboard/stats")
 def dashboard(_=Depends(require_user)):
     from datetime import datetime
+    aid = pan_mgr.resolve_account_id(None)
 
-    today_quota = db.quota_today()
+    today_quota = db.quota_today(aid)
     # 以服务器本地时区的 0 点为今日起点（与 quota_today 的 date.today() 保持一致）
     today_start = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
     rows = db.query(
-        "SELECT status, count(*) c FROM transfers WHERE created_at>=? GROUP BY status", (today_start,))
+        "SELECT status, count(*) c FROM transfers WHERE account_id=? AND created_at>=? GROUP BY status", (aid, today_start))
     by_status = {r["status"]: r["c"] for r in rows}
-    queued = db.query("SELECT count(*) c FROM transfers WHERE status='queued'", one=True)["c"]
-    channels = db.query("SELECT count(*) c FROM channels WHERE enabled=1", one=True)["c"]
+    queued = db.query("SELECT count(*) c FROM transfers WHERE account_id=? AND status='queued'", (aid,), one=True)["c"]
+    channels = db.query("SELECT count(*) c FROM channels WHERE account_id=? AND enabled=1", (aid,), one=True)["c"]
     return {
+        "account_id": aid,
         "today": by_status,
         "today_success": by_status.get("success", 0),
         "today_failed": by_status.get("failed", 0) + by_status.get("blocked", 0),
         "quota": today_quota,
-        "daily_limit": db.get_setting("daily_limit", 50),
+        "daily_limit": db.get_account_setting(aid, "daily_limit", 50),
         "queue": queued,
         "channels": channels,
-        "cookie_ok": db.get_setting("cookie_ok", None),
+        "cookie_ok": db.get_account_setting(aid, "cookie_ok", None),
         "userbot_ok": db.get_setting("userbot_ok", None),
-        "risk_115": pan.risk_status(),
+        "risk_115": pan.risk_status(account_id=aid),
         "categories": _category_breakdown(),
         "trend": _transfer_trend(30),
     }
@@ -424,9 +434,10 @@ def dashboard(_=Depends(require_user)):
 
 @router.get("/dashboard/recent")
 def recent_transfers(_=Depends(require_user)):
+    aid = pan_mgr.resolve_account_id(None)
     return [dict(r) for r in db.query(
         "SELECT id,title,category,target_dir,size,status,created_at,channel,"
-        "kind,increment,priority FROM transfers ORDER BY id DESC LIMIT 20")]
+        "kind,increment,priority FROM transfers WHERE account_id=? ORDER BY id DESC LIMIT 20", (aid,))]
 
 
 

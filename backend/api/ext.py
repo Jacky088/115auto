@@ -80,40 +80,57 @@ def _share_code_from_url(url: str) -> tuple[str, str]:
     return "", ""
 
 
+def _resolve_ext_account_id(raw_aid) -> int:
+    from ..pan115 import manager as pan_mgr
+    if raw_aid is None:
+        return pan_mgr.resolve_account_id(None)
+    try:
+        aid = int(raw_aid)
+    except (TypeError, ValueError):
+        raise HTTPException(400, "account_id 必须是整数")
+    if aid <= 0 or not db.get_account(aid):
+        raise HTTPException(404, f"账户 #{aid} 不存在")
+    return aid
+
+
 @router.get("/status", dependencies=[Depends(require_token)])
-def status():
+def status(account_id: int | None = None):
     """运行状态摘要（队列/今日额度/空间）。"""
     from datetime import datetime
+    from ..pan115 import client as pan, manager as pan_mgr
 
-    queued = db.query("SELECT count(*) c FROM transfers WHERE status='queued'", one=True)["c"]
-    day_start = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
-    today_s = db.query("SELECT count(*) c FROM transfers WHERE status='success' AND created_at>=?",
-                       (day_start,), one=True)["c"]
-    space = None
-    try:
-        from ..pan115 import client as pan
-        sp = pan.space_info()
-        space = {"used": sp.get("use", 0), "total": sp.get("total", 0),
-                 "free": sp.get("free", 0), "ratio": sp.get("ratio", 0)}
-    except Exception:
-        pass
-    return {"running": bool(db.get_setting("running", False)),
-            "paused": bool(db.get_setting("paused", False)),
-            "queue": queued,
-            "today_success": today_s,
-            "quota_today": db.quota_today(),
-            "daily_limit": db.get_setting("daily_limit", 50),
-            "space": space,
-            "time": time.time()}
+    aid = _resolve_ext_account_id(account_id)
+    with pan_mgr.account_scope(aid):
+        queued = db.query("SELECT count(*) c FROM transfers WHERE account_id=? AND status='queued'", (aid,), one=True)["c"]
+        day_start = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+        today_s = db.query("SELECT count(*) c FROM transfers WHERE account_id=? AND status='success' AND created_at>=?",
+                           (aid, day_start), one=True)["c"]
+        space = None
+        try:
+            sp = pan.space_info()
+            space = {"used": sp.get("use", 0), "total": sp.get("total", 0),
+                     "free": sp.get("free", 0), "ratio": sp.get("ratio", 0)}
+        except Exception:
+            pass
+        return {"account_id": aid,
+                "running": bool(db.get_setting("running", False)),
+                "paused": bool(db.get_setting("paused", False)),
+                "queue": queued,
+                "today_success": today_s,
+                "quota_today": db.quota_today(aid),
+                "daily_limit": db.get_account_setting(aid, "daily_limit", 50),
+                "space": space,
+                "time": time.time()}
 
 
 @router.get("/transfers/recent", dependencies=[Depends(require_token)])
-def recent_transfers(limit: int = 20):
+def recent_transfers(limit: int = 20, account_id: int | None = None):
     """最近转存记录（默认 20 条，最多 100）。"""
+    aid = _resolve_ext_account_id(account_id)
     limit = max(1, min(limit, 100))
-    rows = db.query("SELECT id,kind,share_code,share_url,title,category,target_dir,size,file_count,"
-                    "status,error,channel,created_at,finished_at FROM transfers ORDER BY id DESC LIMIT ?",
-                    (limit,))
+    rows = db.query("SELECT id,account_id,kind,share_code,share_url,title,category,target_dir,size,file_count,"
+                    "status,error,channel,created_at,finished_at FROM transfers WHERE account_id=? ORDER BY id DESC LIMIT ?",
+                    (aid, limit))
     return [dict(r) for r in rows]
 
 
@@ -122,9 +139,11 @@ def enqueue_transfer(body: dict):
     """手动入队一个分享转存任务。
 
     body: {"share_url": "https://115.com/s/xxx?password=yyy"} 或
-          {"share_code": "xxx", "receive_code": "yyy"}，可选 "title"。
+          {"share_code": "xxx", "receive_code": "yyy"}，可选 "title"、"account_id"。
     返回 {queued, duplicate, id}。重复链接按 duplicate 留痕不重复转存。
     """
+    from ..pan115 import manager as pan_mgr
+    aid = _resolve_ext_account_id(body.get("account_id"))
     url = str(body.get("share_url") or "").strip()
     code = str(body.get("share_code") or "").strip()
     rc = str(body.get("receive_code") or "").strip()
@@ -142,17 +161,17 @@ def enqueue_transfer(body: dict):
     err = validate_link("share", code, share_url)
     if err:
         raise HTTPException(400, err)
-    if not bool(db.get_setting("enable_share_transfer", True)):
+    if not bool(db.get_account_setting(aid, "enable_share_transfer", True)):
         raise HTTPException(400, "「115 分享链接转存」功能开关已关闭")
     title = str(body.get("title") or "")[:200]
     from ..core import classifier
-    cat = classifier.classify(title)[0] if title else ""
-    target_dir = classifier.resolve_target(cat)
+    cat = classifier.classify(title, account_id=aid)[0] if title else ""
+    target_dir = classifier.resolve_target(cat, account_id=aid)
     if not target_dir:
-        target_dir = str(db.get_setting("default_target_dir", "/来自TG的转存") or "/来自TG的转存")
-    row = db.query("SELECT id, status FROM transfers WHERE share_code=?"
+        target_dir = str(db.get_account_setting(aid, "default_target_dir", "/来自TG的转存") or "/来自TG的转存")
+    row = db.query("SELECT id, status FROM transfers WHERE account_id=? AND share_code=?"
                    " AND status IN ('queued','running','submitted','success') ORDER BY id LIMIT 1",
-                   (code,), one=True)
+                   (aid, code), one=True)
     if row:
         return {"queued": False, "duplicate": True, "id": row["id"],
                 "reason": f"已存在记录 #{row['id']}（{row['status']}）"}
@@ -161,15 +180,16 @@ def enqueue_transfer(body: dict):
     import sqlite3
     try:
         new_id = db.insert(
-            "INSERT INTO transfers(kind,share_code,receive_code,share_url,title,category,target_dir,"
-            "status,bypass_filters,created_at) VALUES('share',?,?,?,?,?,?,'queued',0,?)",
-            (code, rc, share_url, title, cat, target_dir, time.time()))
+            "INSERT INTO transfers(account_id,kind,share_code,receive_code,share_url,title,category,target_dir,"
+            "status,bypass_filters,created_at) VALUES(?,'share',?,?,?,?,?,?,'queued',0,?)",
+            (aid, code, rc, share_url, title, cat, target_dir, time.time()))
     except sqlite3.IntegrityError:
-        row = db.query("SELECT id, status FROM transfers WHERE share_code=?"
+        row = db.query("SELECT id, status FROM transfers WHERE account_id=? AND share_code=?"
                        " AND status IN ('queued','running','submitted','success')"
-                       " ORDER BY id LIMIT 1", (code,), one=True)
+                       " ORDER BY id LIMIT 1", (aid, code), one=True)
         return {"queued": False, "duplicate": True,
                 "id": row["id"] if row else None,
                 "reason": f"已存在记录 #{row['id']}（{row['status']}）" if row else "该分享已在队列中"}
-    logstream.info("transfer", f"对外 API 入队分享转存: {code}" + (f"（{title[:40]}）" if title else ""))
-    return {"queued": True, "duplicate": False, "id": new_id}
+    with pan_mgr.account_scope(aid):
+        logstream.info("transfer", f"对外 API 入队分享转存: {code}" + (f"（{title[:40]}）" if title else ""))
+    return {"queued": True, "duplicate": False, "id": new_id, "account_id": aid}

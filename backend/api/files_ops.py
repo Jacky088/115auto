@@ -6,7 +6,7 @@ import time
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from ..pan115 import client as pan, entries as pan_entries
+from ..pan115 import client as pan, entries as pan_entries, manager as pan_mgr
 from .manage import require_user
 
 router = APIRouter()
@@ -32,8 +32,9 @@ def _get_item_name_sync(cid: int):
     if cid == 0:
         return {"cid": "0", "name": "根目录", "cached": True}
     now = time.monotonic()
+    nkey = (pan_mgr.resolve_account_id(None), cid)
     with f._stat_cache_lock:
-        hit = f._name_cache.get(cid)
+        hit = f._name_cache.get(nkey)
         if hit and hit[0] > now:
             return {"cid": str(cid), "name": hit[1], "cached": True}
 
@@ -50,7 +51,7 @@ def _get_item_name_sync(cid: int):
             oldest_cid = min(f._name_cache, key=lambda k: f._name_cache[k][0])
             f._name_cache.pop(oldest_cid, None)
         if name:
-            f._name_cache[cid] = (time.monotonic() + f._STAT_TTL, name)
+            f._name_cache[nkey] = (time.monotonic() + f._STAT_TTL, name)
     return {"cid": str(cid), "name": name, "cached": False}
 
 
