@@ -7,14 +7,14 @@
  * 4. API 接口 (/api/*) 与 WebSocket (/ws)：绝不拦截缓存，保持 100% 实时直连。
  */
 
-const CACHE_NAME = 'autosave115-pwa-v4'
+const CACHE_NAME = 'autosave115-pwa-v5'
 const PRECACHE_ASSETS = [
   '/manifest.webmanifest',
-  '/favicon.svg',
-  '/icon-192.png',
-  '/icon-512.png',
-  '/icon-maskable-512.png',
-  '/apple-touch-icon.png'
+  '/favicon.svg?v=2',
+  '/icon-192.png?v=2',
+  '/icon-512.png?v=2',
+  '/icon-maskable-512.png?v=2',
+  '/apple-touch-icon.png?v=2'
 ]
 
 self.addEventListener('install', (event) => {
@@ -83,10 +83,10 @@ self.addEventListener('fetch', (event) => {
     return
   }
 
-  // 5. 其余同源静态资源（图标、清单等）：Stale-While-Revalidate
+  // 5. 其余同源静态资源（图标、清单等）：Stale-While-Revalidate，后台拉取强制 ETag 校验避免命中旧 HTTP 缓存
   event.respondWith(
     caches.match(req).then((cached) => {
-      const fetchPromise = fetch(req).then((res) => {
+      const fetchPromise = fetch(req, { cache: 'no-cache' }).then((res) => {
         if (res && res.ok && res.type === 'basic') {
           const copy = res.clone()
           caches.open(CACHE_NAME).then((cache) => cache.put(req, copy))

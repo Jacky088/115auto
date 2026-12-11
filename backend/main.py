@@ -194,6 +194,8 @@ async def security_headers(request, call_next):
         resp.headers.setdefault("Service-Worker-Allowed", "/")
     elif request.url.path == "/manifest.webmanifest":
         resp.headers.setdefault("Cache-Control", "no-cache")
+    elif request.url.path in ("/favicon.svg", "/icon-192.png", "/icon-512.png", "/icon-maskable-512.png", "/apple-touch-icon.png"):
+        resp.headers.setdefault("Cache-Control", "no-cache, must-revalidate")
     elif request.url.path.startswith("/assets/"):
         resp.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")

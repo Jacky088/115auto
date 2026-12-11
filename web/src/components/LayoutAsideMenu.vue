@@ -1,7 +1,7 @@
 <template>
   <div class="aside" :style="fullHeight ? 'height: 100%' : undefined">
     <div class="logo">
-      <img src="/icon-192.png" alt="115" class="logo-mark" />
+      <img src="/icon-192.png?v=2" alt="115" class="logo-mark" />
       <div class="logo-text">115 自动转存助手</div>
     </div>
     <el-menu :default-active="$route.path" router class="aside-menu" @select="$emit('select')">
