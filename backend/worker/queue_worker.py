@@ -678,7 +678,7 @@ async def queue_worker():
                 last_schedule_active = True
                 if jitter_min > 0:
                     jitter_sec = random.randint(15, max(15, jitter_min * 60))
-                    logstream.info("transfer", f"⏰ 进入允许转存时段，开启拟人化开工随机扰动（等待 {jitter_sec} 秒后开始处理队列）...")
+                    logstream.info("transfer", f"⏰ 全局转存队列进入允许转存时段，开启拟人化开工随机扰动（等待 {jitter_sec} 秒后开始处理队列）...")
                     mark_worker_sleeping(jitter_sec)
                     await asyncio.sleep(jitter_sec)
                     mark_worker_alive()

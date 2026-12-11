@@ -1,7 +1,7 @@
 <template>
   <div class="account-page" v-loading="pageLoading">
     <!-- 多 115 账户池管理 -->
-    <AccountPoolCard @switched="load" />
+    <AccountPoolCard @switched="load" @login-requested="focusLoginCard" />
 
     <!-- 顶部账户卡片：115 网盘 与 Telegram Userbot -->
     <div class="account-grid page-card">
@@ -10,11 +10,16 @@
         <template #header>
           <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
             <b>115 网盘</b>
-            <el-tag v-if="currentAccount" size="small" effect="plain">{{ currentAccount.name }}</el-tag>
+            <span class="pan-scope">
+              <el-tag v-if="currentAccount" size="small" effect="plain">当前工作区 · {{ currentAccount.name }}</el-tag>
+              <el-tooltip placement="top" effect="dark" content="此处展示的登录态、账号名与容量仅属于当前工作区；切换顶部工作区后，本卡片会同步切换为对应工作区的 115 账号，互不影响。">
+                <el-icon class="info-tip-icon" :size="14" tabindex="0"><InfoFilled /></el-icon>
+              </el-tooltip>
+            </span>
           </div>
         </template>
         <div v-if="!pageLoading && s115.login === false" class="tip-box is-warn" style="margin-bottom: 12px">
-          <span>当前工作区「<strong>{{ currentAccount?.name || '默认账户' }}</strong>」尚未绑定 115 登录态，请点击下方「扫码登录」或「手动导入 Cookie」完成绑定。</span>
+          <span>当前工作区「<strong>{{ currentAccount?.name || '默认账户' }}</strong>」尚未绑定 115 登录态。请直接在本卡片下方「扫码登录」或「手动导入 Cookie」——此登录态只属于本工作区，不会影响其他工作区已绑定的账号。</span>
         </div>
         <el-descriptions :column="1" border size="small">
           <el-descriptions-item label="登录状态">
@@ -33,10 +38,10 @@
           <el-descriptions-item label="说明">使用 Cookie 维持登录，并按「系统设置 → 风控管理」自动检测有效性。国内推荐扫码登录，海外服务器建议「手动导入 Cookie」。</el-descriptions-item>
         </el-descriptions>
         <div class="btn-row" style="margin-top: 14px">
-          <el-tooltip content="重新扫码会覆盖当前 Cookie" placement="top" effect="dark">
+          <el-tooltip content="重新扫码会覆盖当前工作区已绑定的 Cookie" placement="top" effect="dark">
             <el-button type="primary" @click="openQr">扫码登录 / 重新登录</el-button>
           </el-tooltip>
-          <el-button @click="cookieVisible = true">手动导入 Cookie</el-button>
+          <el-button @click="openCookieImport">手动导入 Cookie</el-button>
           <el-button
             :loading="s115Refreshing"
             :disabled="s115Cooldown > 0"
@@ -278,7 +283,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, CircleCheckFilled, CircleCloseFilled, InfoFilled } from '@element-plus/icons-vue'
 import { api, errMsg, fmtClock, fmtTime, highlightLinks, saveOk, statusLabel, statusTagType } from '../api'
@@ -343,6 +348,29 @@ const on115AuthUpdated = async () => {
   await Promise.allSettled([load(), loadAccounts()])
 }
 
+// 从工作区列表点「切换并登录」后，把视线引导到当前工作区的 115 登录卡片
+const focusLoginCard = () => {
+  nextTick(() => {
+    document.querySelector('.account-grid')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  })
+}
+
+// 当前工作区已绑定登录态时，重新扫码/导入会覆盖原账号：必须明确确认并点明工作区
+const confirmRebind115 = async (action) => {
+  if (!s115.value.login) return true
+  return await confirmAction({
+    title: `确认覆盖工作区「${currentAccount.value?.name || '默认账户'}」的 115 登录态？`,
+    message: `${action}会覆盖当前工作区已绑定的账号${s115.value.name ? `（${s115.value.name}）` : ''}，原 Cookie 将立即失效。若要登录的是其他工作区的账号，请先切换顶部工作区，避免覆盖本工作区账号。`,
+    confirmText: '继续覆盖',
+    danger: true,
+  })
+}
+
+const openCookieImport = async () => {
+  if (!await confirmRebind115('手动导入 Cookie')) return
+  cookieVisible.value = true
+}
+
 const pageLoading = ref(true)
 const load = async () => {
   // 各面板独立结算并先到先渲染：防止 115 状态检测慢/失败时拖垮或隐藏 TG 频道列表
@@ -367,7 +395,12 @@ const loadChannels = async () => {
 }
 
 // ---- 115 QR ----
-const openQr = () => { qrVisible.value = true; qr.svg = ''; createQr() }
+const openQr = async () => {
+  if (!await confirmRebind115('重新扫码登录')) return
+  qrVisible.value = true
+  qr.svg = ''
+  createQr()
+}
 // SVG → data URI（encodeURIComponent 兼容任意字符）：供 <img> 展示，替代 v-html 直插
 const qrSvgUrl = computed(() => qr.svg ? 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(qr.svg) : '')
 const createQr = async () => {
@@ -603,6 +636,7 @@ onUnmounted(() => {
 
 <style scoped>
 .account-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: stretch; }
+.pan-scope { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
 @media (max-width: 1100px) { .account-grid { grid-template-columns: 1fr; } }
 /* 两张卡片撑满等高，视觉对齐 */
 .account-grid > .el-card { height: 100%; }

@@ -83,6 +83,7 @@ def test_legacy_single_account_db_migrates_losslessly(tmp_path: Path):
     conn.execute("INSERT INTO settings VALUES('unclassified_action', ?)", (json.dumps("/未分类"),))
     conn.execute("INSERT INTO settings VALUES('media_strm_openlist_mount', ?)", (json.dumps("/d/115_main"),))
     conn.execute("INSERT INTO settings VALUES('cookie_ok', 'true')")
+    conn.execute("INSERT INTO settings VALUES('auto_move_enabled', 'true')")
     conn.execute("INSERT INTO channels(type,name,created_at) VALUES('polling','ch_a',1)")
     conn.execute("INSERT INTO routes(category,target_dir) VALUES('电影','/电影')")
     conn.execute("INSERT INTO subscriptions(keyword,created_at) VALUES('庆余年',1)")
@@ -111,6 +112,8 @@ def test_legacy_single_account_db_migrates_losslessly(tmp_path: Path):
 
             assert db.get_account_setting(1, "unclassified_action") == "/未分类"
             assert db.get_account_setting(1, "media_strm_openlist_mount") == "/d/115_main"
+            # 历史全局自动分流开关回填到默认工作区，升级后行为保持不变
+            assert db.get_account_setting(1, "auto_move_enabled") is True
 
             route = db.query("SELECT * FROM routes WHERE account_id=1 AND category='电影'", one=True)
             assert route and route["target_dir"] == "/电影"
@@ -121,6 +124,8 @@ def test_legacy_single_account_db_migrates_losslessly(tmp_path: Path):
             acc2 = db.create_account("备用号")
             aid2 = acc2["id"]
             assert aid2 == 2
+            # 新建工作区不继承默认工作区的自动分流开关，默认关闭
+            assert db.get_account_setting(aid2, "auto_move_enabled") is False
             db.execute("INSERT INTO routes(account_id,category,target_dir,offline_dir) VALUES(?,?,?,?)",
                        (aid2, "电影", "/备用电影", ""))
             db.execute("INSERT INTO subscriptions(account_id,keyword,created_at) VALUES(?,?,?)",

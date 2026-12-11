@@ -37,22 +37,24 @@
         @toggle-theme="toggleTheme"
         @user-cmd="onCommand"
       />
-      <el-alert v-if="cookieExpired" type="error" :closable="false" show-icon
-                title="115 Cookie 已失效，转存已暂停。请前往「账号管理」重新扫码登录；扫码失败时可改用手动导入 Cookie"
-                style="margin: 0 10px" class="cookie-alert">
-        <el-button size="small" type="danger" plain class="cookie-alert-btn"
-                   @click="router.push('/account')">去账号管理</el-button>
-      </el-alert>
-      <el-alert v-if="autoStop" type="error" :closable="true" show-icon class="auto-stop-alert"
-                style="margin: 8px 10px 0" @close="autoStop = ''">
-        <template #title>
-          系统已自动停止运行（运行期间检测到故障）
+      <TopNotice v-if="cookieExpired" :type="cookieNoticeType" :title="cookieNoticeTitle">
+        <div>{{ cookieNoticeMessage }}</div>
+        <template #actions>
+          <el-button size="small" type="primary" plain @click="router.push('/account')">
+            去账号管理
+          </el-button>
         </template>
-        <div class="auto-stop-body">
-          <div>原因：{{ autoStop }}</div>
-          <div>处理：按上述原因修正后，点击网页顶栏「开始运行」恢复（队列与配置已保留，任务不会丢失）。</div>
-        </div>
-      </el-alert>
+      </TopNotice>
+      <TopNotice
+        v-if="autoStop"
+        type="danger"
+        title="系统已自动停止运行（运行期间检测到故障）"
+        closable
+        @close="autoStop = ''"
+      >
+        <div>原因：{{ autoStop }}</div>
+        <div>处理：按上述原因修正后，点击网页顶栏「开始运行」恢复（队列与配置已保留，任务不会丢失）。</div>
+      </TopNotice>
       <el-main ref="mainContainerRef" class="layout-main"
                style="padding: 0; overflow-y: auto; overflow-x: hidden; position: relative"
                @touchstart="handleTouchStart"
@@ -98,6 +100,7 @@ import { confirmAction } from '../composables/confirmDialog'
 import { confirmDiscardIfDirty } from '../composables/unsavedGuard'
 import LayoutAsideMenu from './LayoutAsideMenu.vue'
 import LayoutHeader from './LayoutHeader.vue'
+import TopNotice from './TopNotice.vue'
 import ChangePasswordDialog from './ChangePasswordDialog.vue'
 
 const route = useRoute()
@@ -271,12 +274,36 @@ onMounted(() => window.addEventListener('resize', onResize))
 onUnmounted(() => window.removeEventListener('resize', onResize))
 
 const cookieExpired = ref(false)
+const cookieAccountName = ref('')
+const cookieAccountEnabled = ref(true)
+const cookieNeverBound = ref(false)
+const cookieNoticeType = computed(() => (cookieExpired.value && cookieAccountEnabled.value ? 'danger' : 'warning'))
+const cookieNoticeTitle = computed(() => {
+  const ws = cookieAccountName.value || '当前工作区'
+  const paused = cookieAccountEnabled.value ? '' : '（该工作区当前为停用状态）'
+  return cookieNeverBound.value
+    ? `工作区「${ws}」尚未绑定 115 登录态${paused}`
+    : `工作区「${ws}」的 115 Cookie 已失效${paused}`
+})
+const cookieNoticeMessage = computed(() => {
+  if (cookieNeverBound.value) {
+    return '转存已暂停。请前往「账号管理」为该工作区扫码登录或手动导入 Cookie，绑定后即可恢复。'
+  }
+  if (!cookieAccountEnabled.value) {
+    return '该工作区已停用，暂不参与转存。如需恢复使用，请前往「账号管理」重新登录并开启「启用」。'
+  }
+  return '转存已暂停。请前往「账号管理」重新扫码登录；扫码失败时可改用手动导入 Cookie。'
+})
 let prevCookieOk = null  // 上一次巡检的已知状态：true=有效 / false=失效 / null=未知
 const check = async () => {
   try {
     const { data } = await api.get('/api/wizard/status')
     const bad = data.cookie_ok === false
     cookieExpired.value = bad && data.completed
+    // 告示条文案按当前工作区区分「从未绑定」与「已绑定后失效」，并识别停用工作区
+    cookieAccountName.value = data.account_name || ''
+    cookieAccountEnabled.value = data.account_enabled !== false
+    cookieNeverBound.value = bad && !data.pan_name
     // Cookie 从失效→有效的「状态翻转」那一拍才提示（仅一次，不会重复弹）
     if (prevCookieOk === false && !bad) {
       autoStop.value = ''
@@ -392,15 +419,6 @@ const onCommand = async (cmd) => {
 </script>
 
 <style scoped>
-.auto-stop-body { font-size: var(--fs-caption); line-height: 1.7; color: var(--el-text-color-regular); margin-top: 2px; }
-
-/* 告警条是 el-container（flex 列）的子项，而 el-alert 自带 overflow:hidden：
-   顶栏 + 多条告警 + 内容超过视口高度时 flex 会把告警压缩裁掉正文（表现为"被折叠"）。
-   flex:none 让告警永远按内容完整显示，高度缺口全部由可滚动的 el-main 吸收 */
-.cookie-alert, .auto-stop-alert { flex: none; }
-/* Cookie 失效横幅里的快捷跳转按钮：与告警正文留出间距，窄屏不挤压标题 */
-.cookie-alert-btn { margin-top: 6px; }
-
 @media (max-width: 768px) {
   .pc-only { display: none; }
   .page-card, :deep(.page-card) { margin: 10px !important; }

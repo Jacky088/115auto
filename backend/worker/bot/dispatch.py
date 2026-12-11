@@ -86,7 +86,7 @@ def _archive_status() -> str:
     acc = db.get_account(aid)
     accs = db.list_accounts(enabled_only=False)
     acc_tag = f"（{acc['name']}）" if (acc and len(accs) > 1) else ""
-    on = bool(db.get_setting("auto_move_enabled", False))
+    on = bool(db.get_account_setting(aid, "auto_move_enabled", False))
     gate = transfer_gate.get_exclusive_status(account_id=aid)
     gate_line = "空闲" if not gate.get("busy") else f"{gate.get('mode_label', '任务')}执行中"
     lines = [f"📦 定时自动归档分流{acc_tag}", "",

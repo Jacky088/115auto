@@ -34,6 +34,11 @@
     <!-- 筛选 -->
     <div class="toolbar filter-toolbar" style="margin-top: 14px">
       <div class="filter-selects">
+        <span class="m-chip" :class="{ active: includeAll }" role="button" tabindex="0"
+              :aria-pressed="includeAll" title="开启后按全部工作区统计与查询，关闭时仅看当前工作区"
+              @click="toggleIncludeAll" @keydown.enter="toggleIncludeAll" @keydown.space.prevent="toggleIncludeAll">
+          全部工作区
+        </span>
         <el-select v-model="filter.level" clearable placeholder="级别" class="filter-level" @change="loadFromFirstPage">
           <el-option label="信息" value="info" />
           <el-option label="警告" value="warn" />
@@ -65,6 +70,11 @@
           <el-tag :type="levelTag(row.level)" size="small">{{ levelLabel[row.level] || row.level }}</el-tag>
         </template>
       </el-table-column>
+      <el-table-column label="工作区" width="130">
+        <template #default="{ row }">
+          <span>{{ row.account_id ? accountLabel(row.account_id) : '系统' }}</span>
+        </template>
+      </el-table-column>
       <el-table-column prop="module" label="模块" width="115">
         <template #default="{ row }"><span>{{ moduleLabel(row.module) }}</span></template>
       </el-table-column>
@@ -80,7 +90,9 @@
       <div v-for="row in items" :key="row.id || row.created_at + row.message" class="m-card-item">
         <div class="m-card-head">
           <el-tag :type="levelTag(row.level)" size="small">{{ levelLabel[row.level] || row.level }}</el-tag>
-          <span class="m-card-meta">{{ moduleLabel(row.module) }} · {{ fmtDateTimeSec(row.created_at) }}</span>
+          <span class="m-card-meta">
+            {{ row.account_id ? accountLabel(row.account_id) : '系统' }} · {{ moduleLabel(row.module) }} · {{ fmtDateTimeSec(row.created_at) }}
+          </span>
         </div>
         <div class="m-card-sub" style="font-family: var(--font-family-mono)">{{ row.message }}</div>
       </div>
@@ -99,11 +111,22 @@ import { onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Search } from '@element-plus/icons-vue'
 import { api, errMsg, fmtDateTimeSec } from '../api'
+import { useAccountStore } from '../composables/accountStore'
+
+const { accounts } = useAccountStore()
+const accountLabel = (id) => {
+  const acc = (accounts.value || []).find(a => a.id === id)
+  return acc?.name || `工作区#${id}`
+}
 
 const days = ref([])
 const daysLoading = ref(false)
 const selDate = ref('')
 const modules = ref([])
+// 与仪表盘实时日志共用「全部工作区」会话内偏好
+const LOG_SCOPE_KEY = '115as_log_include_all'
+const includeAll = ref(false)
+try { includeAll.value = sessionStorage.getItem(LOG_SCOPE_KEY) === '1' } catch { /* ignore */ }
 const MODULE_LABELS = {
   system: '系统',
   transfer: '频道转存',
@@ -124,6 +147,7 @@ const MODULE_LABELS = {
   rules: '匹配规则',
   blacklist: '黑名单',
   channels: '频道管理',
+  account: '工作区管理',
   database: '数据库',
   wizard: '初始化向导',
   backup: '备份迁移',
@@ -162,7 +186,7 @@ const dayLabel = (d) => {
 const loadDays = async (silent = false) => {
   if (!silent) daysLoading.value = true
   try {
-    const { data } = await api.get('/api/logs/days')
+    const { data } = await api.get('/api/logs/days', { params: { include_all: includeAll.value } })
     days.value = Array.isArray(data) ? data : []
     if (!selDate.value && days.value.length) {
       selDate.value = days.value[0].d
@@ -174,6 +198,21 @@ const loadDays = async (silent = false) => {
   } finally {
     if (!silent) daysLoading.value = false
   }
+}
+
+const loadModules = async () => {
+  try {
+    modules.value = (await api.get('/api/logs/modules', { params: { include_all: includeAll.value } })).data
+  } catch { /* 模块列表加载失败不阻塞日志主表，筛选下拉降级为空 */ }
+}
+
+const toggleIncludeAll = async () => {
+  includeAll.value = !includeAll.value
+  try { sessionStorage.setItem(LOG_SCOPE_KEY, includeAll.value ? '1' : '0') } catch { /* ignore */ }
+  page.value = 1
+  await loadDays(true)
+  await loadModules()
+  load()
 }
 
 const pickDay = (d) => {
@@ -190,7 +229,8 @@ const load = async () => {
   try {
     const { data } = await api.get('/api/logs', {
       params: { date: selDate.value, level: filter.level, module: filter.module,
-                search: filter.search, page: page.value, size: size.value },
+                search: filter.search, include_all: includeAll.value,
+                page: page.value, size: size.value },
     })
     if (seq !== loadSeq) return  // 丢弃过期响应，防止快速筛选时旧页覆盖新页
     items.value = data.items
@@ -208,12 +248,12 @@ const loadFromFirstPage = () => { page.value = 1; load() }
 const exportTxt = async () => {
   try {
     const resp = await api.get('/api/logs/export', {
-      params: { date: selDate.value }, responseType: 'blob',
+      params: { date: selDate.value, include_all: includeAll.value }, responseType: 'blob',
     })
     const url = URL.createObjectURL(resp.data)
     const a = document.createElement('a')
     a.href = url
-    a.download = `logs_${selDate.value || '7days'}.txt`
+    a.download = `logs_${includeAll.value ? 'all_' : ''}${selDate.value || '7days'}.txt`
     a.click()
     URL.revokeObjectURL(url)
   } catch (e) {
@@ -228,9 +268,7 @@ const exportTxt = async () => {
 
 onMounted(async () => {
   const daysOk = await loadDays()
-  try {
-    modules.value = (await api.get('/api/logs/modules')).data
-  } catch { /* 模块列表加载失败不阻塞日志主表，筛选下拉降级为空 */ }
+  await loadModules()
   if (daysOk) load()
 })
 </script>

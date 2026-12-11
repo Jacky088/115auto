@@ -3,6 +3,9 @@
     <!-- 功能开关 -->
     <div class="section-card">
       <div class="section-title">功能开关</div>
+      <div class="tip-box is-neutral" style="width: 100%; margin-bottom: 12px">
+        以下转存与云下载开关按<strong>当前工作区独立保存</strong>；Telegram、代理、防风控计划与自动备份等服务级配置为全局共享。
+      </div>
       <el-form-item label="转存与云下载总开关">
         <div class="feature-switches-grid">
           <div class="feature-switch-pill" :class="{ 'is-active': f.enable_share_transfer }">

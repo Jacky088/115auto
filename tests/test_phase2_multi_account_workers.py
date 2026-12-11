@@ -153,6 +153,46 @@ def test_strm_openlist_settings_and_logs_isolated_per_account(tmp_path: Path):
                 db._conn = None
 
 
+def test_auto_move_switch_isolated_per_workspace(tmp_path: Path):
+    """定时自动归档分流总开关按工作区独立：新建工作区默认关闭，互不影响，调度只跑已开启的工作区。"""
+    p1, p2, p3 = _init_temp_db(tmp_path)
+    with p1, p2, p3:
+        importlib.reload(db)
+        db.init()
+        try:
+            from backend.api.manage import auto_move as am_api
+            from backend.worker.jobs import auto_move as am_jobs
+
+            aid2 = int(db.create_account("分流小号")["id"])
+            # 新建工作区默认关闭，不受默认工作区或其他工作区影响
+            assert bool(db.get_account_setting(aid2, "auto_move_enabled", False)) is False
+
+            db.set_account_setting(1, "auto_move_enabled", True)
+            assert bool(db.get_account_setting(1, "auto_move_enabled", False)) is True
+            assert bool(db.get_account_setting(aid2, "auto_move_enabled", False)) is False
+            assert am_jobs._enabled_scheduled_accounts() == [1]
+
+            # 反向切换：只影响各自工作区，调度集合随之变化
+            db.set_account_setting(1, "auto_move_enabled", False)
+            db.set_account_setting(aid2, "auto_move_enabled", True)
+            assert bool(db.get_account_setting(1, "auto_move_enabled", False)) is False
+            assert am_jobs._enabled_scheduled_accounts() == [aid2]
+
+            # 无启用规则时自动关闭只作用于当前工作区，并写系统级日志（带工作区名称）
+            assert am_api.auto_disable_if_no_rules(aid2, "已无启用的整理规则") is True
+            assert bool(db.get_account_setting(aid2, "auto_move_enabled", False)) is False
+            logstream._log_q.join()
+            rows = db.query(
+                "SELECT account_id, message FROM logs WHERE module='auto_move' AND message LIKE '%自动关闭%'"
+            )
+            assert rows and all(int(r["account_id"]) == 0 for r in rows)
+            assert any("分流小号" in r["message"] for r in rows)
+        finally:
+            if getattr(db, "_conn", None) is not None:
+                db._conn.close()
+                db._conn = None
+
+
 def test_async_log_keeps_account_attribution(tmp_path: Path):
     """事件循环内产生的日志转交后台写线程后，仍归属于发起时的工作区，而非落到 account_id=0。"""
     p1, p2, p3 = _init_temp_db(tmp_path)

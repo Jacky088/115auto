@@ -110,7 +110,7 @@
           <span>实时日志</span>
           <el-button @click="autoScroll = !autoScroll">{{ autoScroll ? '暂停滚动' : '自动滚动' }}</el-button>
           <el-tooltip content="仅清空当前窗口，不影响「系统日志」中的历史记录">
-            <el-button @click="lines = []; logModules = []; modFilter = ''">清屏</el-button>
+            <el-button @click="lines = []; modFilter = ''">清屏</el-button>
           </el-tooltip>
           <el-tag size="small" :type="wsOk ? 'success' : 'danger'">{{ wsOk ? '已连接' : '未连接' }}</el-tag>
           <el-button text type="primary" style="margin-left: auto" @click="$router.push('/history')">
@@ -120,10 +120,14 @@
       </template>
       <!-- 模块筛选：从日志流中动态收集出现过的 module，点击切换「全部/某模块」 -->
       <div class="module-chips">
+        <span class="m-chip" :class="{ active: includeAllWorkspaces }" role="button" tabindex="0"
+              :aria-pressed="includeAllWorkspaces"
+              title="开启后显示全部工作区的实时日志，关闭时仅显示当前工作区与系统日志"
+              @click="toggleAllWorkspaces" @keydown.enter="toggleAllWorkspaces" @keydown.space.prevent="toggleAllWorkspaces">全部工作区</span>
         <span class="m-chip" :class="{ active: modFilter === '' }" role="button" tabindex="0"
               :aria-pressed="modFilter === ''" aria-label="显示全部模块日志"
               @click="modFilter = ''" @keydown.enter="modFilter = ''" @keydown.space.prevent="modFilter = ''">全部</span>
-        <span v-for="m in logModules" :key="m" class="m-chip" :class="{ active: modFilter === m }"
+        <span v-for="m in scopedModules" :key="m" class="m-chip" :class="{ active: modFilter === m }"
               role="button" tabindex="0" :aria-pressed="modFilter === m" :aria-label="'只看 ' + moduleLabel(m) + ' 模块日志'"
               @click="modFilter = m" @keydown.enter="modFilter = m" @keydown.space.prevent="modFilter = m">{{ moduleLabel(m) }}</span>
       </div>
@@ -131,6 +135,7 @@
         <div v-for="l in shownLines" :key="l._uid" class="log-line">
           <span style="color: var(--text-muted)">{{ ts(l.ts) }}</span>
           <span :class="'lv-' + l.level">[{{ l.level }}]</span>
+          <span v-if="l.account_id && l.account_id !== currentAccountId" class="ws-badge" :title="'来自 ' + accountLabel(l.account_id)">{{ accountLabel(l.account_id) }}</span>
           <span class="mod">{{ moduleLabel(l.module) }}</span>
           <span>{{ l.message }}</span>
         </div>
@@ -143,6 +148,7 @@
 import { computed, defineAsyncComponent, h, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { api, fmtSize, fmtTime, statusLabel, statusTagType } from '../api'
 import { usePolling } from '../composables/usePolling'
+import { useAccountStore } from '../composables/accountStore'
 import RiskCooldownCard from '../components/dashboard/RiskCooldownCard.vue'
 
 // ECharts 体积较大：异步拆包加载，并提供轻量骨架避免图表面板加载期间留白
@@ -195,6 +201,7 @@ const MODULE_LABELS = {
   rules: '匹配规则',
   blacklist: '黑名单',
   channels: '频道管理',
+  account: '工作区管理',
   health: '健康监控',
   database: '数据库',
   wizard: '初始化向导',
@@ -205,10 +212,29 @@ const MODULE_LABELS = {
 }
 const moduleLabel = (m) => MODULE_LABELS[m] || m
 const modFilter = ref('')
-const logModules = ref([])
-const shownLines = computed(() => modFilter.value
-  ? lines.value.filter((l) => l.module === modFilter.value)
-  : lines.value)
+// 实时日志作用域：默认仅当前工作区 + 系统日志；显式开启后展示全部工作区（会话内记忆）
+const LOG_SCOPE_KEY = '115as_log_include_all'
+const includeAllWorkspaces = ref(false)
+try { includeAllWorkspaces.value = sessionStorage.getItem(LOG_SCOPE_KEY) === '1' } catch { /* ignore */ }
+const inLogScope = (l) => includeAllWorkspaces.value
+  || !l.account_id || l.account_id === currentAccountId.value
+const scopedModules = computed(() => {
+  const seen = new Set()
+  const out = []
+  for (const l of lines.value) {
+    if (!l.module || seen.has(l.module) || !inLogScope(l)) continue
+    seen.add(l.module)
+    out.push(l.module)
+  }
+  return out
+})
+const shownLines = computed(() => lines.value.filter(
+  (l) => inLogScope(l) && (!modFilter.value || l.module === modFilter.value)))
+const toggleAllWorkspaces = () => {
+  includeAllWorkspaces.value = !includeAllWorkspaces.value
+  try { sessionStorage.setItem(LOG_SCOPE_KEY, includeAllWorkspaces.value ? '1' : '0') } catch { /* ignore */ }
+  modFilter.value = ''
+}
 
 const cards = computed(() => {
   const s = stats.value
@@ -273,6 +299,11 @@ const cards = computed(() => {
 })
 
 const statusTag = statusTagType
+const { accounts, currentAccountId } = useAccountStore()
+const accountLabel = (id) => {
+  const acc = (accounts.value || []).find(a => a.id === id)
+  return acc?.name || `工作区#${id}`
+}
 const ts = (t) => {
   const d = new Date(t * 1000)
   const p = (n) => String(n).padStart(2, '0')
@@ -312,7 +343,6 @@ const connectWs = () => {
     replayWithoutSeq = false
     l._uid = ++logUid
     lines.value.push(l)
-    if (l.module && !logModules.value.includes(l.module)) logModules.value.push(l.module)
     if (lines.value.length > 400) lines.value.splice(0, lines.value.length - 400)
     if (autoScroll.value) nextTick(() => { if (logBox.value) logBox.value.scrollTop = logBox.value.scrollHeight })
   }

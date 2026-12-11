@@ -18,9 +18,9 @@ function Generate-Icon([int]$size, [string]$outPath, [bool]$maskable = $false) {
     $g.Clear([System.Drawing.Color]::White)
 
     # 2. 安全区视口计算：
-    # - maskable 图标（移动端自适应启动器）：内容收敛至中心 63% 安全区（外围 37% 留给圆形/水滴形/圆角裁切出血）
-    # - 标准图标（桌面端 Windows/Mac/iOS PWA）：内容收敛至中心 78% 呼吸区（外围 22% 留白，居中端正不贴边）
-    $contentRatio = if ($maskable) { 68.0 / 108.0 } else { 0.78 }
+    # - maskable 图标（移动端自适应启动器）：内容收敛至中心安全区（外围留给圆形/水滴形/圆角裁切出血）
+    # - 标准图标（桌面端 Windows/Mac/iOS PWA）：内容收敛至中心 84% 呼吸区（A1-66 放大构图）
+    $contentRatio = if ($maskable) { 68.0 / 108.0 } else { 0.84 }
     $vSize = $size * $contentRatio
     $vOff = ($size - $vSize) / 2.0
     $scale = $vSize / 512.0
@@ -32,8 +32,8 @@ function Generate-Icon([int]$size, [string]$outPath, [bool]$maskable = $false) {
     $blueColor = [System.Drawing.ColorTranslator]::FromHtml("#2278f8")
     $blueBrush = [System.Drawing.SolidBrush]::new($blueColor)
 
-    $apexY = VY 336.0
-    $edgeY = VY 392.0
+    $apexY = if ($maskable) { VY 324.0 } else { VY 344.0 }
+    $edgeY = if ($maskable) { VY 362.0 } else { VY 380.0 }
     $hillPath = [System.Drawing.Drawing2D.GraphicsPath]::new()
     $hillPath.AddLine(0.0, [float]$size, [float]$size, [float]$size)
     $hillPath.AddLine([float]$size, [float]$size, [float]$size, $edgeY)
@@ -47,8 +47,9 @@ function Generate-Icon([int]$size, [string]$outPath, [bool]$maskable = $false) {
     $g.FillPath($blueBrush, $hillPath)
 
     # 4. 115 经典官方云朵几何造型（稳稳坐落于安全区上半部）
-    $cloudScale = 1.72 * $scale
-    $cloudCenterY = VY 176.0
+    $cloudFactor = if ($maskable) { 2.08 } else { 2.18 }
+    $cloudScale = $cloudFactor * $scale
+    $cloudCenterY = if ($maskable) { VY 172.0 } else { VY 176.0 }
 
     function CX([double]$x) { return [float](($size / 2.0) + ($x - 127.5) * $cloudScale) }
     function CY([double]$y) { return [float]($cloudCenterY + ($y - 107.0) * $cloudScale) }
@@ -72,21 +73,23 @@ function Generate-Icon([int]$size, [string]$outPath, [bool]$maskable = $false) {
     $swT = Sweep 173.6 6.4
     $cPath.AddArc((CX 127.5) - [float]$rT, (CY 84.5) - [float]$rT, [float]($rT * 2), [float]($rT * 2), 173.6, [float]$swT)
 
-    $strokeW = [float](17.0 * $cloudScale)
+    $strokeW = [float](16.5 * $cloudScale)
     $cloudPen = [System.Drawing.Pen]::new($blueColor, $strokeW)
     $cloudPen.StartCap = [System.Drawing.Drawing2D.LineCap]::Round
     $cloudPen.EndCap = [System.Drawing.Drawing2D.LineCap]::Round
     $cloudPen.LineJoin = [System.Drawing.Drawing2D.LineJoin]::Round
     $g.DrawPath($cloudPen, $cPath)
 
-    # 5. 下半部文本：“115转存助手”（居中稳居于安全区下半部，绝不被任何桌面裁切切断）
-    $fontSize = [float](41.0 * $scale)
+    # 5. 下半部文本：“115转存助手”（标准版采用 A1-66 大字号与下移重心；maskable 版内收保护，绝不被圆形桌面裁切首尾字）
+    $fontBase = if ($maskable) { 45.5 } else { 66.0 }
+    $fontSize = [float]($fontBase * $scale)
+    $textCenterY = if ($maskable) { VY 406.0 } else { VY 452.0 }
     $font = [System.Drawing.Font]::new("Microsoft YaHei", $fontSize, [System.Drawing.FontStyle]::Bold)
     $sf = [System.Drawing.StringFormat]::new()
     $sf.Alignment = [System.Drawing.StringAlignment]::Center
     $sf.LineAlignment = [System.Drawing.StringAlignment]::Center
     $whiteBrush = [System.Drawing.SolidBrush]::new([System.Drawing.Color]::White)
-    $g.DrawString("115转存助手", $font, $whiteBrush, [float]($size / 2.0), (VY 424.0), $sf)
+    $g.DrawString("115转存助手", $font, $whiteBrush, [float]($size / 2.0), $textCenterY, $sf)
 
     # 6. 非 maskable 图标加一层 1px 微妙描边（防止在极少数纯白桌面背景下边缘无法分辨）
     if (-not $maskable) {

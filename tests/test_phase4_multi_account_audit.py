@@ -42,7 +42,7 @@ def test_dashboard_and_wizard_isolation(tmp_path):
         db.init()
         pan_mgr.reset_all_runtimes()
 
-        acc2 = db.create_account("备用号B")
+        acc2 = db.create_account("备用号B", enabled=False)
         aid2 = acc2["id"]
 
         now = time.time()
@@ -61,6 +61,10 @@ def test_dashboard_and_wizard_isolation(tmp_path):
             w2 = client.get("/api/wizard/status", headers=_authed_headers(aid2)).json()
             assert w1["channels"] == 2
             assert w2["channels"] == 1
+            # 顶栏 Cookie 告示条依赖的当前工作区上下文：必须按 X-Account-Id 隔离，不能串号
+            assert w1["account_id"] == 1 and w2["account_id"] == aid2
+            assert w1["account_name"] == "默认账户" and w2["account_name"] == "备用号B"
+            assert w1["account_enabled"] is True and w2["account_enabled"] is False
 
             d1 = client.get("/api/dashboard/stats", headers=_authed_headers(1)).json()
             d2 = client.get("/api/dashboard/stats", headers=_authed_headers(aid2)).json()
@@ -205,6 +209,16 @@ def test_workspace_default_disabled_pre_enable_validation_and_tg_filter(tmp_path
         now = time.time()
 
         with TestClient(app) as client:
+            # 0. 创建接口不允许直接启用，必须走「先建后配再启用」流程，避免绕过就绪校验
+            bypass = client.post(
+                "/api/accounts",
+                json={"name": "非法直启工作区", "enabled": True},
+                headers=_authed_headers(),
+            )
+            assert bypass.status_code == 400
+            assert "不能直接启用" in bypass.json()["detail"]
+            assert not db.query("SELECT id FROM accounts WHERE name='非法直启工作区'")
+
             # 1. 新建工作区默认处于停用状态
             cr = client.post("/api/accounts", json={"name": "新工作区B"}, headers=_authed_headers())
             assert cr.status_code == 200
@@ -726,6 +740,61 @@ def test_wait_any_worker_allowed_multi_account():
             transfer_gate.reset_for_tests()
 
     asyncio.run(_run())
+
+
+def test_workspace_lifecycle_writes_scoped_audit_logs(tmp_path):
+    """工作区生命周期审计：创建/重命名/删除写入 module=account 的日志，
+    归属被操作的工作区，且默认日志查询不会串到其他工作区，include_all 才能看到。"""
+    p1, p2, p3, p4 = _setup_tmp_db(tmp_path)
+    with p1, p2, p3, p4:
+        db.init()
+        pan_mgr.reset_all_runtimes()
+
+        with TestClient(app) as client:
+            res = client.post("/api/accounts", json={"name": "审计工作区"}, headers=_authed_headers())
+            assert res.status_code == 200
+            aid = res.json()["account"]["id"]
+
+            row = db.query(
+                "SELECT module, message, account_id FROM logs WHERE module='account' ORDER BY id DESC",
+                one=True,
+            )
+            assert row is not None
+            assert int(row["account_id"]) == aid
+            assert "审计工作区" in row["message"]
+
+            res_ren = client.patch(
+                f"/api/accounts/{aid}", json={"name": "审计工作区2"}, headers=_authed_headers()
+            )
+            assert res_ren.status_code == 200
+            ren = db.query(
+                "SELECT message FROM logs WHERE module='account' AND message LIKE '%重命名%' ORDER BY id DESC",
+                one=True,
+            )
+            assert ren is not None and "审计工作区2" in ren["message"]
+
+            # 默认作用域（当前工作区 + 系统日志）看不到别的工作区审计
+            scoped = client.get(
+                "/api/logs", params={"module": "account", "size": 100}, headers=_authed_headers(1)
+            ).json()
+            assert all(int(it["account_id"]) in (0, 1) for it in scoped["items"])
+            # 全部工作区作用域才能看到该工作区的审计记录
+            all_scope = client.get(
+                "/api/logs",
+                params={"module": "account", "size": 100, "include_all": True},
+                headers=_authed_headers(1),
+            ).json()
+            assert any(int(it["account_id"]) == aid for it in all_scope["items"])
+
+            assert client.delete(f"/api/accounts/{aid}", headers=_authed_headers()).status_code == 200
+            dele = db.query(
+                "SELECT message, account_id FROM logs WHERE module='account' AND message LIKE '%已删除%' ORDER BY id DESC",
+                one=True,
+            )
+            assert dele is not None
+            assert int(dele["account_id"]) == aid
+            assert "审计工作区2" in dele["message"]
+
 
 
 

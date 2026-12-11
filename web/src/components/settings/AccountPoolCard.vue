@@ -13,7 +13,7 @@
     </template>
 
     <div class="tip-box pool-tip">
-      <span>当前工作区为 <strong>{{ currentAccount?.name || '默认账户' }}</strong>；点击「新建工作区」创建新空间并切换后，即可在下方「115 网盘」卡片中为该工作区扫码或导入新的 Cookie。</span>
+      <span>当前工作区为 <strong>{{ currentAccount?.name || '默认账户' }}</strong>；点击「新建工作区」可创建独立空间（默认留在当前工作区，避免在未启用的新空间里误改配置）。未绑定的工作区可直接点「切换并登录」，切换后到下方「115 网盘」卡片扫码或导入 Cookie。</span>
     </div>
 
     <div class="pool-list">
@@ -29,10 +29,11 @@
             <span class="pool-name">{{ acc.name }}</span>
             <el-tag v-if="acc.id === currentAccountId" size="small" type="primary" effect="dark">当前工作区</el-tag>
             <el-tag v-if="acc.is_default" size="small" effect="plain">默认</el-tag>
+            <WorkspaceStateTag :enabled="!!acc.enabled" />
             <el-tag v-if="acc.risk?.cooling" size="small" type="warning">
               风控冷却 {{ acc.risk.cooldown_remaining_sec }}s
             </el-tag>
-            <el-tag v-else-if="acc.cookie_ok === false" size="small" type="danger">未登录 / 失效</el-tag>
+            <el-tag v-if="acc.cookie_ok === false" size="small" type="danger">未登录 / 失效</el-tag>
             <el-tag v-else-if="acc.cookie_ok === true" size="small" type="success">在线</el-tag>
             <el-tag v-else size="small" type="info">待检测</el-tag>
             <el-tag v-if="acc.gate_busy" size="small" type="warning" effect="plain">
@@ -40,7 +41,7 @@
             </el-tag>
           </div>
           <div class="pool-item-meta">
-            <span>115 账号：{{ acc.pan_name || (acc.cookie_ok ? '已登录' : '未绑定（请在下方登录）') }}</span>
+            <span>115 账号：{{ acc.pan_name || (acc.cookie_ok === true ? '已登录' : acc.cookie_ok === false ? '未绑定 · 需切换到此工作区后登录' : '待检测 · 切换后自动检测') }}</span>
             <span v-if="acc.space_total > 0">
               容量：{{ fmtSize(acc.space_used) }} / {{ fmtSize(acc.space_total) }}
             </span>
@@ -67,7 +68,7 @@
             plain
             @click="onSwitch(acc)"
           >
-            切换
+            {{ acc.cookie_ok === true ? '切换' : '切换并登录' }}
           </el-button>
           <el-button
             v-if="!acc.is_default"
@@ -136,13 +137,25 @@
           </div>
         </div>
 
+        <div class="feature-switches-grid" style="margin-bottom: 12px">
+          <div class="feature-switch-pill" :class="{ 'is-active': addForm.switch_after_create }">
+            <div class="feature-meta">
+              <div class="feature-name">创建后切换到新工作区</div>
+              <div class="feature-hint">默认关闭，创建后停留在当前工作区；开启后立即切换，便于马上绑定新账号</div>
+            </div>
+            <el-switch v-model="addForm.switch_after_create" />
+          </div>
+        </div>
+
         <div class="tip-box">
-          <span>创建后将自动切换到新工作区（默认处于「停用」状态），请在下方绑定 115 登录态并添加监控频道，配置就绪后再开启「启用」。</span>
+          <span>新工作区默认处于「停用」状态，定时自动归档分流等配置相互独立。创建后请先在下方「115 网盘」卡片绑定登录态并添加监控频道，配置就绪后再开启「启用」。</span>
         </div>
       </el-form>
       <template #footer>
         <el-button @click="addVisible = false">取消</el-button>
-        <el-button type="primary" :loading="addSaving" @click="submitAdd">创建并切换</el-button>
+        <el-button type="primary" :loading="addSaving" @click="submitAdd">
+          {{ addForm.switch_after_create ? '创建并切换' : '创建' }}
+        </el-button>
       </template>
     </el-dialog>
 
@@ -163,8 +176,9 @@ import { InfoFilled } from '@element-plus/icons-vue'
 import { api, errMsg, fmtSize, saveOk } from '../../api'
 import { useAccountStore } from '../../composables/accountStore'
 import { alertWarning, confirmAction } from '../../composables/confirmDialog'
+import WorkspaceStateTag from '../WorkspaceStateTag.vue'
 
-const emit = defineEmits(['switched'])
+const emit = defineEmits(['switched', 'login-requested'])
 
 const {
   accounts,
@@ -186,8 +200,16 @@ const dotClass = (acc) => {
 
 const onSwitch = (acc) => {
   if (switchAccount(acc.id)) {
-    saveOk(`已切换至「${acc.name}」`, '下方配置与登录态已切换为该账户工作区')
+    const loggedIn = acc.cookie_ok === true
+    saveOk(
+      `已切换至「${acc.name}」`,
+      loggedIn
+        ? '下方配置与登录态已切换为该账户工作区'
+        : '该工作区尚未绑定 115 登录态，请在下方「115 网盘」卡片完成登录',
+    )
     emit('switched', acc)
+    // 未绑定时把视线引导到当前工作区的 115 登录卡片，避免用户改到其他工作区的账号
+    if (!loggedIn) emit('login-requested', acc)
   }
 }
 
@@ -257,6 +279,7 @@ const addForm = reactive({
   clone_rules: true,
   clone_blacklist: true,
   clone_media_settings: false,
+  switch_after_create: false,
 })
 
 const openAddDialog = () => {
@@ -265,6 +288,7 @@ const openAddDialog = () => {
   addForm.clone_rules = true
   addForm.clone_blacklist = true
   addForm.clone_media_settings = false
+  addForm.switch_after_create = false
   addVisible.value = true
 }
 
@@ -287,11 +311,13 @@ const submitAdd = async () => {
     const { data } = await api.post('/api/accounts', payload)
     await loadAccounts()
     addVisible.value = false
-    if (data?.account?.id) {
+    if (addForm.switch_after_create && data?.account?.id) {
       switchAccount(data.account.id)
       emit('switched', data.account)
+      saveOk(`已创建并切换至「${name}」`, '默认处于停用状态，请先绑定 115 登录态并添加频道后再启用')
+    } else {
+      saveOk(`已创建工作区「${name}」`, '已留在当前工作区，可在顶部工作区列表切换')
     }
-    saveOk(`已创建并切换至「${name}」`, '默认处于停用状态，请先绑定 115 登录态并添加频道后再启用')
   } catch (e) {
     await alertWarning({ title: '创建失败', message: errMsg(e) })
   } finally {

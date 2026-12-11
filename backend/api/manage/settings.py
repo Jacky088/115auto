@@ -497,39 +497,48 @@ def digest_test(_=Depends(require_user)):
 
 
 # ---------- logs ----------
+def _log_scope(include_all: bool, include_system: bool, aid: int) -> tuple[str, list]:
+    """日志作用域：默认当前工作区（可含系统日志），include_all 时跨全部工作区。"""
+    if include_all:
+        return "1=1", []
+    if include_system:
+        return "(account_id=? OR account_id=0)", [aid]
+    return "account_id=?", [aid]
+
+
 @router.get("/logs/days")
-def log_days(include_system: bool = True, _=Depends(require_user)):
+def log_days(include_system: bool = True, include_all: bool = False, _=Depends(require_user)):
     """最近 7 天按天统计（天、总数、错误数、警告数）。"""
     aid = pan_mgr.resolve_account_id(None)
-    acc_cond = "(account_id=? OR account_id=0)" if include_system else "account_id=?"
+    acc_cond, params = _log_scope(include_all, include_system, aid)
     rows = db.query(
         "SELECT date(created_at,'unixepoch','localtime') d, count(*) c,"
         " sum(CASE WHEN level='error' THEN 1 ELSE 0 END) err,"
         " sum(CASE WHEN level='warn' THEN 1 ELSE 0 END) warn"
         f" FROM logs WHERE {acc_cond} GROUP BY d ORDER BY d DESC LIMIT 7",
-        (aid,),
+        tuple(params),
     )
     return [dict(r) for r in rows]
 
 
 @router.get("/logs/modules")
-def log_modules(include_system: bool = True, _=Depends(require_user)):
+def log_modules(include_system: bool = True, include_all: bool = False, _=Depends(require_user)):
     aid = pan_mgr.resolve_account_id(None)
-    acc_cond = "(account_id=? OR account_id=0)" if include_system else "account_id=?"
-    rows = db.query(f"SELECT DISTINCT module FROM logs WHERE {acc_cond} ORDER BY module", (aid,))
+    acc_cond, params = _log_scope(include_all, include_system, aid)
+    rows = db.query(f"SELECT DISTINCT module FROM logs WHERE {acc_cond} ORDER BY module", tuple(params))
     return [r["module"] for r in rows if r["module"]]
 
 
 @router.get("/logs")
 def get_logs(date: str = "", level: str = "", module: str = "", search: str = "",
-             include_system: bool = True,
+             include_system: bool = True, include_all: bool = False,
              page: int = 1, size: int = 100, _=Depends(require_user)):
     """历史日志查询：按天（服务器本地时区）/级别/模块/关键词筛选，最多回溯 7 天。"""
     from datetime import datetime, timedelta
     aid = pan_mgr.resolve_account_id(None)
     page, size = _clamp_page(page, size, 500)
-    where = ["(account_id=? OR account_id=0)" if include_system else "account_id=?"]
-    params: list = [aid]
+    scope_sql, params = _log_scope(include_all, include_system, aid)
+    where = [scope_sql]
     if date:
         try:
             start = datetime.strptime(date, "%Y-%m-%d")
@@ -555,23 +564,24 @@ def get_logs(date: str = "", level: str = "", module: str = "", search: str = ""
 
 
 @router.get("/logs/export")
-def export_logs(date: str = "", _=Depends(require_user)):
+def export_logs(date: str = "", include_all: bool = False, _=Depends(require_user)):
     """导出当前工作区某天（默认最近 7 天）日志为文本文件（分批流式输出，避免高并发/大日志 OOM）。"""
     from datetime import datetime, timedelta
     from fastapi.responses import StreamingResponse
     aid = pan_mgr.resolve_account_id(None)
+    scope_sql, scope_params = _log_scope(include_all, True, aid)
     if date:
         try:
             start = datetime.strptime(date, "%Y-%m-%d")
         except ValueError:
             raise HTTPException(400, "日期格式应为 YYYY-MM-DD")
-        where_sql = "(account_id=? OR account_id=0) AND created_at>=? AND created_at<?"
-        base_params = (aid, start.timestamp(), (start + timedelta(days=1)).timestamp())
-        fname = f"logs_{date}.txt"
+        where_sql = f"({scope_sql}) AND created_at>=? AND created_at<?"
+        base_params = tuple(scope_params) + (start.timestamp(), (start + timedelta(days=1)).timestamp())
+        fname = f"logs_{'all_' if include_all else ''}{date}.txt"
     else:
-        where_sql = "(account_id=? OR account_id=0) AND created_at>=?"
-        base_params = (aid, time.time() - 7 * 86400)
-        fname = "logs_7days.txt"
+        where_sql = f"({scope_sql}) AND created_at>=?"
+        base_params = tuple(scope_params) + (time.time() - 7 * 86400,)
+        fname = f"logs_{'all_' if include_all else ''}7days.txt"
 
     def _iter_lines():
         last_id = 0
@@ -579,7 +589,7 @@ def export_logs(date: str = "", _=Depends(require_user)):
         first_line = True
         while True:
             rows = db.query(
-                f"SELECT id, created_at, level, module, message FROM logs "
+                f"SELECT id, created_at, level, module, message, account_id FROM logs "
                 f"WHERE {where_sql} AND id>? ORDER BY id LIMIT ?",
                 base_params + (last_id, batch_size),
             )
@@ -589,9 +599,13 @@ def export_logs(date: str = "", _=Depends(require_user)):
             for r in rows:
                 prefix = "" if first_line else "\n"
                 first_line = False
+                acct = ""
+                if include_all:
+                    acct_id = int(r["account_id"] or 0)
+                    acct = "[系统] " if acct_id == 0 else f"[工作区#{acct_id}] "
                 chunk.append(
                     f"{prefix}{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(r['created_at']))}"
-                    f" [{r['level']}] {r['module']} {r['message']}"
+                    f" [{r['level']}] {acct}{r['module']} {r['message']}"
                 )
             last_id = int(rows[-1]["id"])
             yield "".join(chunk)

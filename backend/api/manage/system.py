@@ -15,10 +15,16 @@ router = APIRouter()
 @router.get("/wizard/status")
 def wizard_status(_=Depends(require_user)):
     aid = pan_mgr.resolve_account_id(None)
+    acc = db.get_account(aid) or {}
     ck = db.get_account_setting(aid, "cookie_ok", None)
     return {
         "completed": bool(db.get_setting("setup_completed", False)),
         "cookie_ok": ck,
+        # 工作区上下文：供前端顶栏提示区分「从未绑定」与「绑定后失效」，并标明所属工作区
+        "account_id": aid,
+        "account_name": str(acc.get("name") or ""),
+        "account_enabled": bool(acc.get("enabled", 1)),
+        "pan_name": str(db.get_account_setting(aid, "pan_name", "") or "").strip(),
         "userbot_ok": db.get_setting("userbot_ok", None),
         "channels": db.query("SELECT count(*) c FROM channels WHERE account_id=?", (aid,), one=True)["c"],
         "tg_mode": db.get_setting("tg_mode", "polling"),

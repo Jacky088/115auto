@@ -38,7 +38,7 @@
     </template>
 
     <div class="tip-box" style="margin-bottom: 12px">
-      <strong>作用域提示：</strong>本页功能总开关与定时计划为<strong>全局共享</strong>，对所有已启用工作区生效；下方归档规则、目录映射与排除名单按当前工作区独立保存。停用某个工作区后，它将自动退出定时任务。
+      <strong>作用域提示：</strong>本页功能总开关与归档规则、目录映射、排除名单均按<strong>当前工作区独立保存</strong>；在某个工作区关闭总开关不会影响其他工作区。定时计划为全局共享，停用某个工作区后，它将自动退出定时任务。
     </div>
 
     <el-alert
@@ -395,7 +395,7 @@ const onToggleAutoMove = () => {
     const enabledRules = (moveRules.value || []).filter(r => r.enabled !== false && r.enabled !== 0)
     if (!enabledRules.length) {
       moveSettings.value.auto_move_enabled = false
-      alertWarning({ title: '无法开启自动整理', message: '当前暂无启用的整理规则，请先在下方添加并启用至少一条整理规则后再开启！' })
+      alertWarning({ title: '无法开启自动整理', message: '当前工作区暂无启用的整理规则，请先在下方添加并启用至少一条整理规则后再开启！' })
       return
     }
   }

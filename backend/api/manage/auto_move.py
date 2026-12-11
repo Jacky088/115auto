@@ -16,6 +16,33 @@ from ._common import _clamp_page, _like_escape
 router = APIRouter()
 
 
+def workspace_label(aid: int) -> str:
+    return db.account_workspace_label(aid)
+
+
+def _enabled_rule_count(aid: int) -> int:
+    row = db.query(
+        "SELECT count(*) c FROM auto_move_rules WHERE account_id=? AND enabled=1",
+        (int(aid),), one=True,
+    )
+    return int(row["c"]) if row else 0
+
+
+def auto_disable_if_no_rules(aid: int, reason: str) -> bool:
+    """当前工作区最后一条启用规则被停用/删除时，仅关闭该工作区的定时分流开关。"""
+    if _enabled_rule_count(aid) > 0:
+        return False
+    if not bool(db.get_account_setting(aid, "auto_move_enabled", False)):
+        return False
+    db.set_account_setting(aid, "auto_move_enabled", False)
+    logstream.warn(
+        "auto_move",
+        f"{workspace_label(aid)}{reason}，定时自动归档分流总开关已自动关闭",
+        account_id=0,
+    )
+    return True
+
+
 # ---------- auto_move (定时文件整理) ----------
 @router.get("/auto-move/rules")
 def get_auto_move_rules(_=Depends(require_user)):
@@ -34,7 +61,7 @@ def get_auto_move_rules(_=Depends(require_user)):
         "rules": rules,
         "cloud_dirs": jobs.cloud_download_dirs(),
         "settings": {
-            "auto_move_enabled": bool(db.get_setting("auto_move_enabled", False)),
+            "auto_move_enabled": bool(db.get_account_setting(aid, "auto_move_enabled", False)),
             "auto_move_schedule_type": str(db.get_setting("auto_move_schedule_type", "interval") or "interval"),
             "auto_move_interval_hours": int(db.get_setting("auto_move_interval_hours", 6) or 6),
             "auto_move_fixed_times": fixed_times,
@@ -118,15 +145,7 @@ def save_auto_move_rule(body: dict, _=Depends(require_user)):
     type_desc = {"movie": "，电影库", "tv": "，剧集库"}.get(media_type, "")
     logstream.info("auto_move", f"已保存整理规则 [{source_dir} ➔ {target_dir} / {mode_desc}{type_desc}] (关键词: {keyword or '自动'})")
     if not enabled:
-        rem = db.query(
-            "SELECT count(*) c FROM auto_move_rules r JOIN accounts a ON a.id=r.account_id"
-            " WHERE a.enabled=1 AND r.enabled=1",
-            one=True,
-        )
-        if not rem or int(rem["c"]) == 0:
-            if bool(db.get_setting("auto_move_enabled", False)):
-                db.set_setting("auto_move_enabled", False)
-                logstream.warn("auto_move", "所有整理规则已停用，定时文件整理总开关已自动关闭")
+        auto_disable_if_no_rules(aid, "已无启用的整理规则")
     return {"ok": True}
 
 
@@ -135,20 +154,13 @@ def delete_auto_move_rule(rule_id: int, _=Depends(require_user)):
     aid = pan_mgr.resolve_account_id(None)
     db.execute("DELETE FROM auto_move_rules WHERE id=? AND account_id=?", (rule_id, aid))
     logstream.info("auto_move", f"已删除整理规则 #{rule_id}")
-    rem = db.query(
-        "SELECT count(*) c FROM auto_move_rules r JOIN accounts a ON a.id=r.account_id"
-        " WHERE a.enabled=1 AND r.enabled=1",
-        one=True,
-    )
-    if not rem or int(rem["c"]) == 0:
-        if bool(db.get_setting("auto_move_enabled", False)):
-            db.set_setting("auto_move_enabled", False)
-            logstream.warn("auto_move", "所有启用的整理规则已清空，定时文件整理总开关已自动关闭")
+    auto_disable_if_no_rules(aid, "已无启用的整理规则")
     return {"ok": True}
 
 
 @router.put("/auto-move/settings")
 def update_auto_move_settings(body: dict, _=Depends(require_user)):
+    aid = pan_mgr.resolve_account_id(None)
     # 提取目标调度类型和固定时段
     target_sched_type = body.get("auto_move_schedule_type", db.get_setting("auto_move_schedule_type", "interval"))
 
@@ -171,7 +183,7 @@ def update_auto_move_settings(body: dict, _=Depends(require_user)):
 
     target_enabled = body.get("auto_move_enabled")
     if target_enabled is None:
-        target_enabled = bool(db.get_setting("auto_move_enabled", False))
+        target_enabled = bool(db.get_account_setting(aid, "auto_move_enabled", False))
     else:
         target_enabled = bool(target_enabled)
 
@@ -182,14 +194,20 @@ def update_auto_move_settings(body: dict, _=Depends(require_user)):
             if not parsed_fixed_times or len(parsed_fixed_times) == 0:
                 raise HTTPException(400, "每天固定时间点列表为空，请至少添加一个执行时段后再开启总开关！")
 
-        # 2. 检查是否有启用的整理规则
-        aid = pan_mgr.resolve_account_id(None)
-        rule_cnt = db.query("SELECT count(*) c FROM auto_move_rules WHERE account_id=? AND enabled=1", (aid,), one=True)
-        if not rule_cnt or int(rule_cnt["c"]) == 0:
-            raise HTTPException(400, "当前没有启用的整理规则，请至少添加并启用一条整理规则后再开启总开关！")
+        # 2. 检查当前工作区是否有启用的整理规则
+        if _enabled_rule_count(aid) == 0:
+            raise HTTPException(400, "当前工作区没有启用的整理规则，请至少添加并启用一条整理规则后再开启总开关！")
 
     if "auto_move_enabled" in body:
-        db.set_setting("auto_move_enabled", bool(body["auto_move_enabled"]))
+        new_enabled = bool(body["auto_move_enabled"])
+        old_enabled = bool(db.get_account_setting(aid, "auto_move_enabled", False))
+        db.set_account_setting(aid, "auto_move_enabled", new_enabled)
+        if new_enabled != old_enabled:
+            verb = "开启" if new_enabled else "关闭"
+            logstream.log(
+                "info" if new_enabled else "warn", "auto_move",
+                f"{workspace_label(aid)}定时自动归档分流总开关已{verb}",
+            )
     if "auto_move_schedule_type" in body:
         st = str(body["auto_move_schedule_type"] or "").strip()
         if st not in ("interval", "fixed_times"):
@@ -250,10 +268,11 @@ async def run_auto_move_now(body: dict | None = None, _=Depends(require_user)):
             raise HTTPException(400, "请至少选择一个需要执行分流整理的文件")
     if not (str(await asyncio.to_thread(db.get_setting, "running", False)).lower() == "true"):
         raise HTTPException(400, "系统处于停止状态，请先在顶栏点击「运行」启动系统后再执行！")
-    if not bool(await asyncio.to_thread(db.get_setting, "auto_move_enabled", False)):
-        raise HTTPException(400, "定时文件整理功能未开启，请先打开功能总开关后再执行！")
 
     aid = pan_mgr.resolve_account_id(None)
+    if not bool(await asyncio.to_thread(db.get_account_setting, aid, "auto_move_enabled", False)):
+        raise HTTPException(400, "当前工作区的定时自动归档分流功能未开启，请先打开功能总开关后再执行！")
+
     excl = transfer_gate.get_exclusive_status(account_id=aid)
     active_mode = excl.get("active_mode", "none")
     if excl.get("exclusive_busy") and active_mode in ("organize", "scrape", "strm", "dedupe"):
@@ -305,9 +324,9 @@ async def preview_auto_move_start(body: dict | None = None, _=Depends(require_us
         raise HTTPException(400, "rule_ids 必须是数组")
     if str(await asyncio.to_thread(db.get_setting, "running", False)).lower() != "true":
         raise HTTPException(400, "系统处于停止状态，请先在顶栏点击「运行」后再预览")
-    if not bool(await asyncio.to_thread(db.get_setting, "auto_move_enabled", False)):
-        raise HTTPException(400, "定时文件整理功能未开启，请先打开功能总开关")
     aid = pan_mgr.resolve_account_id(None)
+    if not bool(await asyncio.to_thread(db.get_account_setting, aid, "auto_move_enabled", False)):
+        raise HTTPException(400, "当前工作区的定时自动归档分流功能未开启，请先打开功能总开关")
     sql = "SELECT source_dir FROM auto_move_rules WHERE account_id=? AND enabled=1"
     params: list = [aid]
     want_ids = [int(x) for x in rule_ids if str(x).isdigit()] if rule_ids else []

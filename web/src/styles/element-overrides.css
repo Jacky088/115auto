@@ -280,6 +280,14 @@ html.dark .el-select__wrapper.is-focused {
   border-color: rgba(22, 163, 74, 0.28);
 }
 
+/* 变体 4：危险/阻断（仅用于必须立即处理的失效、覆盖等高风险提示） */
+.tip-box--danger,
+.tip-box.is-danger {
+  color: var(--el-color-danger, #dc2626);
+  background: rgba(239, 68, 68, 0.07);
+  border-color: rgba(239, 68, 68, 0.3);
+}
+
 /* 暗黑模式自适应 */
 html.dark .tip-box,
 html.dark .tip-callout,
@@ -314,6 +322,13 @@ html.dark .tip-box.is-success {
   background: rgba(22, 163, 74, 0.1);
   border-color: rgba(34, 197, 94, 0.28);
   color: #4ade80;
+}
+
+html.dark .tip-box--danger,
+html.dark .tip-box.is-danger {
+  background: rgba(239, 68, 68, 0.12);
+  border-color: rgba(248, 113, 113, 0.3);
+  color: #f87171;
 }
 
 /* 操作行：统一为可换行的横向流式布局，按钮/输入框/说明互不挤压 */

@@ -81,19 +81,22 @@ def _redact(message: str) -> str:
     return _BEARER_RE.sub(r"\1***", s)
 
 
-def log(level: str, module: str, message: str):
+def log(level: str, module: str, message: str, account_id: int | None = None):
     message = _redact(message)
     # 在调用线程快照当前工作区：事件循环内的日志会转交普通线程写 DB，
     # 而 ContextVar 不会传播到 threading.Thread，必须在此刻取值后显式传入，
     # 否则异步链路产生的日志会统一落到 account_id=0（全局），无法按工作区查询。
-    try:
-        from ..pan115.manager import current_account_id
-        account_id = current_account_id.get()
-    except Exception:
-        account_id = None
+    # account_id 显式传入时以其为准（如系统级告警固定写入 0 号全局作用域）。
+    if account_id is None:
+        try:
+            from ..pan115.manager import current_account_id
+            account_id = current_account_id.get()
+        except Exception:
+            account_id = None
     with _buf_lock:
         entry = {"boot_id": BOOT_ID, "seq": next(_seq), "level": level, "module": module,
-                 "message": message, "ts": time.time()}
+                 "message": message, "ts": time.time(),
+                 "account_id": int(account_id) if account_id is not None else 0}
         _buf.append(entry)
         subs = list(_subscribers)
     try:
@@ -131,9 +134,9 @@ def current_is_loop(target) -> bool:
         return False
 
 
-def info(module, message): log("info", module, message)
-def warn(module, message): log("warn", module, message)
-def error(module, message): log("error", module, message)
+def info(module, message, account_id=None): log("info", module, message, account_id)
+def warn(module, message, account_id=None): log("warn", module, message, account_id)
+def error(module, message, account_id=None): log("error", module, message, account_id)
 
 
 def exc(e: BaseException, tail: int = 2) -> str:

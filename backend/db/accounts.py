@@ -71,6 +71,7 @@ ACCOUNT_SETTING_KEYS = frozenset({
     "space_blocked_reason",
     "space_alert_level",
     "space_alert_at",
+    "auto_move_enabled",
 })
 
 # 允许新账号在未单独覆盖时回退读取全局 settings 的服务级配置
@@ -84,6 +85,7 @@ INHERIT_GLOBAL_SETTING_KEYS = frozenset({
     "media_strm_openlist_url",
     "media_emby_url",
     "media_emby_api_key",
+    "auto_move_enabled",
 })
 
 
@@ -350,6 +352,16 @@ def migrate_multi_account(conn: sqlite3.Connection, warnings: list[str] | None =
         if warnings is not None and need_backup:
             warnings.append("已完成多 115 账户数据结构升级，原有配置与登录态已无损归属到「默认账户(#1)」")
 
+    # 定时自动归档分流开关从全局迁移为工作区独立：历史全局值回填到每个已有工作区，
+    # 之后各工作区互不影响；新工作区由 create_account 显式初始化为关闭。
+    global_am = conn.execute("SELECT value FROM settings WHERE key='auto_move_enabled'").fetchone()
+    if global_am is not None:
+        for row in conn.execute("SELECT id FROM accounts").fetchall():
+            conn.execute(
+                "INSERT OR IGNORE INTO account_settings(account_id,key,value) VALUES(?,?,?)",
+                (int(row["id"]), "auto_move_enabled", global_am[0]),
+            )
+
 
 def account_cookie_path(account_id: int, cookie_file_hint: str = "") -> Path:
     """解析指定账户的 Cookie 存储路径；1 号账户优先兼容传统 DATA_DIR/115_cookie.txt。"""
@@ -373,6 +385,13 @@ def list_accounts(enabled_only: bool = False) -> list[dict[str, Any]]:
 def get_account(account_id: int) -> dict[str, Any] | None:
     r = _db().query("SELECT * FROM accounts WHERE id=?", (int(account_id),), one=True)
     return dict(r) if r else None
+
+
+def account_workspace_label(account_id: int) -> str:
+    """统一工作区日志标签：带名称便于跨工作区排查，名称缺失时仅保留编号。"""
+    acc = get_account(int(account_id)) or {}
+    name = str(acc.get("name") or "").strip()
+    return f"工作区 #{int(account_id)}「{name}」" if name else f"工作区 #{int(account_id)}"
 
 
 def get_default_account_id() -> int:
@@ -411,6 +430,11 @@ def create_account(
         if not cookie_file:
             resolved = str(account_cookie_path(aid))
             conn.execute("UPDATE accounts SET cookie_file=? WHERE id=?", (resolved, aid))
+        # 新工作区的定时自动归档分流默认关闭，避免一个新建但未启用的空间影响既有工作区
+        conn.execute(
+            "INSERT OR IGNORE INTO account_settings(account_id,key,value) VALUES(?,?,?)",
+            (aid, "auto_move_enabled", json.dumps(False)),
+        )
     return get_account(aid) or {"id": aid, "name": clean_name}
 
 

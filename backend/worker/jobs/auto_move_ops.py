@@ -24,13 +24,13 @@ async def preview_auto_move(rule_ids: list[int] | None = None, ctx=None, account
 
     def _preflight():
         return (str(db.get_setting("running", False)).lower() == "true",
-                bool(db.get_setting("auto_move_enabled", False)))
+                bool(db.get_account_setting(aid, "auto_move_enabled", False)))
 
     is_running, am_enabled = await asyncio.to_thread(_preflight)
     if not is_running:
         return {"ok": False, "msg": "系统处于停止状态，请先在顶栏点击「开始运行」后再预览"}
     if not am_enabled:
-        return {"ok": False, "msg": "定时自动归档分流功能未开启，请先打开功能总开关"}
+        return {"ok": False, "msg": "当前工作区的定时自动归档分流功能未开启，请先打开功能总开关"}
     if transfer_gate.is_exclusive_busy(account_id=aid):
         return {"ok": False, "msg": f"当前有互斥任务（{transfer_gate.get_active_mode_label(account_id=aid)}）执行中，请待结束后再预览"}
 
@@ -286,14 +286,18 @@ async def undo_auto_move_records(record_id: int = 0, batch_id: str = "",
                         db.execute("UPDATE auto_move_rules SET enabled=0 WHERE id=? AND account_id=?", (rid, aid))
                         out.append(rid)
                     rem = db.query(
-                        "SELECT count(*) c FROM auto_move_rules r JOIN accounts a ON a.id=r.account_id"
-                        " WHERE a.enabled=1 AND r.enabled=1",
-                        one=True,
+                        "SELECT count(*) c FROM auto_move_rules WHERE account_id=? AND enabled=1",
+                        (aid,), one=True,
                     )
                     if not rem or int(rem["c"]) == 0:
-                        if bool(db.get_setting("auto_move_enabled", False)):
-                            db.set_setting("auto_move_enabled", False)
-                            logstream.warn("auto_move", "所有启用的整理规则已停用，定时文件整理总开关已自动关闭")
+                        if bool(db.get_account_setting(aid, "auto_move_enabled", False)):
+                            db.set_account_setting(aid, "auto_move_enabled", False)
+                            logstream.warn(
+                                "auto_move",
+                                f"{db.account_workspace_label(aid)}已无启用的整理规则，"
+                                "定时自动归档分流总开关已自动关闭",
+                                account_id=0,
+                            )
                 return out
 
             disabled_rules = await asyncio.to_thread(_disable_rules_sync)

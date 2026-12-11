@@ -160,6 +160,14 @@ def test_workspace_routes_isolated_by_x_account_id(tmp_path: Path):
             db.execute("INSERT INTO logs(account_id,level,module,message,created_at) VALUES(?,'info','system','acc2-only-log',?)", (aid2, now_ts))
             exp2 = tc.get("/api/logs/export", headers=_authed_headers(aid2)).text
             assert "acc2-only-log" in exp2 and "acc1-only-log" not in exp2
+            # 默认历史日志仅当前工作区（含系统日志）；include_all=true 才跨全部工作区
+            msgs2 = [x["message"] for x in tc.get("/api/logs", headers=_authed_headers(aid2)).json()["items"]]
+            assert "acc2-only-log" in msgs2 and "acc1-only-log" not in msgs2
+            all_res = tc.get("/api/logs", params={"include_all": "true"}, headers=_authed_headers(aid2)).json()
+            msgs_all = [x["message"] for x in all_res["items"]]
+            assert "acc2-only-log" in msgs_all and "acc1-only-log" in msgs_all
+            exp_all = tc.get("/api/logs/export", params={"include_all": "true"}, headers=_authed_headers(aid2)).text
+            assert "acc1-only-log" in exp_all and "[工作区#1]" in exp_all
 
             db.execute("INSERT INTO transfers(account_id,share_code,title,status,created_at) VALUES(1,'SC_F','t1','failed',?)", (now_ts,))
             db.execute("INSERT INTO transfers(account_id,share_code,title,status,created_at) VALUES(1,'SC_B','t2','blocked',?)", (now_ts,))

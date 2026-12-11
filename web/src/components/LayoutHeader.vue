@@ -84,6 +84,11 @@
         <button class="acc-switch-btn" type="button" :title="`当前工作区：${currentAccount?.name || '默认账户'}`">
           <span class="acc-dot" :class="accountDotClass(currentAccount)" />
           <span class="acc-switch-name">{{ currentAccount?.name || '默认账户' }}</span>
+          <WorkspaceStateTag
+            v-if="!isMobile && currentAccount && !currentAccount.enabled"
+            :enabled="false"
+            class="acc-switch-state"
+          />
           <span class="acc-switch-caret">▾</span>
         </button>
         <template #dropdown>
@@ -97,8 +102,8 @@
                 <span class="acc-dot" :class="accountDotClass(acc)" />
                 <span class="acc-menu-name">{{ acc.name }}</span>
                 <span v-if="acc.is_default" class="acc-menu-tag">默认</span>
+                <WorkspaceStateTag :enabled="!!acc.enabled" />
                 <span v-if="acc.risk?.cooling" class="acc-menu-tag is-warn">冷却</span>
-                <span v-else-if="!acc.enabled" class="acc-menu-tag is-muted">停用</span>
                 <span v-if="acc.id === currentAccountId" class="acc-menu-check">✓</span>
               </div>
             </el-dropdown-item>
@@ -172,6 +177,7 @@
 
 <script setup>
 import { computed } from 'vue'
+import WorkspaceStateTag from './WorkspaceStateTag.vue'
 
 const props = defineProps({
   title: { type: String, default: '' },
@@ -310,6 +316,7 @@ html.dark .header { background: rgba(18, 20, 28, 0.82); }
 }
 .acc-switch-btn:hover { border-color: var(--el-color-primary); background: rgba(37, 107, 245, 0.14); }
 .acc-switch-name { max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.acc-switch-state { margin-left: 1px; }
 .acc-switch-caret { font-size: 11px; opacity: 0.8; }
 .acc-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; background: var(--text-muted); }
 .acc-dot.is-ok { background: #10b981; }
@@ -321,7 +328,6 @@ html.dark .header { background: rgba(18, 20, 28, 0.82); }
 .acc-menu-name { flex: 1; }
 .acc-menu-tag { font-size: 11px; padding: 1px 6px; border-radius: 999px; background: rgba(37, 107, 245, 0.12); color: var(--el-color-primary); }
 .acc-menu-tag.is-warn { background: rgba(245, 158, 11, 0.14); color: #d97706; }
-.acc-menu-tag.is-muted { background: rgba(148, 163, 184, 0.18); color: #64748b; }
 .acc-menu-check { color: var(--el-color-primary); font-weight: 700; }
 
 /* 移动端防重叠适配 */

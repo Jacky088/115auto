@@ -501,5 +501,5 @@ def skip_if_disabled(job: dict) -> bool:
     label = "云下载功能已关闭" if kind == "offline" else "分享转存功能已关闭"
     db.execute("UPDATE transfers SET status='skipped', error=? WHERE id=? AND status='queued'",
                (label, job["id"]))
-    logstream.info("transfer", f"任务 {job['share_code']} 跳过：{label}")
+    logstream.info("transfer", f"任务 {job['share_code']} 跳过：{label}（{db.account_workspace_label(aid)}）")
     return True

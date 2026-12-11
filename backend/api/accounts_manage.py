@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from .. import database as db
-from ..core import classifier, filters, transfer_gate
+from ..core import classifier, filters, logstream, transfer_gate
 from ..pan115 import client as pan, manager as pan_mgr
 from .deps import require_user
 
@@ -186,6 +186,13 @@ def create_account(body: AccountCreateIn, _=Depends(require_user)):
         raise HTTPException(400, f"工作区名称「{name}」已存在，请使用其他名称")
     if body.clone_from_id and not db.get_account(body.clone_from_id):
         raise HTTPException(400, "克隆来源账户不存在")
+    if body.enabled:
+        # 新工作区在创建前不可能已有登录态与频道，直接启用必然不可用；
+        # 与 PATCH 启用校验保持一致，禁止绕过就绪检查。
+        raise HTTPException(
+            400,
+            "新建工作区默认停用，不能直接启用：请先创建，切换到该工作区绑定 115 登录态并添加至少一个监控频道后再开启启用",
+        )
     acc = db.create_account(
         name,
         enabled=body.enabled,
@@ -202,6 +209,14 @@ def create_account(body: AccountCreateIn, _=Depends(require_user)):
             clone_blacklist=body.clone_blacklist,
             clone_media_settings=body.clone_media_settings,
         )
+    detail = f"新建工作区「{name}」（默认停用，待绑定 115 登录态并添加监控频道后再启用）"
+    if copied is not None:
+        src_name = str((db.get_account(int(body.clone_from_id)) or {}).get("name") or body.clone_from_id)
+        detail += (
+            f"；已从「{src_name}」克隆配置：规则 {copied['rules']} 条 / 路由 {copied['routes']} 条"
+            f" / 黑名单 {copied['blacklist']} 条 / 偏好 {copied['settings']} 项"
+        )
+    logstream.info("account", detail, account_id=aid)
     return {"ok": True, "account": _enrich_account(acc), "copied": copied}
 
 
@@ -232,6 +247,7 @@ def patch_account(account_id: int, body: AccountPatchIn, _=Depends(require_user)
     acc = db.get_account(account_id)
     if not acc:
         raise HTTPException(404, "账户不存在")
+    before = dict(acc)
     fields = {}
     if body.name is not None:
         clean = body.name.strip()[:60]
@@ -260,20 +276,43 @@ def patch_account(account_id: int, body: AccountPatchIn, _=Depends(require_user)
             if not reasons:
                 fields["enabled"] = 1
     acc = db.update_account(account_id, **fields)
+    aid = int(account_id)
+    if "name" in fields and fields["name"] != str(before.get("name") or ""):
+        logstream.info(
+            "account",
+            f"工作区重命名：「{before.get('name')}」→「{fields['name']}」",
+            account_id=aid,
+        )
+    if "enabled" in fields and bool(acc.get("enabled")) != bool(before.get("enabled")):
+        if bool(acc.get("enabled")):
+            logstream.info("account", "工作区已启用，开始参与转存与定时任务", account_id=aid)
+        else:
+            logstream.warn("account", "工作区已停用，暂停该工作区的转存与定时任务", account_id=aid)
+    if fields.get("is_default") and not bool(before.get("is_default")):
+        logstream.info("account", f"默认工作区已切换为「{acc.get('name')}」", account_id=aid)
     return {"ok": True, "account": _enrich_account(acc)}
 
 
 @router.post("/accounts/{account_id}/default")
 def set_default_account(account_id: int, _=Depends(require_user)):
-    if not db.get_account(account_id):
+    before = db.get_account(account_id)
+    if not before:
         raise HTTPException(404, "账户不存在")
     acc = db.set_default_account(account_id)
+    extra = "" if bool(before.get("enabled")) else "（已自动启用该工作区）"
+    logstream.info(
+        "account",
+        f"默认工作区已切换为「{acc.get('name')}」{extra}",
+        account_id=int(account_id),
+    )
     return {"ok": True, "account": _enrich_account(acc)}
 
 
 @router.post("/accounts/{account_id}/clone-config")
 def clone_config(account_id: int, body: AccountCloneIn, _=Depends(require_user)):
-    if not db.get_account(account_id) or not db.get_account(body.source_account_id):
+    src = db.get_account(body.source_account_id)
+    dst = db.get_account(account_id)
+    if not dst or not src:
         raise HTTPException(404, "源账户或目标账户不存在")
     if int(account_id) == int(body.source_account_id):
         raise HTTPException(400, "源账户与目标账户不能相同")
@@ -283,6 +322,13 @@ def clone_config(account_id: int, body: AccountCloneIn, _=Depends(require_user))
         clone_rules=body.clone_rules,
         clone_blacklist=body.clone_blacklist,
         clone_media_settings=body.clone_media_settings,
+    )
+    logstream.info(
+        "account",
+        f"已将「{src.get('name')}」的配置克隆到「{dst.get('name')}」："
+        f"规则 {copied['rules']} 条 / 路由 {copied['routes']} 条"
+        f" / 黑名单 {copied['blacklist']} 条 / 偏好 {copied['settings']} 项",
+        account_id=int(account_id),
     )
     return {"ok": True, "copied": copied}
 
@@ -303,4 +349,10 @@ def delete_account(account_id: int, _=Depends(require_user)):
             cookie_path.unlink()
         except OSError:
             pass
+    name = str(acc.get("name") or f"工作区#{account_id}")
+    logstream.info(
+        "account",
+        f"已删除工作区「{name}」，该工作区的配置与登录态已清理",
+        account_id=int(account_id),
+    )
     return {"ok": ok, "default_account_id": db.get_default_account_id()}

@@ -115,6 +115,20 @@ def compute_next_runs() -> list[str]:
     return results
 
 
+def _enabled_scheduled_accounts() -> list[int]:
+    """定时模式仅调度开启了本工作区定时分流开关的账户。"""
+    out: list[int] = []
+    for a in (db.list_accounts(True) or []):
+        aid = int(a["id"])
+        if bool(db.get_account_setting(aid, "auto_move_enabled", False)):
+            out.append(aid)
+    return out
+
+
+def _any_auto_move_enabled() -> bool:
+    return bool(_enabled_scheduled_accounts())
+
+
 async def execute_auto_move(
     trigger: str = "scheduled",
     include_ids: list[str] | None = None,
@@ -122,8 +136,12 @@ async def execute_auto_move(
 ) -> dict:
     """按 auto_move_rules 顺序排队执行文件移动整理；定时模式自动跨所有已启用账户并线独立执行。"""
     if account_id is None and trigger == "scheduled":
-        accs = await asyncio.to_thread(db.list_accounts, True)
-        aids = [int(a["id"]) for a in accs] if accs else [1]
+        aids = await asyncio.to_thread(_enabled_scheduled_accounts)
+        if not aids:
+            return {
+                "ok": True, "skipped": True, "total_rules": 0, "total_moved": 0,
+                "accounts": [], "msg": "所有工作区的定时自动归档分流均未开启",
+            }
         if len(aids) > 1:
             results = await asyncio.gather(
                 *(_execute_auto_move_for_account(aid, trigger, include_ids) for aid in aids),
@@ -163,7 +181,7 @@ async def _execute_auto_move_inner(
     def _preflight_cfg():
         return (
             str(db.get_setting("running", False)).lower() == "true",
-            bool(db.get_setting("auto_move_enabled", False)),
+            bool(db.get_account_setting(aid, "auto_move_enabled", False)),
         )
 
     is_running, am_enabled = await asyncio.to_thread(_preflight_cfg)
@@ -172,7 +190,7 @@ async def _execute_auto_move_inner(
         logstream.warn("auto_move", msg)
         return {"ok": False, "msg": msg}
     if not am_enabled:
-        msg = "定时自动归档分流功能未开启，请先打开功能总开关后再执行！"
+        msg = "当前工作区的定时自动归档分流功能未开启，请先打开功能总开关后再执行！"
         logstream.warn("auto_move", msg)
         return {"ok": False, "msg": msg}
     if trigger == "scheduled" and not await asyncio.to_thread(transfer_gate.is_in_schedule_window):
@@ -455,7 +473,7 @@ async def auto_move_loop():
             await asyncio.sleep(30)  # 每 30 秒巡检一次
 
             def _poll_auto_move_state():
-                if not db.get_setting("auto_move_enabled", False):
+                if not _any_auto_move_enabled():
                     return None
                 if str(db.get_setting("running", False)).lower() != "true":
                     return None
