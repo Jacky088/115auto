@@ -12,11 +12,16 @@ _TRIM_CHARS = " \t\r\n\u3000:：,，"
 
 
 def _usage_add() -> str:
-    """/add 用法回复：先列已添加频道，再接命令用法；没有任何频道时只返回用法。"""
-    rows = db.query("SELECT name, sub_only FROM channels ORDER BY id")
+    """/add 用法回复：先列默认工作区已添加频道，再接命令用法；没有任何频道时只返回用法。"""
+    from ...pan115 import manager as pan_mgr
+    aid = pan_mgr.default_account_id()
+    acc = db.get_account(aid)
+    accs = db.list_accounts(enabled_only=False)
+    acc_tag = f"（{acc['name']}）" if (acc and len(accs) > 1) else ""
+    rows = db.query("SELECT name, sub_only FROM channels WHERE account_id=? ORDER BY id", (aid,))
     if not rows:
         return USAGE_ADD
-    lines = [f"📺 已添加频道（{len(rows)}）", ""]
+    lines = [f"📺 已添加频道{acc_tag}（{len(rows)}）", ""]
     for r in rows:
         lines.append(f"· @{r['name']}（{'仅订阅' if r['sub_only'] else '全盘转存'}）")
     lines.append("")
@@ -25,11 +30,16 @@ def _usage_add() -> str:
 
 
 def _submode_text() -> str:
-    """各频道的订阅模式状态（只读展示，网页「账号管理」可调整）。"""
-    rows = db.query("SELECT name, enabled, sub_only FROM channels ORDER BY id")
+    """默认工作区各频道的订阅模式状态（只读展示，网页「账号管理」可调整）。"""
+    from ...pan115 import manager as pan_mgr
+    aid = pan_mgr.default_account_id()
+    acc = db.get_account(aid)
+    accs = db.list_accounts(enabled_only=False)
+    acc_tag = f"（{acc['name']}）" if (acc and len(accs) > 1) else ""
+    rows = db.query("SELECT name, enabled, sub_only FROM channels WHERE account_id=? ORDER BY id", (aid,))
     if not rows:
         return "还没有监控频道，发送 /add <频道名或链接> on|off 添加"
-    lines = ["📺 频道订阅模式", ""]
+    lines = [f"📺 频道订阅模式{acc_tag}", ""]
     for r in rows:
         state = "🟢 全盘转存" if not r["sub_only"] else "🛎 仅订阅"
         if not r["enabled"]:
@@ -50,9 +60,11 @@ def _parse_link_header(text: str) -> tuple[str, str]:
 
 
 def _route_categories() -> list[str]:
-    """「分类 → 目录映射」里的分类名（直发消息可选的分类前缀）。"""
+    """默认工作区「分类 → 目录映射」里的分类名（直发消息可选的分类前缀）。"""
     try:
-        return [str(r["category"]) for r in db.query("SELECT category FROM routes ORDER BY category")]
+        from ...pan115 import manager as pan_mgr
+        aid = pan_mgr.default_account_id()
+        return [str(r["category"]) for r in db.query("SELECT category FROM routes WHERE account_id=? ORDER BY category", (aid,))]
     except Exception:
         return []
 

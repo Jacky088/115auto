@@ -29,11 +29,13 @@ async def add_channel_flow(raw: str) -> str:
         return "频道名过长（最多 64 字符）"
     if not re.fullmatch(r"[0-9A-Za-z_]{1,64}", name):
         return "频道名仅支持字母、数字与下划线（1-64 位）"
-    if db.query("SELECT 1 FROM channels WHERE name=? COLLATE NOCASE", (name,), one=True):
+    from ...pan115 import manager as pan_mgr
+    aid = pan_mgr.default_account_id()
+    if db.query("SELECT 1 FROM channels WHERE account_id=? AND name=? COLLATE NOCASE", (aid, name), one=True):
         # 大小写不敏感查重：@Foo 与 @foo 是同一频道，双链路接入会导致消息重复处理
         # 不限制 type：同一频道若已有 userbot 记录，再加 polling 会导致消息被两条链路重复处理
         return f"频道 @{name} 已存在。订阅模式可在网页「账号管理」按频道开关"
-    n = db.query("SELECT count(*) c FROM channels", one=True)["c"]
+    n = db.query("SELECT count(*) c FROM channels WHERE account_id=?", (aid,), one=True)["c"]
     if n >= 50:
         return "监控频道已达上限 50 个，请先清理不需要的频道"
     from ...tg.validate import check_channel_access
@@ -42,8 +44,8 @@ async def add_channel_flow(raw: str) -> str:
         return f"无法添加 @{name}：{res.get('err') or '频道不可访问，请核对后重试'}"
     title = str(res.get("title") or "")
     sub_only = 1 if mode == "on" else 0
-    db.execute("INSERT INTO channels(type,name,sub_only,created_at) VALUES('polling',?,?,?)",
-               (name, sub_only, time.time()))
+    db.execute("INSERT INTO channels(account_id,type,name,sub_only,created_at) VALUES(?,'polling',?,?,?)",
+               (aid, name, sub_only, time.time()))
     mode_txt = "仅订阅（仅转存命中订阅关键词的内容）" if sub_only else "全盘转存"
     logstream.info("channels",
                    f"已通过 TG 指令添加监控频道 @{name}（{title}，订阅模式：{'开' if sub_only else '关'}，已通过访问校验）")
@@ -53,15 +55,20 @@ async def add_channel_flow(raw: str) -> str:
 
 
 def _handle_sub(args: list[str]) -> str:
-    """/sub 查看订阅；/sub <片名> 走搜索订阅流程（见 sub_search_flow）；/sub del <关键词> 删除。"""
+    """/sub 查看默认工作区订阅；/sub <片名> 走搜索订阅流程；/sub del <关键词> 删除。"""
     from ...core import subscribe as _sub
+    from ...pan115 import manager as pan_mgr
+    aid = pan_mgr.default_account_id()
+    acc = db.get_account(aid)
+    accs = db.list_accounts(enabled_only=False)
+    acc_tag = f"（{acc['name']}）" if (acc and len(accs) > 1) else ""
     if args and args[0].lower() == "del":
         kw = " ".join(args[1:]).strip()
         if not kw:
             return "用法：/sub del <关键词>"
         # 与网页一致的归一化口径：大小写/空格/标点差异也能删到；关键词或别名均可
         target = _sub.normalize(kw)
-        matched = [dict(r) for r in db.query("SELECT * FROM subscriptions")
+        matched = [dict(r) for r in db.query("SELECT * FROM subscriptions WHERE account_id=?", (aid,))
                    if target and target in {_sub.normalize(t) for t in _sub.terms_of(dict(r))}]
         for row in matched:
             db.execute("DELETE FROM subscriptions WHERE id=?", (row["id"],))
@@ -73,10 +80,10 @@ def _handle_sub(args: list[str]) -> str:
         return f"未找到订阅「{kw}」"
     if args:
         return "添加订阅请发送 /sub <片名>，我会搜索 TMDB 返回海报供你点选订阅"
-    rows = db.query("SELECT keyword, enabled, last_ep, last_title FROM subscriptions ORDER BY id")
+    rows = db.query("SELECT keyword, enabled, last_ep, last_title FROM subscriptions WHERE account_id=? ORDER BY id", (aid,))
     if not rows:
         return USAGE_SUB
-    lines = ["🎬 追剧订阅", ""]
+    lines = [f"🎬 追剧订阅{acc_tag}", ""]
     for r in rows:
         ep = f"（{r['last_ep']}）" if r["last_ep"] else ""
         mark = "" if r["enabled"] else "⏸ "
@@ -104,6 +111,8 @@ def _sub_add(name: str, note: str, aliases: list | None = None,
     别名（如 TMDB 原始名）会一并保存，频道帖子用任一名称都能命中。
     """
     from ...core import subscribe as _sub
+    from ...pan115 import manager as pan_mgr
+    aid = pan_mgr.default_account_id()
     name = str(name or "").strip()
     if not name:
         return "片名不能为空"
@@ -111,13 +120,13 @@ def _sub_add(name: str, note: str, aliases: list | None = None,
         return f"片名过长（最多 {_sub.MAX_KEYWORD_LEN} 字符）"
     al = [a for a in (str(x or "").strip() for x in (aliases or []))
           if a and len(a) <= _sub.MAX_KEYWORD_LEN][:_sub.MAX_ALIASES]
-    conflict = _sub.find_conflict(name, al)
+    conflict = _sub.find_conflict(name, al, account_id=aid)
     if conflict:
         return f"订阅「{name}」已存在（与「{conflict['keyword']}」重复）"
     db.execute(
-        "INSERT INTO subscriptions(keyword,note,aliases,tmdb_id,kind,created_at)"
-        " VALUES(?,?,?,?,?,?)",
-        (name, note, json.dumps(al, ensure_ascii=False), tmdb_id,
+        "INSERT INTO subscriptions(account_id,keyword,note,aliases,tmdb_id,kind,created_at)"
+        " VALUES(?,?,?,?,?,?,?)",
+        (aid, name, note, json.dumps(al, ensure_ascii=False), tmdb_id,
          kind if kind in ("tv", "movie") else "", time.time()))
     _sub.invalidate_cache()
     logstream.info("subscribe", f"已通过 TG Bot 搜索订阅: {name}（{note}，别名 {len(al)} 个）")

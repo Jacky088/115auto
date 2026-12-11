@@ -15,8 +15,8 @@ import time
 from .. import database as db
 from ..core import classifier, filters, logstream, transfer_gate
 from ..core.executors import run_ext_thread
-from ..pan115 import client as pan
-from . import jobs
+from ..pan115 import client as pan, manager as pan_mgr
+from . import jobs, queue_guard
 
 MAX_ATTEMPTS = 5
 
@@ -54,6 +54,15 @@ from .queue_guard import (  # noqa: F401
 
 def _process_one(job: dict):
     """同步执行一次转存（跑在线程池）。"""
+    aid = int(job.get("account_id") or 1)
+    tok = pan_mgr.current_account_id.set(aid)
+    try:
+        return _process_one_inner(job, aid)
+    finally:
+        pan_mgr.current_account_id.reset(tok)
+
+
+def _process_one_inner(job: dict, aid: int):
     code, rc = job["share_code"], job["receive_code"]
     target = job["target_dir"]
     kind = job.get("kind", "share")
@@ -153,7 +162,11 @@ def _process_one(job: dict):
             logstream.warn("transfer", f"追更预检目标目录失败（本次全量提交，宁多勿漏）: {e}")
         existing_n = {_norm_filename(n) for n in existing}
         try:
-            org_recs = db.query("SELECT orig_name, dest_name FROM organized_records WHERE undone=0 ORDER BY id DESC LIMIT 800")
+            _aid = pan_mgr.resolve_account_id(job.get("account_id"))
+            org_recs = db.query(
+                "SELECT orig_name, dest_name FROM organized_records WHERE account_id=? AND undone=0 ORDER BY id DESC LIMIT 800",
+                (_aid,),
+            )
             for rr in org_recs:
                 on_n = _norm_filename(rr["orig_name"])
                 dn_n = _norm_filename(rr["dest_name"])
@@ -330,8 +343,8 @@ def _process_one(job: dict):
                        f"任务 #{job['id']} 已不在 running 状态，忽略本次迟到成功回写（防重复计额）")
         return
     _invalidate_dir_cache(cid)
-    db.quota_incr()
-    pan.note_115_ok()  # 完整成功：风控退避逐级恢复
+    db.quota_incr(aid)
+    pan.note_115_ok(account_id=aid)  # 完整成功：风控退避逐级恢复
     logstream.info("transfer",
                    f"转存成功: {title[:50]} → {target}（{file_total} 个文件, "
                    f"{snap['total_size'] / (1 << 30):.2f} GB）")
@@ -354,13 +367,14 @@ def _fail(job: dict, err: str):
     # 空间不足：账号级环境问题，重试必然继续失败。本条标 skipped（可恢复）不重试，
     # 同时挂起整个队列，等空间恢复后自动继续，避免后续任务被逐条打成 failed。
     if _is_space_error(err):
+        job_aid = int(job.get("account_id") or 1)
         db.execute("UPDATE transfers SET status='skipped', attempts=?, error=?"
                    " WHERE id=? AND status='running'",
                    (attempts, f"SPACE_FULL: {err}"[:500], job["id"]))
-        db.set_setting("space_blocked", True)
-        db.set_setting("space_blocked_reason", str(err)[:200])
+        db.set_account_setting(job_aid, "space_blocked", True)
+        db.set_account_setting(job_aid, "space_blocked_reason", str(err)[:200])
         from . import queue_guard
-        queue_guard.invalidate_space_probe(blocked=True, reason=str(err)[:200])
+        queue_guard.invalidate_space_probe(blocked=True, reason=str(err)[:200], account_id=job_aid)
         logstream.warn("transfer",
                        f"分享 {job['share_code']} 因 115 空间不足跳过（不重试），"
                        "转存队列已暂停，等待空间恢复")
@@ -370,7 +384,7 @@ def _fail(job: dict, err: str):
              or job["share_code"]), job.get("category", ""), job.get("channel", ""),
             "115 空间不足",
             retry_info="💡 本条不重试，已标记「跳过」；转存队列已自动暂停，清理空间后会恢复")
-        jobs.check_space_alert("转存时 115 返回空间不足")
+        jobs.check_space_alert("转存时 115 返回空间不足", account_id=job_aid)
         return
     if attempts >= MAX_ATTEMPTS:
         db.execute("UPDATE transfers SET status='failed', attempts=?, error=? WHERE id=?"
@@ -401,24 +415,47 @@ def _retry_scan():
                (time.time(),))
 
 
-def _fetch_next():
-    """领取下一个转存任务：优先级高的先跑（向前补全 priority=1，优先消耗每日额度），
-    同级按入队先后（FIFO）。
+def _eligible_account_clauses() -> tuple[str, list]:
+    """构建当前可领取任务的账户过滤条件（跳过风控冷却、满额或独占整理中的账户）。"""
+    accs = db.list_accounts(enabled_only=True) if getattr(db, "_conn", None) is not None else []
+    if not accs:
+        accs = [{"id": 1}]
+    clauses: list[str] = []
+    params: list = []
+    for a in accs:
+        aid = int(a["id"])
+        if bool(db.get_account_setting(aid, "space_blocked", False)):
+            continue
+        if pan.risk_cooldown_remaining(account_id=aid) > 0:
+            continue
+        limit = max(1, int(float(db.get_account_setting(aid, "daily_limit", 50) or 50)))
+        if limit > 0 and db.quota_today(aid) >= limit:
+            continue
+        cutoff = transfer_gate.drain_cutoff(account_id=aid)
+        if transfer_gate.is_exclusive_busy(account_id=aid) and not transfer_gate.is_draining(account_id=aid):
+            continue
+        if cutoff:
+            clauses.append("(account_id=? AND id<=?)")
+            params.extend([aid, cutoff])
+        else:
+            clauses.append("account_id=?")
+            params.append(aid)
+    if not clauses:
+        return "1=0", []
+    return "(" + " OR ".join(clauses) + ")", params
 
-    排空/独占期仅领取水线之前的任务：水线之后（排空开始后 TG 新入库）的任务
-    留在队列里等待整理/刮削结束再继续——否则新任务会在排空期被继续消费，
-    既虚耗每日额度又拉长独占等待（与 transfer_gate.get_drain_status 口径一致）。
-    """
+
+def _fetch_next():
+    """领取下一个转存任务：优先级高的先跑，跨账户自动跳过冷却/满额/独占中的账户。"""
     _retry_scan()
-    cutoff = transfer_gate.drain_cutoff()
-    if cutoff:
-        return db.query(
-            "SELECT * FROM transfers WHERE status='queued'"
-            " AND (next_retry_at IS NULL OR next_retry_at<=?) AND id<=?"
-            " ORDER BY priority DESC, id ASC LIMIT 1", (time.time(), cutoff), one=True)
+    acc_sql, acc_params = _eligible_account_clauses()
     return db.query(
-        "SELECT * FROM transfers WHERE status='queued' AND (next_retry_at IS NULL OR next_retry_at<=?)"
-        " ORDER BY priority DESC, id ASC LIMIT 1", (time.time(),), one=True)
+        f"SELECT * FROM transfers WHERE status='queued' AND {acc_sql}"
+        " AND (next_retry_at IS NULL OR next_retry_at<=?)"
+        " ORDER BY priority DESC, id ASC LIMIT 1",
+        (*acc_params, time.time()),
+        one=True,
+    )
 
 
 async def _heartbeat(job_id: int):
@@ -445,13 +482,27 @@ def _poll_worker_gates():
     sched_on = bool(db.get_setting("schedule_enabled", False))
     in_win = _in_schedule_window()
     jitter_min = int(float(db.get_setting("schedule_jitter_min", 5) or 0))
-    limit = max(1, int(_num_setting("daily_limit", 50)))
-    quota = db.quota_today() if limit > 0 else 0
+    accs = db.list_accounts(enabled_only=True) if getattr(db, "_conn", None) is not None else [{"id": 1}]
+    if not accs:
+        accs = [{"id": 1}]
+    all_quota_full = True
+    min_limit = 50
+    max_quota = 0
+    for a in accs:
+        aid = int(a["id"])
+        lim = max(1, int(float(db.get_account_setting(aid, "daily_limit", 50) or 50)))
+        q = db.quota_today(aid) if lim > 0 else 0
+        min_limit = lim
+        max_quota = max(max_quota, q)
+        if lim <= 0 or q < lim:
+            all_quota_full = False
+    limit = min_limit
+    quota = min_limit if all_quota_full else 0
     waiting = (
         db.query("SELECT count(*) c FROM transfers WHERE status='queued'", one=True)["c"]
-        if (limit > 0 and quota >= limit) else 0
+        if all_quota_full else 0
     )
-    space_blocked, space_reason = _space_gate()
+    space_blocked, space_reason = queue_guard.poll_all_space_gates(accs)
     return (running, paused, sched_on, in_win, jitter_min, limit, quota, waiting,
             space_blocked, space_reason)
 
@@ -539,14 +590,13 @@ async def queue_worker():
     last_schedule_active = False
     # 启动时清掉上次进程遗留的挂起标记：门闸会在首轮重新探测，避免误显示「空间不足」
     # （协程内不直调同步 SQLite，与同文件其它位置口径一致，避免全局锁竞争时阻塞事件循环）
-    if await asyncio.to_thread(db.get_setting, "space_blocked", False):
-        await asyncio.to_thread(db.set_setting, "space_blocked", False)
-        await asyncio.to_thread(db.set_setting, "space_blocked_reason", "")
+    await asyncio.to_thread(queue_guard.clear_all_space_blocked)
     while True:
         try:
             mark_worker_alive()
-            # 互斥门闸：若文件整理正在运行，暂停转存并在此挂起等待整理完成
-            await transfer_gate.wait_transfer_worker_allowed()
+            accs = await asyncio.to_thread(db.list_accounts, True)
+            aids = [int(a["id"]) for a in accs] if accs else [1]
+            await transfer_gate.wait_any_worker_allowed(aids)
 
             try:
                 # 走 115 专用线程池：门禁轮询内含真实空间请求（内层 8s 上限），
@@ -584,24 +634,21 @@ async def queue_worker():
             if space_blocked:
                 if not space_logged:
                     logstream.warn("transfer",
-                                   f"115 空间告急（{space_reason}），转存队列已自动暂停；"
+                                   f"所有启用工作区 115 空间告急（{space_reason}），转存队列已自动暂停；"
                                    "任务保留在队列，清理空间后自动恢复")
-                    await asyncio.to_thread(db.set_setting, "space_blocked", True)
-                    await asyncio.to_thread(db.set_setting, "space_blocked_reason", space_reason)
-                    await run_ext_thread(jobs.check_space_alert,
-                                         f"转存队列已暂停（{space_reason}）")
+                    for _aid in aids:
+                        await run_ext_thread(
+                            jobs.check_space_alert,
+                            f"转存队列已暂停（{space_reason}）",
+                            account_id=_aid,
+                        )
                     space_logged = True
                 await asyncio.sleep(60)
                 continue
             if space_logged:
                 logstream.info("transfer", "115 空间已恢复，转存队列自动继续")
                 space_logged = False
-                await asyncio.to_thread(db.set_setting, "space_blocked", False)
-                await asyncio.to_thread(db.set_setting, "space_blocked_reason", "")
                 await run_ext_thread(jobs.notify, "✅ 115 空间已恢复，转存队列自动继续。")
-            elif await asyncio.to_thread(lambda: bool(db.get_setting("space_blocked", False))):
-                await asyncio.to_thread(db.set_setting, "space_blocked", False)
-                await asyncio.to_thread(db.set_setting, "space_blocked_reason", "")
 
             # 定时计划窗口检查
             if not in_win:
@@ -614,9 +661,12 @@ async def queue_worker():
                 continue
             schedule_logged = False
 
-            # 115 风控指数冷却期等待：避免在风控期内继续撞接口加重限制
-            cd_rem = pan.risk_cooldown_remaining()
-            if cd_rem > 0:
+            # 115 风控指数冷却期等待：仅当全部启用账户都在冷却期时才整体休眠
+            accs = await asyncio.to_thread(db.list_accounts, True)
+            aids = [int(a["id"]) for a in accs] if accs else [1]
+            cds = [pan.risk_cooldown_remaining(account_id=aid) for aid in aids]
+            if cds and all(c > 0 for c in cds):
+                cd_rem = min(cds)
                 step_wait = min(10, cd_rem)
                 mark_worker_sleeping(step_wait)
                 await asyncio.sleep(step_wait)
@@ -646,7 +696,7 @@ async def queue_worker():
                 continue
 
             # 领取任务前再次确认互斥门闸
-            await transfer_gate.wait_transfer_worker_allowed()
+            await transfer_gate.wait_any_worker_allowed(aids)
             claimed = await asyncio.to_thread(_claim_next_job)
             if claimed is None:
                 await asyncio.sleep(5)
@@ -658,9 +708,10 @@ async def queue_worker():
                 await asyncio.sleep(0.5)
                 continue
             job = claimed
+            job_aid = int(job.get("account_id") or 1)
 
             # cookie 检查（不消耗重试次数：长时间失效不应把排队任务打成 failed）
-            st = await pan.run_pan_thread(pan.check_login)
+            st = await pan.run_pan_thread(pan.check_login, account_id=job_aid)
             if not st.get("ok"):
                 is_net_err = st.get("ok") is None
                 err_prefix = "115 网络异常，暂无法确认 Cookie 状态" if is_net_err else "115 未登录或 Cookie 失效"
@@ -671,14 +722,14 @@ async def queue_worker():
                     " WHERE id=? AND status='running'",
                     (err[:500], time.time() + 60, job["id"]),
                 )
-                logstream.warn("transfer", f"{err_prefix}，任务 #{job['id']} 暂缓 60 秒（不计入重试次数）")
-                await asyncio.sleep(60)
+                logstream.warn("transfer", f"{err_prefix}（账户 #{job_aid}），任务 #{job['id']} 暂缓 60 秒（不计入重试次数）")
+                await asyncio.sleep(2 if len(aids) > 1 else 60)
                 continue
 
             # 长任务心跳：转存在线程池中运行且无法取消，心跳确保 running_at 持续刷新，
             # 避免看门狗把仍在正常推进的大分享误判为卡死并重排（进而重复转存）
             hb = asyncio.create_task(_heartbeat(job["id"]))
-            transfer_gate.mark_transfer_active(True)
+            transfer_gate.mark_transfer_active(True, account_id=job_aid)
             try:
                 await pan.run_pan_thread(_process_one, job)
                 consecutive_fails = 0
@@ -710,7 +761,7 @@ async def queue_worker():
                     (job["attempts"] + 1, str(e)[:500], job["id"]),
                 )
                 logstream.error("transfer", f"任务永久失败: {str(e)}")
-                pan.note_115_error(str(e))
+                pan.note_115_error(str(e), account_id=job_aid)
                 await run_ext_thread(
                     jobs.notify_failure, job.get("kind", "share"),
                     classifier.headline(job.get("title", "")) or job.get("title", ""),
@@ -720,7 +771,7 @@ async def queue_worker():
             except Exception as e:
                 consecutive_fails += 1
                 consecutive_success = 0
-                pan.note_115_error(str(e))
+                pan.note_115_error(str(e), account_id=job_aid)
                 await asyncio.to_thread(_fail, job, str(e))
                 if consecutive_fails >= 5:
                     logstream.error("transfer", "连续失败 5 次，暂停转存 30 分钟")
@@ -729,7 +780,7 @@ async def queue_worker():
                     mark_worker_alive()
                     consecutive_fails = 0
             finally:
-                transfer_gate.mark_transfer_active(False)
+                transfer_gate.mark_transfer_active(False, account_id=job_aid)
                 hb.cancel()
                 mark_worker_alive()
 

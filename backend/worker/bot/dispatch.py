@@ -79,16 +79,22 @@ async def register_bot_menu(client: httpx.AsyncClient, token: str) -> None:
 
 
 def _archive_status() -> str:
-    """/archive：定时自动归档分流状态一览。"""
+    """/archive：定时自动归档分流状态一览（默认工作区）。"""
     from ...core import transfer_gate
+    from ...pan115 import manager as pan_mgr
+    aid = pan_mgr.default_account_id()
+    acc = db.get_account(aid)
+    accs = db.list_accounts(enabled_only=False)
+    acc_tag = f"（{acc['name']}）" if (acc and len(accs) > 1) else ""
     on = bool(db.get_setting("auto_move_enabled", False))
-    gate = transfer_gate.get_exclusive_status()
+    gate = transfer_gate.get_exclusive_status(account_id=aid)
     gate_line = "空闲" if not gate.get("busy") else f"{gate.get('mode_label', '任务')}执行中"
-    lines = ["📦 定时自动归档分流", "",
+    lines = [f"📦 定时自动归档分流{acc_tag}", "",
              f"• 功能：{'已开启' if on else '未开启'}｜门闸：{gate_line}"]
     if on:
         lr = db.query("SELECT source_dir, last_run_at, last_moved_count FROM auto_move_rules"
-                      " WHERE last_run_at IS NOT NULL ORDER BY last_run_at DESC LIMIT 1", one=True)
+                      " WHERE account_id=? AND last_run_at IS NOT NULL ORDER BY last_run_at DESC LIMIT 1",
+                      (aid,), one=True)
         if lr:
             t = time.strftime("%m-%d %H:%M", time.localtime(lr["last_run_at"]))
             lines.append(f"• 上次执行：{t} · 移动 {lr['last_moved_count']} 个文件（{lr['source_dir']}）")
@@ -118,11 +124,11 @@ def _system_start() -> str:
 
 
 def _system_stop() -> str:
-    """/stop：停止系统（与网页停止完全一致：归档功能联动关闭）。"""
+    """/stop：停止系统（与网页停止完全一致：配置与功能开关保留，定时调度暂停）。"""
     from ...api.manage import system_stop
     system_stop()
     logstream.warn("system", "⏹ 已通过 TG 指令停止系统（/stop）")
-    return "⏹ 系统已停止（归档功能已联动关闭）。发送 /start 可重新启动"
+    return "⏹ 系统已停止（配置与功能开关已保留，定时调度暂停）。发送 /start 可重新启动"
 
 
 def _menu_keyboard() -> dict:
@@ -147,19 +153,25 @@ def _handle_command(text: str, chat_id: str) -> str:
     cmd = parts[0].lower().split("@")[0]
     args = parts[1:]
     if cmd == "/status":
-        queued = db.query("SELECT count(*) c FROM transfers WHERE status='queued'", one=True)["c"]
-        today_s = db.query("SELECT count(*) c FROM transfers WHERE status='success' AND created_at>?",
-                           (time.time() - 86400,), one=True)["c"]
-        today_f = db.query("SELECT count(*) c FROM transfers WHERE status IN ('failed','blocked')"
-                           " AND created_at>?", (time.time() - 86400,), one=True)["c"]
-        quota = db.quota_today()
-        limit = db.get_setting("daily_limit", 50)
+        from ...pan115 import manager as pan_mgr
+        aid = pan_mgr.default_account_id()
+        acc = db.get_account(aid)
+        accs = db.list_accounts(enabled_only=False)
+        acc_tag = f"（{acc['name']}）" if (acc and len(accs) > 1) else ""
+        queued = db.query("SELECT count(*) c FROM transfers WHERE account_id=? AND status='queued'", (aid,), one=True)["c"]
+        today_s = db.query("SELECT count(*) c FROM transfers WHERE account_id=? AND status='success' AND created_at>?",
+                           (aid, time.time() - 86400), one=True)["c"]
+        today_f = db.query("SELECT count(*) c FROM transfers WHERE account_id=? AND status IN ('failed','blocked')"
+                           " AND created_at>?", (aid, time.time() - 86400), one=True)["c"]
+        quota = db.quota_today(aid)
+        limit = db.get_account_setting(aid, "daily_limit", 50)
         paused = db.get_setting("paused", False)
         space_line = ""
-        if db.get_setting("cookie_ok", None):
+        if db.get_account_setting(aid, "cookie_ok", None):
             try:
                 from ...pan115 import client as pan
-                sp = pan.space_info()
+                with pan_mgr.account_scope(aid):
+                    sp = pan.space_info()
                 space_line = (f"\n💾 115 空间：已用 {_tb(sp['use'])}/{_tb(sp['total'])}"
                               f"（{sp['ratio']}%）· 剩余 {_tb(sp.get('free', 0))}")
             except Exception:
@@ -167,20 +179,25 @@ def _handle_command(text: str, chat_id: str) -> str:
         running = db.get_setting("running", False)
         state_line = ("▶ 运行中" if running and not paused
                       else "⏸ 已暂停" if paused else "⏹ 未启动（发送 /start 或到网页顶栏「开始运行」启动）")
-        return (f"📊 运行状态\n\n{state_line}\n"
+        return (f"📊 运行状态{acc_tag}\n\n{state_line}\n"
                 f"📥 队列：{queued} 个待转存\n"
                 f"✅ 近 24 小时成功：{today_s}｜❌ 失败/拦截：{today_f}\n"
                 f"📈 每日限额：{quota}/{limit}{space_line}")
     if cmd == "/add":
         return _usage_add()
     if cmd == "/ls":
+        from ...pan115 import manager as pan_mgr
+        aid = pan_mgr.default_account_id()
+        acc = db.get_account(aid)
+        accs = db.list_accounts(enabled_only=False)
+        acc_tag = f"（{acc['name']}）" if (acc and len(accs) > 1) else ""
         rows = db.query("SELECT title, status, kind, increment, target_dir, created_at FROM transfers"
-                        " ORDER BY id DESC LIMIT 5")
+                        " WHERE account_id=? ORDER BY id DESC LIMIT 5", (aid,))
         if not rows:
-            return "暂无转存记录"
+            return f"暂无转存记录{acc_tag}"
         label = {"success": "✅", "failed": "❌", "blocked": "⛔", "queued": "⏳",
                  "running": "🔄", "skipped": "⏭", "duplicate": "🔁", "submitted": "☁️"}
-        lines = ["🕘 最近转存", ""]
+        lines = [f"🕘 最近转存{acc_tag}", ""]
         for r in rows:
             title = (r["title"] or "-")[:40]
             mark = label.get(r["status"], "·")
@@ -197,15 +214,16 @@ def _handle_command(text: str, chat_id: str) -> str:
     if cmd == "/start":
         return _system_start()
     if cmd == "/stop":
-        return "⚠️ 将停止系统运行：暂停监听与转存，归档功能联动关闭。确认请点按钮，或直接忽略"
+        return "⚠️ 将停止系统运行：暂停监听、转存与定时调度（各功能开关配置保留）。确认请点按钮，或直接忽略"
     if cmd == "/retry":
         n = db.execute(
             "UPDATE transfers SET status='queued', attempts=0, error='', next_retry_at=NULL"
             " WHERE status='failed'"
             " AND id=(SELECT MAX(id) FROM transfers t2"
-            "         WHERE t2.share_code=transfers.share_code AND t2.status='failed')"
-            " AND share_code NOT IN (SELECT share_code FROM transfers"
-            "                         WHERE status IN ('queued','running','submitted'))")
+            "         WHERE t2.account_id=transfers.account_id AND t2.share_code=transfers.share_code AND t2.status='failed')"
+            " AND NOT EXISTS (SELECT 1 FROM transfers t3"
+            "                 WHERE t3.account_id=transfers.account_id AND t3.share_code=transfers.share_code"
+            "                 AND t3.status IN ('queued','running','submitted'))")
         logstream.info("transfer", f"已通过 TG 指令重试 {n} 个失败任务（/retry）")
         return f"🔄 已重试 {n} 个失败任务" if n else "当前没有失败任务"
     if cmd == "/help":
@@ -222,7 +240,7 @@ def _handle_callback(data: str) -> tuple[str, dict]:
         running = str(db.get_setting("running", False)).lower() == "true"
         if not running:
             return _system_start(), _menu_keyboard()
-        return "⚠️ 确认停止系统？（监听与转存暂停，归档功能联动关闭）", {
+        return "⚠️ 确认停止系统？（暂停监听、转存与定时调度，功能开关配置保留）", {
             "inline_keyboard": [
                 [{"text": "⏹ 确认停止", "callback_data": "s:stopgo"}],
                 [{"text": "❌ 取消", "callback_data": "c:status"}],
@@ -329,7 +347,7 @@ async def bot_command_loop():
                                     pass
                                 continue
                             cb_raw = str(cq.get("data") or "")
-                            if cb_raw.startswith("sc"):
+                            if cb_raw.startswith(("m:", "sc")):
                                 await _handle_scrape_callback(client, token, chat_id, cq)
                                 continue
                             try:  # 先应答回调，去掉按钮上的加载动画

@@ -51,10 +51,16 @@ async def _handle_scrape_callback(client, token: str, chat_id: str, cq: dict) ->
         if not res.get("ok"):
             await _answer_scrape_cq(client, token, cq_id, res.get("msg") or "操作失败", show_alert=True)
             return
-        c_res = await asyncio.to_thread(media_worker.commit_staged_tasks, [tid], "", "tg")
-        media_worker.schedule_commit_runner_if_idle()
+        task_row = res.get("task") or {}
+        task_aid = task_row.get("account_id")
+        c_res = await asyncio.to_thread(
+            media_worker.commit_staged_tasks, [tid], "", "tg", account_id=task_aid,
+        )
+        media_worker.schedule_commit_runner_if_idle(account_id=task_aid)
         cand = res.get("selected") or {}
-        label = f"《{cand.get('title') or ''}》" + (f" ({cand.get('year')})" if cand.get("year") else "")
+        sel_title = task_row.get("selected_title") or cand.get("title") or ""
+        sel_year = task_row.get("selected_year") or cand.get("year") or ""
+        label = f"《{sel_title}》" + (f" ({sel_year})" if sel_year else "")
         note = "✅ 已确认并提交刮削队列" if c_res.get("ok") else "✅ 已暂存选择（请稍后在网页提交）"
         await _answer_scrape_cq(client, token, cq_id, f"{note}：{label}")
         await _edit_card(client, token, chat_id, msg_id, f"{note}：#{tid} {label}")
@@ -78,11 +84,11 @@ async def _handle_scrape_callback(client, token: str, chat_id: str, cq: dict) ->
         client,
         token,
         cq_id,
-        "刮削确认与提交队列已调整为统一在网页「整理刮削 → 待确认列表」操作",
+        "请直接点击卡片上的候选按钮确认，或前往网页「媒体中心 → 媒体刮削 → 待确认」操作",
         show_alert=True,
     )
 
 
 def _handle_scid_command(text: str = "") -> str:
-    """`/scid` 指令已下线：提示用户前往网页端「整理刮削 → 待确认列表」选片并提交队列，或点击推送卡片按钮操作。"""
-    return "ℹ️ 请直接点击刮削待确认推送卡片上的候选按钮完成快捷确认，或前往网页端「整理刮削 → 待确认列表」选片并点击「提交队列」。"
+    """`/scid` 指令已下线：提示用户前往网页端「媒体中心 → 媒体刮削 → 待确认」选片并提交队列，或点击推送卡片按钮操作。"""
+    return "ℹ️ 请直接点击刮削待确认推送卡片上的候选按钮完成快捷确认，或前往网页端「媒体中心 → 媒体刮削 → 待确认」选片并点击「提交队列」。"

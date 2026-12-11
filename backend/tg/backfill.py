@@ -52,11 +52,12 @@ def _daily_backfill_budget() -> int:
     return max(40, limit * 2)
 
 
-def _remember_message(name: str, m: dict, text: str | None = None):
+def _remember_message(name: str, m: dict, text: str | None = None, account_id: int | None = None):
     """写入 messages 表（去重）。用于无文本消息与解析失败的消息，避免重复处理。"""
+    aid = int(account_id) if account_id is not None else 1
     db.execute(
-        "INSERT OR IGNORE INTO messages(channel,message_id,text,processed_at) VALUES(?,?,?,?)",
-        (name, m["id"], (text if text is not None else (m.get("text") or ""))[:2000], time.time()))
+        "INSERT OR IGNORE INTO messages(account_id,channel,message_id,text,processed_at) VALUES(?,?,?,?,?)",
+        (aid, name, m["id"], (text if text is not None else (m.get("text") or ""))[:2000], time.time()))
 
 
 async def backfill_channel(client: httpx.AsyncClient, ch: dict, newest_min_id: int) -> bool:
@@ -147,8 +148,8 @@ async def backfill_channel(client: httpx.AsyncClient, ch: dict, newest_min_id: i
                 remember(m["id"] + 1)
                 return partial(m["id"] + 1)
             exists = await asyncio.to_thread(
-                db.query, "SELECT 1 FROM messages WHERE channel=? AND message_id=?",
-                (name, m["id"]), True)
+                db.query, "SELECT 1 FROM messages WHERE account_id=? AND channel=? AND message_id=?",
+                (int(ch.get("account_id") or 1), name, m["id"]), True)
             if exists:
                 continue
             if m.get("text") or m.get("buttons"):
@@ -158,13 +159,14 @@ async def backfill_channel(client: httpx.AsyncClient, ch: dict, newest_min_id: i
                         from ..core import pipeline
                         # 与 polling/userbot 一致：管道含多条 DB 读写，放线程池防阻塞事件循环
                         await asyncio.to_thread(
-                            pipeline.process_message, name, m["id"], full_text)
+                            pipeline.process_message, name, m["id"], full_text,
+                            account_id=int(ch.get("account_id") or 1))
                     else:
-                        await asyncio.to_thread(_remember_message, name, m)
+                        await asyncio.to_thread(_remember_message, name, m, account_id=int(ch.get("account_id") or 1))
                 except Exception as e:
                     logstream.error("backfill", f"[{name}] 补漏消息 {m['id']} 处理失败（本轮跳过，不标记已处理）: {e}")
             else:
-                await asyncio.to_thread(_remember_message, name, m)
+                await asyncio.to_thread(_remember_message, name, m, account_id=int(ch.get("account_id") or 1))
             processed += 1
 
         before = min(ids)

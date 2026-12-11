@@ -177,19 +177,21 @@ def _path_clause(prefix: str, include_subdirs: bool = True) -> tuple[str, tuple]
 def dedupe_groups(root_path: str, min_bytes: int = 0, include_subdirs: bool = True,
                   max_groups: int = 2000, max_items: int = 500) -> list[dict]:
     """在索引里按 sha1 分组找重复（仅同 sha1 且非空参与），不把全盘文件读进内存。"""
+    from ..pan115 import manager as _pan_mgr
+    aid = _pan_mgr.resolve_account_id(None)
     clause, params = _path_clause(root_path, include_subdirs)
     rows = db.query(
         f"SELECT sha1, COUNT(*) c, MIN(size) msize FROM scan_entries "
-        f"WHERE is_dir=0 AND gone_at IS NULL AND sha1!='' AND size>=? AND {clause} "
+        f"WHERE account_id=? AND is_dir=0 AND gone_at IS NULL AND sha1!='' AND size>=? AND {clause} "
         f"GROUP BY sha1 HAVING c>1 ORDER BY (msize*(c-1)) DESC LIMIT ?",
-        (int(min_bytes), *params, int(max_groups)))
+        (aid, int(min_bytes), *params, int(max_groups)))
     groups: list[dict] = []
     for r in rows:
         items = db.query(
             f"SELECT file_id,name,path,size,sha1 FROM scan_entries "
-            f"WHERE is_dir=0 AND gone_at IS NULL AND sha1=? AND size>=? AND {clause} "
+            f"WHERE account_id=? AND is_dir=0 AND gone_at IS NULL AND sha1=? AND size>=? AND {clause} "
             f"ORDER BY path ASC, file_id ASC LIMIT ?",
-            (r["sha1"], int(min_bytes), *params, int(max_items)))
+            (aid, r["sha1"], int(min_bytes), *params, int(max_items)))
         if len(items) < 2:
             continue
         group_items = [{
@@ -212,13 +214,15 @@ def dedupe_groups(root_path: str, min_bytes: int = 0, include_subdirs: bool = Tr
 
 def dedupe_subtree_stats(root_path: str, min_bytes: int = 0,
                          include_subdirs: bool = True) -> dict:
+    from ..pan115 import manager as _pan_mgr
+    aid = _pan_mgr.resolve_account_id(None)
     clause, params = _path_clause(root_path, include_subdirs)
     row = db.query(
         f"SELECT COUNT(*) c, "
         f"SUM(CASE WHEN sha1='' THEN 1 ELSE 0 END) no_sha1, "
         f"SUM(CASE WHEN sha1!='' AND size<? THEN 1 ELSE 0 END) small "
-        f"FROM scan_entries WHERE is_dir=0 AND gone_at IS NULL AND {clause}",
-        (int(min_bytes), *params), one=True)
+        f"FROM scan_entries WHERE account_id=? AND is_dir=0 AND gone_at IS NULL AND {clause}",
+        (int(min_bytes), aid, *params), one=True)
     return {
         "scanned": int(row["c"] or 0),
         "no_sha1": int(row["no_sha1"] or 0),

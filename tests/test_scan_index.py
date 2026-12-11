@@ -186,3 +186,26 @@ def test_early_stop_keeps_unseen_entries(monkeypatch):
     assert old and old["gone_at"] is None
     new = db.query("SELECT gone_at FROM scan_entries WHERE cid=20 AND file_id='new1'", one=True)
     assert new and new["gone_at"] is None
+
+
+def test_dirty_dir_forces_full_rescan_and_marks_gone(monkeypatch):
+    """dirty=1 时必须清空 known_ids 全量重扫并软删已不在盘上的条目。"""
+    import time
+    db.execute("INSERT INTO scan_dirs(cid,path,last_scan_at,dirty) VALUES(30,'/剧集',?,1)", (time.time(),))
+    db.execute(
+        "INSERT INTO scan_entries(cid,file_id,name,is_dir,path,seen_at) VALUES(30,'gone1','deleted.mkv',0,'/剧集',1)"
+    )
+    seen_known_args = []
+
+    def fake_list(cid, limit=2000, known_ids=None, state=None, before_request=None):
+        seen_known_args.append(set(known_ids or ()))
+        if state is not None:
+            state.update({"complete": True, "early_stopped": False, "requests": 1})
+        return [_file("live1", "live.mkv")]
+
+    monkeypatch.setattr(scan_index.client, "list_entries", fake_list)
+    res = scan_index.list_dir_cached(30, "/剧集", scan_index.ScanContext("test"))
+    assert seen_known_args == [set()]
+    assert [e["id"] for e in res] == ["live1"]
+    gone_row = db.query("SELECT gone_at FROM scan_entries WHERE cid=30 AND file_id='gone1'", one=True)
+    assert gone_row and gone_row["gone_at"] is not None

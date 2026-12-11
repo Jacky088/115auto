@@ -23,6 +23,7 @@ import uuid
 
 from .. import database as db
 from ..core import logstream, transfer_gate
+from ..pan115 import manager as _pan_mgr
 from ..pan115 import client
 
 SCAN_DIR_TTL = 600.0          # 目录索引有效期（秒）：期内且未变脏直接读索引，0 请求
@@ -180,13 +181,18 @@ def start_job(kind: str, runner) -> dict:
     if cd > 0:
         return {"ok": False, "msg": f"115 风控冷却中，请 {cd} 秒后再试"}
     if transfer_gate.is_exclusive_busy():
-        mode = transfer_gate.get_active_mode()
-        return {"ok": False, "msg": f"当前有互斥写任务（{mode}）正在执行，写任务优先，"
+        mode_label = transfer_gate.get_active_mode_label()
+        return {"ok": False, "msg": f"当前有互斥写任务（{mode_label}）正在执行，写任务优先，"
                                      f"请待整理/转存结束后再扫描"}
     with _JOBS_LOCK:
         cur = _JOBS.get(_ACTIVE_JOB_ID or "")
         if cur and cur["state"] == "running":
-            return {"ok": False, "msg": f"已有扫描任务正在执行（{cur['kind']}），"
+            kind_label = {
+                "organize_preview": "目录整理预览",
+                "dedupe_preview": "重复清理预览",
+                "auto_move_preview": "自动归档预览",
+            }.get(cur["kind"], "目录扫描")
+            return {"ok": False, "msg": f"已有「{kind_label}」扫描任务正在执行，"
                                          f"请等待结束或先取消"}
         job_id = uuid.uuid4().hex[:12]
         ctx = ScanContext(kind)
@@ -302,17 +308,20 @@ def cancel_job(job_id: str) -> dict:
 
 # ---------------- 索引读写 ----------------
 
-def _entry_row(e: dict, cid: int, path: str) -> tuple:
+def _entry_row(e: dict, cid: int, path: str, aid: int | None = None) -> tuple:
+    account_id = _pan_mgr.resolve_account_id(aid)
     name = str(e.get("name") or "")
     full = f"{path.rstrip('/')}/{name}"
     return (
-        cid, str(e.get("id") or ""), name, 1 if e.get("is_dir") else 0,
+        account_id, cid, str(e.get("id") or ""), name, 1 if e.get("is_dir") else 0,
         int(e.get("size") or 0), str(e.get("sha1") or ""), str(cid), full,
         float(e.get("uptime") or 0), time.time(),
     )
 
 
-def _persist_entries(cid: int, path: str, entries: list[dict], mark_gone: bool = True) -> int:
+def _persist_entries(cid: int, path: str, entries: list[dict], mark_gone: bool = True,
+                     account_id: int | None = None) -> int:
+    aid = _pan_mgr.resolve_account_id(account_id)
     now = time.time()
     with db.transaction() as conn:
         for e in entries:
@@ -321,39 +330,42 @@ def _persist_entries(cid: int, path: str, entries: list[dict], mark_gone: bool =
             if not fid or not name:
                 continue
             conn.execute(
-                "INSERT INTO scan_entries(cid,file_id,name,is_dir,size,sha1,parent_cid,path,"
-                "uptime,seen_at,gone_at) VALUES(?,?,?,?,?,?,?,?,?,?,NULL) "
-                "ON CONFLICT(cid,file_id) DO UPDATE SET name=excluded.name,"
+                "INSERT INTO scan_entries(account_id,cid,file_id,name,is_dir,size,sha1,parent_cid,path,"
+                "uptime,seen_at,gone_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL) "
+                "ON CONFLICT(account_id,cid,file_id) DO UPDATE SET name=excluded.name,"
                 "is_dir=excluded.is_dir,size=excluded.size,sha1=excluded.sha1,"
                 "parent_cid=excluded.parent_cid,path=excluded.path,"
                 "uptime=excluded.uptime,seen_at=excluded.seen_at,gone_at=NULL",
-                _entry_row(e, cid, path),
+                _entry_row(e, cid, path, aid),
             )
         if mark_gone:
             # 本轮未见到的旧条目视为已消失（软删，不物理删除以便判重口径稳定）
             conn.execute(
-                "UPDATE scan_entries SET gone_at=? WHERE cid=? AND seen_at<? AND gone_at IS NULL",
-                (now, cid, now))
+                "UPDATE scan_entries SET gone_at=? WHERE account_id=? AND cid=? AND seen_at<? AND gone_at IS NULL",
+                (now, aid, cid, now))
     return len(entries)
 
 
-def _read_index(cid: int) -> list[dict]:
+def _read_index(cid: int, account_id: int | None = None) -> list[dict]:
+    aid = _pan_mgr.resolve_account_id(account_id)
     rows = db.query(
         "SELECT file_id,name,is_dir,size,sha1,uptime FROM scan_entries "
-        "WHERE cid=? AND gone_at IS NULL ORDER BY uptime DESC, file_id ASC", (int(cid),))
+        "WHERE account_id=? AND cid=? AND gone_at IS NULL ORDER BY uptime DESC, file_id ASC", (aid, int(cid)))
     return [{"id": r["file_id"], "name": r["name"], "is_dir": bool(r["is_dir"]),
              "size": int(r["size"] or 0), "sha1": r["sha1"] or "",
              "uptime": float(r["uptime"] or 0)} for r in rows]
 
 
-def _dir_row(cid: int) -> dict | None:
-    row = db.query("SELECT * FROM scan_dirs WHERE cid=?", (int(cid),), one=True)
+def _dir_row(cid: int, account_id: int | None = None) -> dict | None:
+    aid = _pan_mgr.resolve_account_id(account_id)
+    row = db.query("SELECT * FROM scan_dirs WHERE account_id=? AND cid=?", (aid, int(cid)), one=True)
     return dict(row) if row else None
 
 
-def _known_ids(cid: int) -> set[str]:
-    rows = db.query("SELECT file_id FROM scan_entries WHERE cid=? AND gone_at IS NULL",
-                    (int(cid),))
+def _known_ids(cid: int, account_id: int | None = None) -> set[str]:
+    aid = _pan_mgr.resolve_account_id(account_id)
+    rows = db.query("SELECT file_id FROM scan_entries WHERE account_id=? AND cid=? AND gone_at IS NULL",
+                    (aid, int(cid)))
     return {str(r["file_id"]) for r in rows}
 
 
@@ -400,7 +412,7 @@ def list_dir_cached(cid: int, path: str, ctx: ScanContext | None = None,
             ctx.add_cached_dir()
         return _read_index(cid)
 
-    known = _known_ids(cid) if row else set()
+    known = _known_ids(cid) if (row and not int(row["dirty"] or 0)) else set()
     entries: list[dict] = []
     state: dict = {}
     for attempt in range(3):
@@ -430,29 +442,31 @@ def list_dir_cached(cid: int, path: str, ctx: ScanContext | None = None,
     _persist_entries(cid, path, entries, mark_gone=complete and not early_stopped)
     if ctx is not None:
         ctx.add_files(sum(1 for e in entries if not e.get("is_dir")))
+    aid = _pan_mgr.resolve_account_id()
     entry_count = db.query(
-        "SELECT COUNT(*) c FROM scan_entries WHERE cid=? AND gone_at IS NULL",
-        (cid,), one=True)["c"]
+        "SELECT COUNT(*) c FROM scan_entries WHERE account_id=? AND cid=? AND gone_at IS NULL",
+        (aid, cid), one=True)["c"]
     scanned_at = time.time()
     if complete:
         db.execute(
-            "INSERT INTO scan_dirs(cid,path,entry_count,last_scan_at,last_full_at,dirty) "
-            "VALUES(?,?,?,?,?,0) ON CONFLICT(cid) DO UPDATE SET path=excluded.path,"
+            "INSERT INTO scan_dirs(account_id,cid,path,entry_count,last_scan_at,last_full_at,dirty) "
+            "VALUES(?,?,?,?,?,?,0) ON CONFLICT(account_id,cid) DO UPDATE SET path=excluded.path,"
             "entry_count=excluded.entry_count,last_scan_at=excluded.last_scan_at,"
             "last_full_at=excluded.last_full_at,dirty=0",
-            (cid, path, int(entry_count or 0), scanned_at, scanned_at))
+            (aid, cid, path, int(entry_count or 0), scanned_at, scanned_at))
     else:
         # 未扫完整（预算/单目录上限）：保留 dirty，下次继续，避免用残缺索引冒充完整目录
         db.execute(
-            "INSERT INTO scan_dirs(cid,path,entry_count,last_scan_at,last_full_at,dirty) "
-            "VALUES(?,?,?,?,NULL,1) ON CONFLICT(cid) DO UPDATE SET path=excluded.path,"
+            "INSERT INTO scan_dirs(account_id,cid,path,entry_count,last_scan_at,last_full_at,dirty) "
+            "VALUES(?,?,?,?,?,NULL,1) ON CONFLICT(account_id,cid) DO UPDATE SET path=excluded.path,"
             "entry_count=excluded.entry_count,last_scan_at=excluded.last_scan_at,dirty=1",
-            (cid, path, int(entry_count or 0), scanned_at))
+            (aid, cid, path, int(entry_count or 0), scanned_at))
     return entries
 
 
-def mark_dirty_for_file_ids(file_ids: list[str]) -> None:
+def mark_dirty_for_file_ids(file_ids: list[str], account_id: int | None = None) -> None:
     """把指定文件所在的目录标脏（写操作后调用），下次预览重扫该目录。"""
+    aid = _pan_mgr.resolve_account_id(account_id)
     ids = [str(x) for x in file_ids if x]
     if not ids:
         return
@@ -460,28 +474,31 @@ def mark_dirty_for_file_ids(file_ids: list[str]) -> None:
     for i in range(0, len(ids), 500):
         chunk = ids[i:i + 500]
         rows = db.query(
-            "SELECT DISTINCT cid FROM scan_entries WHERE file_id IN ("
-            + ",".join("?" for _ in chunk) + ")", tuple(chunk))
+            "SELECT DISTINCT cid FROM scan_entries WHERE account_id=? AND file_id IN ("
+            + ",".join("?" for _ in chunk) + ")", (aid, *chunk))
         cids.update(int(r["cid"]) for r in rows)
     if cids:
-        db.execute("UPDATE scan_dirs SET dirty=1 WHERE cid IN ("
-                   + ",".join("?" for _ in cids) + ")", tuple(cids))
+        db.execute("UPDATE scan_dirs SET dirty=1 WHERE account_id=? AND cid IN ("
+                   + ",".join("?" for _ in cids) + ")", (aid, *cids))
 
 
-def mark_all_dirty() -> None:
-    db.execute("UPDATE scan_dirs SET dirty=1")
+def mark_all_dirty(account_id: int | None = None) -> None:
+    aid = _pan_mgr.resolve_account_id(account_id)
+    db.execute("UPDATE scan_dirs SET dirty=1 WHERE account_id=?", (aid,))
 
 
-def index_stats() -> dict:
-    d = db.query("SELECT COUNT(*) c FROM scan_dirs", one=True)["c"]
-    e = db.query("SELECT COUNT(*) c FROM scan_entries WHERE gone_at IS NULL", one=True)["c"]
-    last = db.query("SELECT MAX(last_scan_at) t FROM scan_dirs", one=True)["t"]
+def index_stats(account_id: int | None = None) -> dict:
+    aid = _pan_mgr.resolve_account_id(account_id)
+    d = db.query("SELECT COUNT(*) c FROM scan_dirs WHERE account_id=?", (aid,), one=True)["c"]
+    e = db.query("SELECT COUNT(*) c FROM scan_entries WHERE account_id=? AND gone_at IS NULL", (aid,), one=True)["c"]
+    last = db.query("SELECT MAX(last_scan_at) t FROM scan_dirs WHERE account_id=?", (aid,), one=True)["t"]
     return {"dirs": int(d or 0), "entries": int(e or 0), "last_scan_at": float(last or 0)}
 
 
-def clear_index() -> dict:
-    db.execute("DELETE FROM scan_entries")
-    db.execute("DELETE FROM scan_dirs")
+def clear_index(account_id: int | None = None) -> dict:
+    aid = _pan_mgr.resolve_account_id(account_id)
+    db.execute("DELETE FROM scan_entries WHERE account_id=?", (aid,))
+    db.execute("DELETE FROM scan_dirs WHERE account_id=?", (aid,))
     return {"ok": True, "msg": "扫描索引已清空，下次预览将重新建立"}
 
 
@@ -508,15 +525,16 @@ def estimate_scope(paths: list[str]) -> dict:
              if not any(o != r and r.startswith(o + "/") for o in roots)]
     if not roots:
         return {"known": False, "dirs": 0, "entries": 0, "requests": 0, "rounds": 0, "tier": "ok"}
+    aid = _pan_mgr.resolve_account_id()
     dirs = 0
     entries = 0
     for r in roots:
-        row = db.query("SELECT COUNT(*) c FROM scan_dirs WHERE path=? OR path LIKE ?",
-                       (r, r + "/%"), one=True)
+        row = db.query("SELECT COUNT(*) c FROM scan_dirs WHERE account_id=? AND (path=? OR path LIKE ?)",
+                       (aid, r, r + "/%"), one=True)
         dirs += int(row["c"] or 0)
         row2 = db.query(
-            "SELECT COUNT(*) c FROM scan_entries WHERE is_dir=0 AND gone_at IS NULL "
-            "AND (path=? OR path LIKE ?)", (r, r + "/%"), one=True)
+            "SELECT COUNT(*) c FROM scan_entries WHERE account_id=? AND is_dir=0 AND gone_at IS NULL "
+            "AND (path=? OR path LIKE ?)", (aid, r, r + "/%"), one=True)
         entries += int(row2["c"] or 0)
     requests = dirs + (math.ceil(entries / 1150) if entries else 0)
     rounds = max(1, math.ceil(requests / SCOPE_REQUESTS_PER_ROUND)) if requests else 0
@@ -560,11 +578,13 @@ def exclude_organized(items: list[dict], include_organized: bool = False) -> tup
     ids = [str(it.get("file_id") or "") for it in items]
     ids = [x for x in ids if x]
     done: set[str] = set()
+    from ..pan115 import manager as _pan_mgr
+    aid = _pan_mgr.resolve_account_id(None)
     for i in range(0, len(ids), 500):
         chunk = ids[i:i + 500]
         rows = db.query(
-            "SELECT DISTINCT file_id FROM organized_records WHERE undone=0 AND COALESCE(status,'done')='done' AND file_id IN ("
-            + ",".join("?" for _ in chunk) + ")", tuple(chunk))
+            "SELECT DISTINCT file_id FROM organized_records WHERE account_id=? AND undone=0 AND COALESCE(status,'done')='done' AND file_id IN ("
+            + ",".join("?" for _ in chunk) + ")", (aid, *chunk))
         done.update(str(r["file_id"]) for r in rows)
     if not done:
         return items, 0

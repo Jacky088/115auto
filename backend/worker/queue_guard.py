@@ -25,8 +25,21 @@ SPACE_GUARD_RESUME_RATIO = 88.0   # 回落到 <88% 才恢复（2% 回差，防�
 SPACE_GUARD_MIN_FREE = 10 << 30   # 剩余 <10GB 同样视为告急（任何高清单集都存不下）
 SPACE_PROBE_TTL = 300             # 空间门禁探测本地缓存秒数（优先读取内存缓存，避免空闲循环打 115）
 _SPACE_PROBE = {"ts": 0.0, "blocked": False, "reason": "", "ratio": 0.0, "free": 0}
+_SPACE_PROBES: dict[int, dict] = {1: _SPACE_PROBE}
 _SPACE_MARKERS = ("空间不足", "存储空间不足", "空间已满", "容量不足",
                   "not enough space", "insufficient storage", "no space left", "storage full")
+
+
+def _cur_aid(account_id: int | None = None) -> int:
+    from ..pan115 import manager as _pan_mgr
+    return _pan_mgr.resolve_account_id(account_id)
+
+
+def _space_probe_for(account_id: int | None = None) -> dict:
+    aid = _cur_aid(account_id)
+    if aid == 1:
+        return getattr(_qw(), "_SPACE_PROBE", _SPACE_PROBE)
+    return _SPACE_PROBES.setdefault(aid, {"ts": 0.0, "blocked": False, "reason": "", "ratio": 0.0, "free": 0})
 
 
 class PermanentTransferError(Exception):
@@ -98,31 +111,30 @@ def _is_space_error(err: str) -> bool:
     return any(k in s for k in _SPACE_MARKERS)
 
 
-def invalidate_space_probe(blocked: bool = True, reason: str = ""):
+def invalidate_space_probe(blocked: bool = True, reason: str = "", account_id: int | None = None):
     """写操作命中空间不足时立即刷新探测缓存，避免后续 300 秒继续放行任务。"""
-    _SPACE_PROBE.update(ts=time.time() if blocked else 0.0, blocked=blocked, reason=reason[:200])
+    _space_probe_for(account_id).update(ts=time.time() if blocked else 0.0, blocked=blocked, reason=reason[:200])
 
 
-def _space_gate() -> tuple[bool, str]:
-    """空间门闸：115 使用率过高时挂起整个队列（任务保持 queued，不判失败、不计重试）。
+def _space_gate(account_id: int | None = None) -> tuple[bool, str]:
+    """空间门闸：115 使用率过高时挂起对应工作区队列（任务保持 queued，不判失败、不计重试）。
 
     带 2% 回差（90% 暂停 / 88% 恢复），避免在临界点反复暂停与恢复；
     探测失败沿用上次状态，不因 115 短暂异常让队列停摆。
     """
+    aid = _cur_aid(account_id)
+    probe = _space_probe_for(aid)
     if not bool(db.get_setting("space_guard_enabled", True)):
         # 用户关掉门闸：顺带清掉挂起标记，避免顶栏残留「空间不足」
-        if db.get_setting("space_blocked", False):
-            db.set_setting("space_blocked", False)
-            db.set_setting("space_blocked_reason", "")
+        if db.get_account_setting(aid, "space_blocked", False):
+            db.set_account_setting(aid, "space_blocked", False)
+            db.set_account_setting(aid, "space_blocked_reason", "")
         return False, ""
     now = time.time()
-    if now - _SPACE_PROBE["ts"] < SPACE_PROBE_TTL:
-        return _SPACE_PROBE["blocked"], _SPACE_PROBE["reason"]
+    if now - probe["ts"] < SPACE_PROBE_TTL:
+        return probe["blocked"], probe["reason"]
     blocked, reason, ratio, free = False, "", 0.0, 0
     try:
-        # 调度热路径：用 8s 内层上限，确保先于外层门禁轮询的 40s wait_for 超时；
-        # 等锁也限时（10s），整体（等锁+网络）远小于 40s，超时后走下面的 except
-        # 沿用上次空间状态，而不是整轮调度被打断。
         try:
             sp = pan.space_info(timeout=8)
         except TypeError:
@@ -132,7 +144,7 @@ def _space_gate() -> tuple[bool, str]:
         free = int(sp.get("free") or 0)
         if total > 0:
             ratio = use * 100.0 / total
-            if bool(db.get_setting("space_blocked", False)):
+            if bool(db.get_account_setting(aid, "space_blocked", False)):
                 # 已挂起：只有同时低于恢复线且剩余空间充足才解除
                 blocked = not (ratio < SPACE_GUARD_RESUME_RATIO
                                and free >= SPACE_GUARD_MIN_FREE)
@@ -141,11 +153,48 @@ def _space_gate() -> tuple[bool, str]:
             if blocked:
                 reason = f"已用 {ratio:.1f}%，剩余 {free / (1 << 30):.2f} GB"
     except Exception:
-        _SPACE_PROBE["ts"] = now
-        return (bool(db.get_setting("space_blocked", False)),
-                str(db.get_setting("space_blocked_reason", "") or ""))
-    _SPACE_PROBE.update(ts=now, blocked=blocked, reason=reason, ratio=ratio, free=free)
+        probe["ts"] = now
+        return (bool(db.get_account_setting(aid, "space_blocked", False)),
+                str(db.get_account_setting(aid, "space_blocked_reason", "") or ""))
+    probe.update(ts=now, blocked=blocked, reason=reason, ratio=ratio, free=free)
     return blocked, reason
+
+
+def poll_all_space_gates(accs: list[dict]) -> tuple[bool, str]:
+    """探测所有启用工作区的空间状态，并同步各工作区的 space_blocked 标记。"""
+    from ..pan115 import manager as _pan_mgr
+    all_blocked = True
+    first_reason = ""
+    for a in accs:
+        aid = int(a["id"])
+        tok = _pan_mgr.current_account_id.set(aid)
+        try:
+            blocked, reason = _space_gate(account_id=aid)
+        finally:
+            _pan_mgr.current_account_id.reset(tok)
+        prev_b = bool(db.get_account_setting(aid, "space_blocked", False))
+        prev_r = str(db.get_account_setting(aid, "space_blocked_reason", "") or "")
+        new_r = reason if blocked else ""
+        if blocked != prev_b or new_r != prev_r:
+            db.set_account_setting(aid, "space_blocked", blocked)
+            db.set_account_setting(aid, "space_blocked_reason", new_r)
+        if blocked and not first_reason:
+            first_reason = reason
+        if not blocked:
+            all_blocked = False
+    return all_blocked, (first_reason if all_blocked else "")
+
+
+def clear_all_space_blocked() -> None:
+    """启动时清理残留空间挂起标记，由首轮轮询重新探测。"""
+    for a in (db.list_accounts(enabled_only=False) or [{"id": 1}]):
+        aid = int(a["id"])
+        if db.get_account_setting(aid, "space_blocked", False):
+            db.set_account_setting(aid, "space_blocked", False)
+            db.set_account_setting(aid, "space_blocked_reason", "")
+    if db.get_setting("space_blocked", False):
+        db.set_setting("space_blocked", False)
+        db.set_setting("space_blocked_reason", "")
 
 
 def _fmt_gb(b: int) -> str:
@@ -193,17 +242,22 @@ def _norm_entry_name(s: str) -> str:
     return re.sub(r"\.(mkv|mp4|avi|ts|m2ts|rmvb|mov|flv|wmv|iso|srt|ass|ssa|zip|rar|7z)$", "", n)
 
 
-_dir_cache: dict[int, tuple[float, set[str]]] = {}
+_dir_cache: dict[object, tuple[float, set[str]]] = {}
 _dir_cache_lock = threading.Lock()
 
 
-def _get_dir_names_cached(cid: int) -> set[str]:
+def _get_dir_names_cached(cid: int, account_id: int | None = None) -> set[str]:
     ttl = max(0, int(float(db.get_setting("dedup_cache_ttl_sec", 90) or 0)))
     now = time.time()
+    aid = _cur_aid(account_id)
+    dkey = (aid, cid)
     cache_dict = getattr(_qw(), "_dir_cache", _dir_cache)
     with _dir_cache_lock:
-        if ttl > 0 and cid in cache_dict:
-            ts, cached = cache_dict[cid]
+        hit = cache_dict.get(dkey)
+        if hit is None and aid == 1:
+            hit = cache_dict.get(cid)
+        if ttl > 0 and hit is not None:
+            ts, cached = hit
             if now - ts < ttl:
                 return set(cached)
     names = pan.list_file_names(cid, limit=5000)
@@ -215,22 +269,29 @@ def _get_dir_names_cached(cid: int) -> set[str]:
                     cache_dict.pop(k, None)
                 if len(cache_dict) > 512:
                     cache_dict.clear()
-            cache_dict[cid] = (now, names)
+            cache_dict[dkey] = (now, names)
     return names
 
 
-def _add_to_dir_cache(cid: int, name: str):
+def _add_to_dir_cache(cid: int, name: str, account_id: int | None = None):
+    aid = _cur_aid(account_id)
+    dkey = (aid, cid)
     cache_dict = getattr(_qw(), "_dir_cache", _dir_cache)
     with _dir_cache_lock:
-        if cid in cache_dict:
+        if dkey in cache_dict:
+            cache_dict[dkey][1].add(name)
+        if aid == 1 and cid in cache_dict:
             cache_dict[cid][1].add(name)
 
 
-def _invalidate_dir_cache(cid: int):
+def _invalidate_dir_cache(cid: int, account_id: int | None = None):
     """转存落盘后主动失效该目录缓存，防并发或连续转存时的假阴性脏读。"""
+    aid = _cur_aid(account_id)
     cache_dict = getattr(_qw(), "_dir_cache", _dir_cache)
     with _dir_cache_lock:
-        cache_dict.pop(cid, None)
+        cache_dict.pop((aid, cid), None)
+        if aid == 1:
+            cache_dict.pop(cid, None)
 
 
 def _assert_still_running(job: dict):
@@ -302,8 +363,11 @@ def _dedup_by_name(cid: int, title: str, snap: dict = None) -> str:
                         return f"目标目录已存在「{names_base[fn_base]}」（同名去重），如需强制转存请在「系统设置」关闭「同名去重」后重试"
                 if fn_base and len(fn_base) >= 5 and not re.fullmatch(r"(?:s?\d+)?(?:e|ep)?\d+", fn_base, re.I):
                     try:
+                        from ..pan115 import manager as _pan_mgr
+                        _aid = _pan_mgr.resolve_account_id(None)
                         rec_rows = db.query(
-                            "SELECT orig_name, dest_name FROM organized_records WHERE undone=0 ORDER BY id DESC LIMIT 800"
+                            "SELECT orig_name, dest_name FROM organized_records WHERE account_id=? AND undone=0 ORDER BY id DESC LIMIT 800",
+                            (_aid,),
                         )
                         for rr in rec_rows:
                             if _norm_entry_name(rr["orig_name"]) == fn_base:
@@ -426,8 +490,12 @@ def _backoff(attempts: int) -> float:
 def skip_if_disabled(job: dict) -> bool:
     """功能开关检查：任务所属类型被关闭时标记 skipped。返回是否已跳过。"""
     kind = job.get("kind", "share")
-    enabled = db.get_setting("enable_offline_download" if kind == "offline"
-                             else "enable_share_transfer", True)
+    aid = int(job.get("account_id") or 1)
+    enabled = db.get_account_setting(
+        aid,
+        "enable_offline_download" if kind == "offline" else "enable_share_transfer",
+        True,
+    )
     if enabled:
         return False
     label = "云下载功能已关闭" if kind == "offline" else "分享转存功能已关闭"

@@ -53,7 +53,7 @@ async def restore_upload_flow(client: httpx.AsyncClient, token: str, chat_id: st
         return f"文件解析失败（{e}），确认发送的是自动备份/网页导出的 .json、.json.gz 或 .zip 文件"
     _RESTORE_PENDING[chat_id] = (data, time.time())
     return ("⚠️ 检测到备份文件\n" + _backup_summary(data) +
-            "\n\n恢复将【覆盖】当前全部配置与业务数据（登录密码与通知密钥除外）。\n"
+            "\n\n恢复将【覆盖】当前全部配置与业务数据（登录密码、各类密钥凭据与本机登录状态除外）。\n"
             "确认恢复请回复：/restore confirm（10 分钟内有效，忽略即取消）")
 
 
@@ -63,13 +63,38 @@ def _restore_guide() -> str:
             "① 发送备份文件（.json / .json.gz / .zip）给本 Bot\n"
             "② 确认我回显的备份摘要\n"
             "③ 回复 /restore confirm 确认恢复（10 分钟内有效）\n\n"
-            "恢复将覆盖当前全部配置与业务数据（登录密码与通知密钥除外）。")
+            "恢复将覆盖当前全部配置与业务数据（登录密码、各类密钥凭据与本机登录状态除外）。")
 
 
 def _verify_restore(data: dict) -> str:
     """恢复写库后逐表核对：返回空串=校验通过，否则返回不一致说明。"""
     for t in db.BACKUP_TABLES:
-        want = len(data.get(t) or [])
+        want_rows = data.get(t) or []
+        if t == "accounts":
+            got = db.query("SELECT count(*) c FROM accounts", one=True)["c"]
+            if not want_rows:
+                if got < 1:
+                    return "accounts 恢复后缺失默认工作区"
+                continue
+            want = len(want_rows)
+            if want != got:
+                return f"accounts 数量不一致（备份 {want} 条，实际 {got} 条）"
+            continue
+        if t == "account_settings":
+            want = sum(
+                1 for r in want_rows
+                if str((r or {}).get("key") or "") not in db.ACCOUNT_KEEP_SETTINGS
+                and not db.is_runtime_setting_key(str((r or {}).get("key") or ""))
+            )
+            got = sum(
+                1 for r in db.query("SELECT key FROM account_settings")
+                if str(r["key"]) not in db.ACCOUNT_KEEP_SETTINGS
+                and not db.is_runtime_setting_key(str(r["key"]))
+            )
+            if want != got:
+                return f"account_settings 数量不一致（备份 {want} 条，实际 {got} 条）"
+            continue
+        want = len(want_rows)
         got = db.query(f"SELECT count(*) c FROM {t}", one=True)["c"]
         if want != got:
             return f"{t} 数量不一致（备份 {want} 条，实际 {got} 条）"

@@ -9,6 +9,13 @@ import sys
 import tempfile
 import time
 
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
 # 兼容 Python 3.12 及以下版本中 Path.is_file 不支持 follow_symlinks 参数的问题
 _orig_is_file = pathlib.Path.is_file
 
@@ -200,7 +207,7 @@ check("未分类动作=skip 时跳过", row["status"] == "skipped", row["status"
 
 print("\n=== 8. 路由 skip ===")
 db.execute("INSERT INTO routes(category,target_dir,offline_dir) VALUES('测试分类','skip','')"
-           " ON CONFLICT(category) DO UPDATE SET target_dir='skip'")
+           " ON CONFLICT(account_id,category) DO UPDATE SET target_dir='skip'")
 from backend.core import classifier  # noqa: E402
 db.execute("INSERT INTO rules(pattern,category,priority) VALUES('特殊标记XYZ','测试分类',5)")
 r = pipeline.process_message("test_ch", 987657, "特殊标记XYZ https://115.com/s/skp001")
@@ -445,7 +452,7 @@ from backend.core import classifier as _cls2  # noqa: E402
 
 # 14.1 同分类分别指定：分享→/媒体库/电视剧，云下载→/云下载/电视剧
 db.execute("INSERT INTO routes(category,target_dir,offline_dir) VALUES('电视剧','/媒体库/电视剧','/云下载/电视剧')"
-           " ON CONFLICT(category) DO UPDATE SET offline_dir='/云下载/电视剧'")
+           " ON CONFLICT(account_id,category) DO UPDATE SET offline_dir='/云下载/电视剧'")
 from backend.core import classifier as _rf  # noqa: E402
 _rf._cache = ({}, 0)
 check("分享目录", _cls2.resolve_target("电视剧", kind="share") == "/媒体库/电视剧")
@@ -543,7 +550,7 @@ for title, expect in [("#美剧 某剧 更新中", "电视剧"),
 
 # 用户例子端到端：西游记分享→分享目录，云下载→云下载目录
 db.execute("INSERT INTO routes(category,target_dir,offline_dir) VALUES('电视剧','/媒体库/电视剧','/云下载/电视剧')"
-           " ON CONFLICT(category) DO UPDATE SET offline_dir='/云下载/电视剧'")
+           " ON CONFLICT(account_id,category) DO UPDATE SET offline_dir='/云下载/电视剧'")
 from backend.core import classifier as _c3  # noqa: E402
 _c3._cache = ({}, 0)
 r = pipeline.process_message("test_ch", 987670, "央视版西游记 1986 全25集 4K修复 https://115.com/s/west01?password=ab12")
@@ -1523,7 +1530,7 @@ db.execute("DELETE FROM transfers WHERE share_code='running001'")
 # 否则分类能出来但目标目录为空，任务会被当成「未分类=跳过」
 for cat, target in (("电影", "/媒体库/电影"), ("电视剧", "/媒体库/电视剧")):
     db.execute("INSERT INTO routes(category,target_dir,offline_dir) VALUES(?,?,?)"
-               " ON CONFLICT(category) DO UPDATE SET target_dir=excluded.target_dir",
+               " ON CONFLICT(account_id,category) DO UPDATE SET target_dir=excluded.target_dir",
                (cat, target, ""))
 # 规则表也被恢复清空，未分类不再默认跳过，后续 39/40 用例才会正常入队
 db.set_setting("unclassified_action", "/媒体库/未分类")

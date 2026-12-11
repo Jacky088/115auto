@@ -418,14 +418,18 @@ def _register_handlers(c: TelegramClient):
                 # 表已处理集合去重，只补停机期间真正漏掉的消息
                 asyncio.create_task(catch_up(c), name="userbot-catchup")
             chat = await event.get_chat()
-            watched = await asyncio.to_thread(
-                db.query, "SELECT name FROM channels WHERE type='userbot' AND enabled=1")
-            name = _match_channel(watched, chat)
+            watched_rows = [dict(r) for r in await asyncio.to_thread(
+                db.query,
+                "SELECT c.account_id, c.name FROM channels c JOIN accounts a ON a.id=c.account_id"
+                " WHERE c.type='userbot' AND c.enabled=1 AND a.enabled=1",
+            )]
+            name = _match_channel(watched_rows, chat)
             if name is None:
-                # 只处理已配置的 userbot 频道。不再回退到「未配置时处理所有消息」：
-                # 那样任何能给该账号发私信/把它拉进群的人都能驱动 115 转存，
-                # 信任边界完全打开。未配置频道时 userbot 本来就不该工作。
                 return
+            target_aids = [int(r.get("account_id") or 1) for r in watched_rows
+                           if str(r.get("name") or "").strip().lower() == name.lower()]
+            if not target_aids:
+                target_aids = [1]
             text = event.message.message or ""
             buttons = []
             rows = event.message.buttons
@@ -441,9 +445,9 @@ def _register_handlers(c: TelegramClient):
             if text or buttons:
                 full_text = await resolver.resolve_message(text, buttons)
                 if full_text:
-                    # 同步 DB 操作放线程池：事件循环被阻塞时 WS 心跳会超时（前端显示「未连接」）
-                    await asyncio.to_thread(
-                        pipeline.process_message, name or "unknown", event.message.id, full_text)
+                    for aid in target_aids:
+                        await asyncio.to_thread(
+                            pipeline.process_message, name or "unknown", event.message.id, full_text, account_id=aid)
         except Exception as e:
             logstream.error("userbot", f"消息处理失败: {logstream.exc(e)}")
 
@@ -462,10 +466,14 @@ async def catch_up(c: TelegramClient):
             _missed_while_stopped = True
             return
         watched = [dict(r) for r in await asyncio.to_thread(
-            db.query, "SELECT name FROM channels WHERE type='userbot' AND enabled=1")]
+            db.query,
+            "SELECT c.account_id, c.name FROM channels c JOIN accounts a ON a.id=c.account_id"
+            " WHERE c.type='userbot' AND c.enabled=1 AND a.enabled=1",
+        )]
         if not watched:
             return
         for r in watched:
+            aid = int(r.get("account_id") or 1)
             name = str(r["name"] or "").strip()
             try:
                 entity = await c.get_entity(_entity_ref(name))
@@ -484,8 +492,8 @@ async def catch_up(c: TelegramClient):
             if id_floor:
                 known_rows = await asyncio.to_thread(
                     db.query,
-                    "SELECT message_id FROM messages WHERE channel=? AND message_id>=?",
-                    (name, id_floor))
+                    "SELECT message_id FROM messages WHERE account_id=? AND channel=? AND message_id>=?",
+                    (aid, name, id_floor))
                 known_ids = {int(r["message_id"]) for r in known_rows}
             fresh = 0
             for m in reversed(msgs):  # 从旧到新处理，与频道推送顺序一致
@@ -500,7 +508,7 @@ async def catch_up(c: TelegramClient):
                     try:
                         full_text = await resolver.resolve_message(text, buttons)
                         if full_text:
-                            await asyncio.to_thread(pipeline.process_message, name, m.id, full_text)
+                            await asyncio.to_thread(pipeline.process_message, name, m.id, full_text, account_id=aid)
                             fresh += 1
                     except Exception as e:
                         logstream.error("userbot", f"[{name}] 补漏消息 {m.id} 处理失败: {logstream.exc(e)}")

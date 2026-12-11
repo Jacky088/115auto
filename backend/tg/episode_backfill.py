@@ -133,7 +133,8 @@ def _match_post(text: str, base: str, cur_season: int | None, cur_ep: int) -> in
 async def submit_backfill(channel: str, message_id: int, title: str,
                           base: str = "", season: int | None = None,
                           ep: int | None = None,
-                          anchor_category: str = "", anchor_target: str = "") -> dict:
+                          anchor_category: str = "", anchor_target: str = "",
+                          account_id: int | None = None) -> dict:
     """用户显式发起向前补全（网页 /api/backfill/episodes 与 Bot /backfill 共用入口）。
 
     剧名/集数默认从锚点标题解析，解析不出时由调用方传入（网页弹窗可手动填写）。
@@ -141,6 +142,8 @@ async def submit_backfill(channel: str, message_id: int, title: str,
     沿用它们，避免同剧不同帖分类漂移。返回摘要；无法确定时抛 ValueError。
     """
     global _queue
+    from ..pan115 import manager as pan_mgr
+    aid = pan_mgr.resolve_account_id(account_id)
     title = str(title or "")
     parsed_season, parsed_ep = parse_episode(title)
     season = season if season is not None else parsed_season
@@ -157,14 +160,16 @@ async def submit_backfill(channel: str, message_id: int, title: str,
     channel = str(channel or "").strip().lstrip("@")
     if not channel or message_id <= 0:
         raise ValueError("缺少来源频道或消息锚点，无法向前翻页")
-    ch = await asyncio.to_thread(db.query, "SELECT type FROM channels WHERE name=?", (channel,), True)
+    ch = await asyncio.to_thread(
+        db.query, "SELECT type FROM channels WHERE account_id=? AND name=?", (aid, channel), True,
+    )
     if ch and ch["type"] != "polling":
         # 发起时就明确拒绝，避免"回执成功但永远没有结果"的假成功
         raise ValueError("该频道为 Userbot 接入，暂不支持向前补全（仅网页轮询频道可翻页查找）")
     base = re.sub(r"\s+", "", base)
     if _queue is None:
         _queue = asyncio.Queue()
-    req = {"uid": uuid.uuid4().hex[:12], "channel": channel, "message_id": int(message_id),
+    req = {"uid": uuid.uuid4().hex[:12], "account_id": aid, "channel": channel, "message_id": int(message_id),
            "title": title, "base": base, "season": season, "ep": int(ep),
            "anchor_category": str(anchor_category or ""),
            "anchor_target": str(anchor_target or "")}
@@ -191,7 +196,7 @@ async def episode_backfill_loop():
         req = await _queue.get()
         try:
             # 门闸协同：处于整理排空或独占移动期时挂起等待，避免向排空中队列插入新任务
-            await transfer_gate.wait_intake_allowed()
+            await transfer_gate.wait_intake_allowed(account_id=req.get("account_id"))
             await _process_request(req)
         except Exception as e:
             logstream.error("backfill", f"追剧向前补全异常: {logstream.exc(e)}")
@@ -200,6 +205,7 @@ async def episode_backfill_loop():
 
 
 async def _process_request(req: dict) -> None:
+    account_id = req.get("account_id")
     channel = req["channel"]
     message_id = req["message_id"]
     base = req["base"]
@@ -209,7 +215,11 @@ async def _process_request(req: dict) -> None:
               if req.get("anchor_category") or req.get("anchor_target") else None)
 
     # Userbot 接入的频道不可翻页（t.me/s 仅公开频道）；发起时已在 submit 校验，此处兜底
-    ch = await asyncio.to_thread(db.query, "SELECT type FROM channels WHERE name=?", (channel,), True)
+    if account_id is not None:
+        ch = await asyncio.to_thread(
+            db.query, "SELECT type FROM channels WHERE account_id=? AND name=?", (int(account_id), channel), True)
+    else:
+        ch = await asyncio.to_thread(db.query, "SELECT type FROM channels WHERE name=?", (channel,), True)
     if ch and ch["type"] != "polling":
         logstream.info("backfill", f"向前补全跳过：频道 @{channel} 非网页轮询接入（暂不支持向前翻页）")
         return
@@ -299,7 +309,7 @@ async def _process_request(req: dict) -> None:
         episodes.append(f"E{epn:02d}")
         for p in sorted(found[epn], key=lambda x: x["id"]):
             # 翻页耗时较长，正式入队前再次确认未进入排空/整理阶段
-            await transfer_gate.wait_intake_allowed()
+            await transfer_gate.wait_intake_allowed(account_id=req.get("account_id"))
             try:
                 full_text = await resolver.resolve_message(p["text"] or "", p.get("buttons") or [])
             except Exception as e:
@@ -308,7 +318,8 @@ async def _process_request(req: dict) -> None:
             if not full_text:
                 continue
             r = await asyncio.to_thread(pipeline.process_message,
-                                        channel, p["id"], full_text, False, True, 1, anchor)
+                                        channel, p["id"], full_text, False, True, 1, anchor,
+                                        account_id=account_id)
             enqueued += r.get("queued", 0)
             # 该集此前已处理过（消息级去重命中）或分享此前已成功（判重留痕）
             # → 说明网盘里已经有这一集，汇总里单独标注，不与新增混淆

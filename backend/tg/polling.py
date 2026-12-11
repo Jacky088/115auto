@@ -129,6 +129,7 @@ async def _poll_one(client: httpx.AsyncClient, ch: dict):
                     if not done:
                         return
 
+    ch_aid = int(ch.get("account_id") or 1)
     first_fail_id: int | None = None
     for m in new:
         if m["text"] or m.get("buttons"):
@@ -137,15 +138,13 @@ async def _poll_one(client: httpx.AsyncClient, ch: dict):
                 full_text = await resolver.resolve_message(m["text"], m.get("buttons") or [])
                 if full_text:
                     # 消息入库/分类/去重是同步 DB 操作：放线程池，不阻塞事件循环
-                    await asyncio.to_thread(pipeline.process_message, name, m["id"], full_text)
-                _msg_fail_streak.pop((name, m["id"]), None)
+                    await asyncio.to_thread(pipeline.process_message, name, m["id"], full_text, account_id=ch_aid)
+                _msg_fail_streak.pop((ch_aid, name, m["id"]), None)
             except Exception as e:
-                # 连续多轮失败的消息不再无限钉死频道水位线（否则整频道新消息都会被阻塞），
-                # 达到阈值后跳过该消息并继续推进；轮询间隔下约几分钟内自动重试若干次
-                streak = _msg_fail_streak.get((name, m["id"]), 0) + 1
-                _msg_fail_streak[(name, m["id"])] = streak
+                streak = _msg_fail_streak.get((ch_aid, name, m["id"]), 0) + 1
+                _msg_fail_streak[(ch_aid, name, m["id"])] = streak
                 if streak >= _MSG_FAIL_SKIP_ROUNDS:
-                    _msg_fail_streak.pop((name, m["id"]), None)
+                    _msg_fail_streak.pop((ch_aid, name, m["id"]), None)
                     logstream.error("polling",
                                     f"[{name}] 消息 {m['id']} 连续 {streak} 轮处理失败，本轮起跳过该消息"
                                     "（不再阻塞频道水位线，可用「消息预览」复核）: "
@@ -186,7 +185,10 @@ async def polling_loop():
             # TG 网页轮询仅解析消息并入库到 SQLite，不触达 115 接口，不受整理排空门闸阻塞
 
             chans = [dict(r) for r in await asyncio.to_thread(
-                db.query, "SELECT * FROM channels WHERE type='polling' AND enabled=1")]
+                db.query,
+                "SELECT c.* FROM channels c JOIN accounts a ON a.id=c.account_id"
+                " WHERE c.type='polling' AND c.enabled=1 AND a.enabled=1",
+            )]
             if chans:
                 async with httpx.AsyncClient(proxy=await asyncio.to_thread(_proxy), follow_redirects=True) as client:
                     for ch in chans:
