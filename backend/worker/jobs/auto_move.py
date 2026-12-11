@@ -8,7 +8,7 @@ import uuid
 
 from ... import database as db
 from ...core import logstream, transfer_gate
-from ...pan115 import client as pan
+from ...pan115 import client as pan, manager as pan_mgr
 from .. import scan_index
 
 def _jobs():
@@ -18,14 +18,17 @@ def _jobs():
 
 
 _auto_move_lock: asyncio.Lock | None = None
+_auto_move_locks: dict[int, asyncio.Lock] = {}
 _last_auto_move_result: dict = {}
 
 
-def _get_auto_move_lock() -> asyncio.Lock:
-    global _auto_move_lock
-    if _auto_move_lock is None:
-        _auto_move_lock = asyncio.Lock()
-    return _auto_move_lock
+def _get_auto_move_lock(account_id: int | None = None) -> asyncio.Lock:
+    aid = pan_mgr.resolve_account_id(account_id)
+    lk = _auto_move_locks.get(aid)
+    if lk is None:
+        lk = asyncio.Lock()
+        _auto_move_locks[aid] = lk
+    return lk
 
 
 def get_last_auto_move_result() -> dict:
@@ -112,11 +115,49 @@ def compute_next_runs() -> list[str]:
     return results
 
 
-async def execute_auto_move(trigger: str = "scheduled", include_ids: list[str] | None = None) -> dict:
-    """按 auto_move_rules 顺序排队执行文件移动整理（做好 115 严格防风控与通知推送）。
+async def execute_auto_move(
+    trigger: str = "scheduled",
+    include_ids: list[str] | None = None,
+    account_id: int | None = None,
+) -> dict:
+    """按 auto_move_rules 顺序排队执行文件移动整理；定时模式自动跨所有已启用账户并线独立执行。"""
+    if account_id is None and trigger == "scheduled":
+        accs = await asyncio.to_thread(db.list_accounts, True)
+        aids = [int(a["id"]) for a in accs] if accs else [1]
+        if len(aids) > 1:
+            results = await asyncio.gather(
+                *(_execute_auto_move_for_account(aid, trigger, include_ids) for aid in aids),
+                return_exceptions=True,
+            )
+            ok_results = [r for r in results if isinstance(r, dict)]
+            return {
+                "ok": any(r.get("ok") for r in ok_results),
+                "total_rules": sum(int(r.get("total_rules") or 0) for r in ok_results),
+                "total_moved": sum(int(r.get("total_moved") or 0) for r in ok_results),
+                "accounts": results,
+            }
+        return await _execute_auto_move_for_account(aids[0], trigger, include_ids)
+    return await _execute_auto_move_for_account(pan_mgr.resolve_account_id(account_id), trigger, include_ids)
 
-    include_ids 非 None 时，仅移动预览阶段用户明确勾选的 file_id（预览后新增文件不处理）。
-    """
+
+async def _execute_auto_move_for_account(
+    aid: int,
+    trigger: str = "scheduled",
+    include_ids: list[str] | None = None,
+) -> dict:
+    global _last_auto_move_result
+    tok = pan_mgr.current_account_id.set(aid)
+    try:
+        return await _execute_auto_move_inner(aid, trigger, include_ids)
+    finally:
+        pan_mgr.current_account_id.reset(tok)
+
+
+async def _execute_auto_move_inner(
+    aid: int,
+    trigger: str = "scheduled",
+    include_ids: list[str] | None = None,
+) -> dict:
     global _last_auto_move_result
 
     def _preflight_cfg():
@@ -139,19 +180,18 @@ async def execute_auto_move(trigger: str = "scheduled", include_ids: list[str] |
         logstream.warn("auto_move", msg)
         return {"ok": False, "msg": msg}
 
-    lock = _get_auto_move_lock()
+    lock = _get_auto_move_lock(aid)
     if lock.locked():
         return {"ok": False, "msg": "整理任务正在执行中，请勿重复发起"}
 
     async with lock:
         rules = [dict(r) for r in await asyncio.to_thread(
-            db.query, "SELECT * FROM auto_move_rules WHERE enabled=1 ORDER BY id ASC")]
+            db.query, "SELECT * FROM auto_move_rules WHERE account_id=? AND enabled=1 ORDER BY id ASC", (aid,))]
         if not rules:
-            res = {"ok": True, "total_rules": 0, "total_moved": 0, "details": []}
+            res = {"ok": True, "account_id": aid, "total_rules": 0, "total_moved": 0, "details": []}
             _last_auto_move_result = res
             return res
 
-        # 整理准备：获取四方独占门禁 → 排空现有转存队列（包括云下载与重试）直到全部完成终态，再开启移动
         ok_gate, busy_msg = transfer_gate.try_begin_exclusive("auto_move")
         if not ok_gate:
             return {"ok": False, "msg": busy_msg}
@@ -271,11 +311,11 @@ async def execute_auto_move(trigger: str = "scheduled", include_ids: list[str] |
                             with db.transaction() as con:
                                 for it in items:
                                     con.execute(
-                                        "INSERT INTO organized_records(task_id,file_id,parent_cid,size,"
+                                        "INSERT INTO organized_records(account_id,task_id,file_id,parent_cid,size,"
                                         "orig_path,orig_name,dest_cid,dest_path,dest_name,action,"
                                         "batch_id,undone,undo_note,created_at) "
-                                        "VALUES(?,?,?,?,?,?,?,?,?,'auto_move',?,0,'',?)",
-                                        (int(rid), str(it["id"]), str(it.get("from_cid") or ""),
+                                        "VALUES(?,?,?,?,?,?,?,?,?,?,'auto_move',?,0,'',?)",
+                                        (aid, int(rid), str(it["id"]), str(it.get("from_cid") or ""),
                                          int(it.get("size") or 0), str(it.get("from_path") or ""),
                                          str(it["name"]), str(it.get("dest_cid") or ""),
                                          str(it.get("dest_path") or ""), str(it["name"]),
@@ -311,7 +351,7 @@ async def execute_auto_move(trigger: str = "scheduled", include_ids: list[str] |
                         break
 
                 # 规则与规则之间的排队间隔，自适应风控防封号
-                pace = pan.pace_factor()
+                pace = pan.pace_factor(account_id=aid)
                 await asyncio.sleep(1.5 * pace)
 
             total_moved = sum(d.get("moved", 0) for d in details)
@@ -380,14 +420,15 @@ async def execute_auto_move(trigger: str = "scheduled", include_ids: list[str] |
             transfer_gate.resume_all()
 
 
-def cloud_download_dirs() -> list[str]:
-    """当前配置的云下载目录集合（归一化为 /开头）。
+def cloud_download_dirs(account_id: int | None = None) -> list[str]:
+    """当前账户配置的云下载目录集合（归一化为 /开头）。
 
     权威来源=分类路由：每个分类取 offline_dir，未设置时回落该分类的 target_dir；
     空值与 'skip' 排除。供「按父目录名匹配」规则的保存校验与运行时兜底校验使用。
     """
+    aid = pan_mgr.resolve_account_id(account_id)
     dirs = set()
-    for r in db.query("SELECT target_dir, offline_dir FROM routes"):
+    for r in db.query("SELECT target_dir, offline_dir FROM routes WHERE account_id=?", (aid,)):
         od = str(r["offline_dir"] or "").strip()
         if not od or od.lower() == "skip":
             od = str(r["target_dir"] or "").strip()

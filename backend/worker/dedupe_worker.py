@@ -74,14 +74,12 @@ def _walk_files_sync(root_cid: int, root_path: str, include_subdirs: bool, max_d
 
 
 def _scan_rules_sync(rule_ids: list[int] | None = None, require_enabled: bool = True,
-                     ctx=None):
-    """同步扫描清理规则目录并按 sha1 分组，在 `run_pan_thread` 中调用。
-
-    ctx 传入扫描上下文时走索引增量（目录 TTL 内 0 请求、整页已知提前停止、
-    超预算返回部分结果）；ctx=None 时保持原有实时全量扫描（执行前复核用）。
-    """
-    where = ["1=1"]
-    params: list = []
+                     ctx=None, account_id: int | None = None):
+    """同步扫描清理规则目录并按 sha1 分组，在 `run_pan_thread` 中调用。"""
+    from ..pan115 import manager as _pan_mgr
+    aid = _pan_mgr.resolve_account_id(account_id)
+    where = ["account_id=?"]
+    params: list = [aid]
     if require_enabled:
         where.append("enabled=1")
     if rule_ids:
@@ -188,14 +186,24 @@ def summarize_groups(groups: list[dict]) -> dict:
     }
 
 
-async def preview_dedupe(rule_ids: list[int] | None = None, ctx=None) -> dict:
+async def preview_dedupe(rule_ids: list[int] | None = None, ctx=None, account_id: int | None = None) -> dict:
     """Dry-Run 预览重复文件分组（只读，零网盘写操作）。
 
     ctx 由异步预览任务传入：走扫描索引增量 + 预算控制；不传则保持实时全量扫描。
     """
-    if transfer_gate.is_exclusive_busy():
+    from ..pan115 import manager as _pan_mgr
+    aid = _pan_mgr.resolve_account_id(account_id)
+    if transfer_gate.for_account(aid).is_exclusive_busy():
         return {"ok": False, "msg": "当前有独占写任务正在执行，请待结束后再预览", "groups": []}
-    rules, groups, stats = await client.run_pan_thread(_scan_rules_sync, rule_ids, True, ctx)
+
+    def _run_scan():
+        tok = _pan_mgr.current_account_id.set(aid)
+        try:
+            return _scan_rules_sync(rule_ids, True, ctx, account_id=aid)
+        finally:
+            _pan_mgr.current_account_id.reset(tok)
+
+    rules, groups, stats = await client.run_pan_thread(_run_scan)
     return {
         "ok": True,
         "rule_count": len(rules),
@@ -205,30 +213,36 @@ async def preview_dedupe(rule_ids: list[int] | None = None, ctx=None) -> dict:
     }
 
 
-def start_dedupe(rule_ids: int | list[int], delete_items: list[dict]) -> dict:
+def start_dedupe(rule_ids: int | list[int], delete_items: list[dict], account_id: int | None = None) -> dict:
     """生成批次号并后台启动清理任务，立即返回 batch_id 供前端轮询。"""
-    if not bool(db.get_setting("media_dedupe_enabled", False)):
-        return {"ok": False, "msg": "「重复清理」总开关已关闭，请先在「策略与设置」中开启"}
-    cd = client.risk_cooldown_remaining()
-    if cd > 0:
-        return {"ok": False, "msg": f"115 风控冷却中，请 {cd} 秒后再试"}
-    if _TASK_LOCK.locked():
-        return {"ok": False, "msg": "重复清理正在执行中，请勿重复发起"}
-    t = _ACTIVE_TASK_REF.get("dedupe")
-    if t and not t.done():
-        return {"ok": False, "msg": "重复清理已在执行中，请等待当前批次结束"}
-    ok, busy_msg = transfer_gate.try_begin_exclusive("dedupe")
-    if not ok:
-        return {"ok": False, "msg": busy_msg or "当前有互斥任务正在执行中，请稍后再试"}
-    batch_id = f"ded_{uuid.uuid4().hex[:10]}"
+    from ..pan115 import manager as _pan_mgr
+    aid = _pan_mgr.resolve_account_id(account_id)
+    tok = _pan_mgr.current_account_id.set(aid)
     try:
-        task = asyncio.create_task(_run_dedupe(rule_ids, delete_items, batch_id, gate_acquired=True))
-    except Exception:
-        transfer_gate.clear_cancel()
-        transfer_gate.resume_all()
-        raise
-    _ACTIVE_TASK_REF["dedupe"] = task
-    return {"ok": True, "batch_id": batch_id, "msg": "已发起重复文件清理：正在排空转存队列后移入回收站"}
+        if not bool(db.get_setting("media_dedupe_enabled", False)):
+            return {"ok": False, "msg": "「重复清理」总开关已关闭，请先在「策略与设置」中开启"}
+        cd = client.risk_cooldown_remaining(account_id=aid)
+        if cd > 0:
+            return {"ok": False, "msg": f"115 风控冷却中，请 {cd} 秒后再试"}
+        if _TASK_LOCK.locked():
+            return {"ok": False, "msg": "重复清理正在执行中，请勿重复发起"}
+        t = _ACTIVE_TASK_REF.get("dedupe")
+        if t and not t.done():
+            return {"ok": False, "msg": "重复清理已在执行中，请等待当前批次结束"}
+        ok, busy_msg = transfer_gate.try_begin_exclusive("dedupe")
+        if not ok:
+            return {"ok": False, "msg": busy_msg or "当前有互斥任务正在执行中，请稍后再试"}
+        batch_id = f"ded_{uuid.uuid4().hex[:10]}"
+        try:
+            task = asyncio.create_task(_run_dedupe(rule_ids, delete_items, batch_id, gate_acquired=True, account_id=aid))
+        except Exception:
+            transfer_gate.clear_cancel()
+            transfer_gate.resume_all()
+            raise
+        _ACTIVE_TASK_REF["dedupe"] = task
+        return {"ok": True, "batch_id": batch_id, "msg": "已发起重复文件清理：正在排空转存队列后移入回收站"}
+    finally:
+        _pan_mgr.current_account_id.reset(tok)
 
 
 def _select_valid_deletions(groups: list[dict], delete_items: list[dict]) -> tuple[list[dict], int, int]:
@@ -278,8 +292,25 @@ async def _run_dedupe(
     delete_items: list[dict],
     batch_id: str,
     gate_acquired: bool = False,
+    account_id: int | None = None,
 ) -> dict:
     """执行重复清理：重新扫描校验 → 分批移入 115 回收站 → 逐条落账。"""
+    from ..pan115 import manager as _pan_mgr
+    aid = _pan_mgr.resolve_account_id(account_id)
+    tok = _pan_mgr.current_account_id.set(aid)
+    try:
+        return await _run_dedupe_inner(aid, rule_ids, delete_items, batch_id, gate_acquired=gate_acquired)
+    finally:
+        _pan_mgr.current_account_id.reset(tok)
+
+
+async def _run_dedupe_inner(
+    aid: int,
+    rule_ids: int | list[int],
+    delete_items: list[dict],
+    batch_id: str,
+    gate_acquired: bool = False,
+) -> dict:
     if _TASK_LOCK.locked():
         if gate_acquired:
             transfer_gate.clear_cancel()
@@ -326,7 +357,7 @@ async def _run_dedupe(
                 "mode": "dedupe", "phase": "scanning", "current": 0, "total": 0,
                 "label": "正在重新扫描并校验重复文件",
             })
-            _, groups, _ = await client.run_pan_thread(_scan_rules_sync, rids, False)
+            _, groups, _ = await client.run_pan_thread(_scan_rules_sync, rids, False, None, aid)
             valid, stale, protected = _select_valid_deletions(groups, delete_items)
             total_valid = len(valid)
             if not valid:
@@ -372,9 +403,9 @@ async def _run_dedupe(
                             per_rule_deleted[rec_rid] = per_rule_deleted.get(rec_rid, 0) + 1
                         await asyncio.to_thread(
                             db.insert,
-                            "INSERT INTO dedupe_records(batch_id,rule_id,file_id,file_name,file_path,sha1,size,status,note,created_at) "
-                            "VALUES(?,?,?,?,?,?,?,?,?,?)",
-                            (batch_id, rec_rid, rec["file_id"], rec["file_name"],
+                            "INSERT INTO dedupe_records(account_id,batch_id,rule_id,file_id,file_name,file_path,sha1,size,status,note,created_at) "
+                            "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                            (aid, batch_id, rec_rid, rec["file_id"], rec["file_name"],
                              rec["file_path"], rec["sha1"], int(rec["size"]), status, note, now),
                         )
                     if risk_hit or consec_fail >= 3:

@@ -101,18 +101,20 @@ def compute_media_organize_next_runs() -> list[str]:
 
 _last_media_fixed_trigger_minute = ""
 _pending_scheduled_organize = False
-_pending_scheduled_scrape = False
 _scheduled_ready_at = 0.0
 
 _AUTO_SCRAPE_LOCK = threading.Lock()
 _auto_scrape_first_at: float = 0.0
 _auto_scrape_deadline: float = 0.0
-_auto_scrape_retry_count: int = 0
-_auto_scrape_paths: set[str] = set()
+_auto_scrape_retry_counts: dict[int, int] = {}
+_auto_scrape_paths_by_account: dict[int, set[str]] = {}
+_auto_scrape_accounts: set[int] = set()
 
 
-def notify_new_media_for_scrape(target_path: str = "", old_replaced_file_id: str = ""):
+def notify_new_media_for_scrape(target_path: str = "", old_replaced_file_id: str = "", account_id: int | None = None):
     """转存、洗版、云下载或目录整理产生新影片后唤醒防抖自动刮削，并顺手清理被洗版淘汰的旧元数据。"""
+    from ...pan115 import manager as _pan_mgr
+    aid = _pan_mgr.resolve_account_id(account_id)
     if old_replaced_file_id:
         try:
             from . import meta_gc
@@ -128,13 +130,16 @@ def notify_new_media_for_scrape(target_path: str = "", old_replaced_file_id: str
         if _auto_scrape_first_at <= 0.0:
             _auto_scrape_first_at = now
         _auto_scrape_deadline = min(_auto_scrape_first_at + 300.0, now + 45.0)
+        _auto_scrape_accounts.add(aid)
         if tp:
-            _auto_scrape_paths.add(tp)
+            _auto_scrape_paths_by_account.setdefault(aid, set()).add(tp)
 
 
-def _match_scrape_rule_ids(paths: set[str]) -> list[int] | None:
+def _match_scrape_rule_ids(paths: set[str], account_id: int | None = None) -> list[int] | None:
     """将变更的 115 路径匹配到启用的刮削规则 ID 列表（无路径时返回 None 表示扫描全部启用规则）。"""
-    rows = db.query("SELECT id, source_dir, target_dir FROM media_rules WHERE enabled=1 AND scrape_enabled=1")
+    from ...pan115 import manager as _pan_mgr
+    aid = _pan_mgr.resolve_account_id(account_id)
+    rows = db.query("SELECT id, source_dir, target_dir FROM media_rules WHERE account_id=? AND enabled=1 AND scrape_enabled=1", (aid,))
     if not rows:
         return []
     if not paths:
@@ -166,7 +171,7 @@ async def media_organize_loop():
     3. 严格按顺序排队：整理优先执行，刮削在整理完全结束且四方门禁空闲后才执行；
     4. 若遇到转存队列或其它独占任务在运行，持续等待其到达终点，绝不并发、绝不丢弃计划。
     """
-    global _last_media_fixed_trigger_minute, _pending_scheduled_organize, _pending_scheduled_scrape, _scheduled_ready_at
+    global _last_media_fixed_trigger_minute, _pending_scheduled_organize, _scheduled_ready_at
     global _auto_scrape_first_at, _auto_scrape_deadline
     logstream.info("organize", "定时整理与刮削调度协程已启动")
     while True:
@@ -182,7 +187,6 @@ async def media_organize_loop():
             auto_on_new = bool(db.get_setting("media_scrape_enabled", False)) and bool(
                 db.get_setting("media_scrape_auto_on_new", False)
             )
-            _pending_scheduled_scrape = False
             if not org_enabled:
                 _pending_scheduled_organize = False
                 _scheduled_ready_at = 0.0
@@ -221,17 +225,19 @@ async def media_organize_loop():
                     jitter_min = max(0, min(30, int(db.get_setting("schedule_jitter_min", 0) or 0))) if db.get_setting("schedule_enabled", False) else 0
                     _scheduled_ready_at = now + (random.uniform(0, jitter_min * 60) if jitter_min > 0 else 0.0)
 
-            # 仅在派发前检查允许时段与风控冷却：时段外或冷却期内保留排队意图，结束后顺延执行
+            # 仅在派发前检查允许时段与风控冷却：时段外或全部账户冷却期内保留排队意图
             if not transfer_gate.is_in_schedule_window():
                 continue
-            if _mw().client.risk_cooldown_remaining() > 0:
+            accs = await asyncio.to_thread(db.list_accounts, True)
+            aids = [int(a["id"]) for a in accs] if accs else [1]
+            if aids and all(_mw().client.risk_cooldown_remaining(account_id=aid) > 0 for aid in aids):
                 continue
 
             # 严格排队与互斥执行：
             # 1. 执行「定时整理」
             if _pending_scheduled_organize and time.time() >= _scheduled_ready_at:
-                if transfer_gate.is_exclusive_busy():
-                    # 门禁正忙（转存中、其它排空或独占中），保持排队等待
+                if aids and all(transfer_gate.is_exclusive_busy(account_id=aid) for aid in aids):
+                    # 所有启用账户门禁正忙，保持排队等待
                     continue
                 _pending_scheduled_organize = False
                 logstream.info("organize", "⏰ 定时整理排队到达开启条件，开始执行...")
@@ -242,42 +248,81 @@ async def media_organize_loop():
                         await asyncio.to_thread(db.set_setting, "media_organize_last_run", time.time())
                 continue
 
-            # 2. 事件驱动防抖增量刮削（新影片转存 / 洗版 / 云下载 / 目录整理完成后，等待队列空闲启动）
+            # 2. 事件驱动防抖增量刮削（按账户独立检查独占门禁、冷却与转存队列，互不阻塞）
             if auto_on_new and _auto_scrape_deadline > 0 and time.monotonic() >= _auto_scrape_deadline:
-                if transfer_gate.is_exclusive_busy():
-                    continue
-                queued_row = await asyncio.to_thread(
-                    db.query, "SELECT count(*) c FROM transfers WHERE status IN ('queued','running')", one=True,
-                )
-                if queued_row and int(queued_row["c"] or 0) > 0:
-                    continue
                 with _AUTO_SCRAPE_LOCK:
-                    pending_paths = set(_auto_scrape_paths)
-                    _auto_scrape_paths.clear()
+                    pending_by_account = {
+                        aid: set(paths) for aid, paths in _auto_scrape_paths_by_account.items()
+                    }
+                    pending_aids = sorted(_auto_scrape_accounts) if _auto_scrape_accounts else [1]
+                    _auto_scrape_paths_by_account.clear()
+                    _auto_scrape_accounts.clear()
                     _auto_scrape_first_at = 0.0
                     _auto_scrape_deadline = 0.0
-                rule_ids = await asyncio.to_thread(_match_scrape_rule_ids, pending_paths)
-                if rule_ids is None or len(rule_ids) > 0:
-                    logstream.info("scrape", "✨ 检测到新影片/洗版入库且转存队列空闲，自动启动增量媒体刮削...")
-                    res = await _mw().execute_scrape_queue(mode="scan_and_run", rule_ids=rule_ids, scan_paths=pending_paths or None)
-                    global _auto_scrape_retry_count
+                matched_any = False
+                deferred = False
+                for target_aid in pending_aids:
+                    account_paths = pending_by_account.get(target_aid, set())
+                    queued_row = await asyncio.to_thread(
+                        db.query,
+                        "SELECT count(*) c FROM transfers WHERE account_id=? AND status IN ('queued','running')",
+                        (target_aid,),
+                        one=True,
+                    )
+                    if (
+                        transfer_gate.is_exclusive_busy(account_id=target_aid)
+                        or _mw().client.risk_cooldown_remaining(account_id=target_aid) > 0
+                        or (queued_row and int(queued_row["c"] or 0) > 0)
+                    ):
+                        with _AUTO_SCRAPE_LOCK:
+                            if account_paths:
+                                _auto_scrape_paths_by_account.setdefault(target_aid, set()).update(account_paths)
+                            _auto_scrape_accounts.add(target_aid)
+                        deferred = True
+                        continue
+                    rule_ids = await asyncio.to_thread(_match_scrape_rule_ids, account_paths, target_aid)
+                    if rule_ids is not None and len(rule_ids) == 0:
+                        # 该账户没有启用的刮削规则：仅跳过它，不影响其他账户
+                        continue
+                    matched_any = True
+                    logstream.info("scrape", f"✨ 检测到新影片/洗版入库且转存队列空闲（账户 #{target_aid}），自动启动增量媒体刮削...")
+                    res = await _mw().execute_scrape_queue(
+                        mode="scan_and_run", rule_ids=rule_ids,
+                        scan_paths=account_paths or None, account_id=target_aid,
+                    )
                     if isinstance(res, dict) and res.get("ok"):
-                        _auto_scrape_retry_count = 0
-                    elif pending_paths:
-                        _auto_scrape_retry_count += 1
-                        risk_hit = bool(isinstance(res, dict) and res.get("risk_aborted"))
-                        cd = _mw().client.risk_cooldown_remaining()
-                        if _auto_scrape_retry_count >= 3:
-                            logstream.warn("scrape", "⚠️ 自动增量刮削连续重试失败已达上限，暂停自动重放（可稍后手动触发）")
-                            _auto_scrape_retry_count = 0
-                        else:
-                            backoff = max(180.0, float(cd) + 30.0) if (risk_hit or cd > 0) else (120.0 * _auto_scrape_retry_count)
-                            with _AUTO_SCRAPE_LOCK:
-                                _auto_scrape_paths.update(pending_paths)
-                                if not _auto_scrape_first_at:
-                                    _auto_scrape_first_at = time.monotonic()
-                                _auto_scrape_deadline = time.monotonic() + backoff
-                else:
+                        with _AUTO_SCRAPE_LOCK:
+                            _auto_scrape_retry_counts.pop(target_aid, None)
+                        continue
+                    with _AUTO_SCRAPE_LOCK:
+                        retry_cnt = _auto_scrape_retry_counts.get(target_aid, 0) + 1
+                    if retry_cnt >= 3:
+                        with _AUTO_SCRAPE_LOCK:
+                            _auto_scrape_retry_counts.pop(target_aid, None)
+                        logstream.warn(
+                            "scrape",
+                            f"⚠️ 账户 #{target_aid} 自动增量刮削连续重试失败已达上限，暂停自动重放（可稍后手动触发）",
+                        )
+                        continue
+                    with _AUTO_SCRAPE_LOCK:
+                        _auto_scrape_retry_counts[target_aid] = retry_cnt
+                    risk_hit = bool(isinstance(res, dict) and res.get("risk_aborted"))
+                    cd = _mw().client.risk_cooldown_remaining(account_id=target_aid)
+                    backoff = max(180.0, float(cd) + 30.0) if (risk_hit or cd > 0) else (120.0 * retry_cnt)
+                    with _AUTO_SCRAPE_LOCK:
+                        if account_paths:
+                            _auto_scrape_paths_by_account.setdefault(target_aid, set()).update(account_paths)
+                        _auto_scrape_accounts.add(target_aid)
+                        if not _auto_scrape_first_at:
+                            _auto_scrape_first_at = time.monotonic()
+                        _auto_scrape_deadline = max(_auto_scrape_deadline, time.monotonic() + backoff)
+                if deferred:
+                    with _AUTO_SCRAPE_LOCK:
+                        if not _auto_scrape_first_at:
+                            _auto_scrape_first_at = time.monotonic()
+                        if _auto_scrape_deadline <= 0:
+                            _auto_scrape_deadline = time.monotonic() + 15.0
+                if not matched_any:
                     logstream.info("scrape", "ℹ️ 新入库路径未命中任何启用的刮削目录规则，跳过本次自动刮削")
         except asyncio.CancelledError:
             break

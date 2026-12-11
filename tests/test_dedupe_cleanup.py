@@ -256,3 +256,34 @@ def test_rule_min_size_mb_validation():
 def test_record_table_created():
     cols = {r["name"] for r in db.query("PRAGMA table_info(dedupe_records)")}
     assert {"batch_id", "file_id", "file_name", "file_path", "sha1", "size", "status"} <= cols
+
+
+def test_preview_dedupe_accepts_account_id(monkeypatch):
+    import asyncio
+    from backend.pan115 import manager as pan_mgr
+
+    db.execute("INSERT OR IGNORE INTO accounts(id,name,is_default,enabled,created_at) VALUES(2,'工作区B',0,1,?)", (time.time(),))
+    try:
+        rid = db.insert(
+            "INSERT INTO dedupe_rules(account_id,name,source_dir,include_subdirs,min_size_mb,enabled,created_at) "
+            "VALUES(2,'工作区B去重','/电影',1,0,1,?)",
+            (time.time(),),
+        )
+        entries = {
+            1: [_file("f1", "a.mkv", "sha11", 50), _file("f2", "a_dup.mkv", "sha11", 50)],
+        }
+        monkeypatch.setattr(dedupe_worker.client, "resolve_dir_cid", lambda path, **kw: 1)
+        monkeypatch.setattr(dedupe_worker.client, "list_entries", lambda cid, limit=2000, **kw: entries.get(int(cid), []))
+
+        async def fake_run(fn, *args, **kwargs):
+            return fn(*args, **kwargs)
+
+        monkeypatch.setattr(dedupe_worker.client, "run_pan_thread", fake_run)
+        cur_tok = pan_mgr.current_account_id.get()
+        res = asyncio.run(dedupe_worker.preview_dedupe([rid], account_id=2))
+        assert res["ok"] is True
+        assert len(res["groups"]) == 1
+        assert {it["file_id"] for it in res["groups"][0]["items"]} == {"f1", "f2"}
+        assert pan_mgr.current_account_id.get() == cur_tok
+    finally:
+        db.execute("DELETE FROM accounts WHERE id != 1")

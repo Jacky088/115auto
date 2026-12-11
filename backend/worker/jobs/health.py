@@ -4,7 +4,7 @@ import time
 
 from ... import database as db
 from ...core import logstream, transfer_gate
-from ...pan115 import client as pan
+from ...pan115 import client as pan, manager as pan_mgr
 
 def _jobs():
     """延迟获取 jobs 包门面，避免循环导入并保证测试 patch 透明生效。"""
@@ -15,12 +15,11 @@ def _jobs():
 LOG_RETENTION_SECONDS = 7 * 86400  # 日志保留 7 天，到期永久删除
 
 def stop_system(reason: str):
-    """运行期出现致命故障：自动停止系统，写实时日志，并给用户设定的 TG 推送警示。联动关闭自动归档。"""
+    """运行期出现致命故障：自动停止系统，写实时日志，并给用户设定的 TG 推送警示。保留各功能开关配置。"""
     db.set_setting("running", False)
     db.set_setting("auto_stop_reason", reason)  # 供前端仪表盘展示，用户修正后清除
-    db.set_setting("auto_move_enabled", False)  # 顶部停止时，自动归档功能联动关闭
     transfer_gate.request_cancel()
-    logstream.error("system", f"⛔ 系统已自动停止：{reason}（自动归档功能已联动关闭）")
+    logstream.error("system", f"⛔ 系统已自动停止：{reason}（配置与功能开关已保留，恢复运行后接续生效）")
     logstream.warn("system", "请按上述原因修正后，点击网页顶栏「开始运行」恢复"
                              "（队列与配置已保留，任务不会丢失）。")
     try:
@@ -36,7 +35,10 @@ def _tg_health_ok() -> bool:
     - 纯 Userbot 频道（无轮询兜底）时 Userbot 必须在线；
     - 存在启用中的轮询频道时，轮询失败率需低于阈值（如频道被删、t.me 被墙则视为失效）。
     """
-    rows = db.query("SELECT id, type, enabled FROM channels")
+    rows = db.query(
+        "SELECT c.id, c.type, c.enabled FROM channels c"
+        " JOIN accounts a ON a.id=c.account_id WHERE a.enabled=1"
+    )
     enabled = [dict(r) for r in rows if r["enabled"]]
     polling = [r for r in enabled if r["type"] == "polling"]
     userbots = [r for r in enabled if r["type"] == "userbot"]
@@ -82,6 +84,7 @@ async def health_check_loop():
     """
     logstream.info("system", "运行健康监控任务启动（按配置周期检查 115 与 TG 状态，持续巡检工作器心跳）")
     fail_streak: dict[str, int] = {"115": 0, "tg": 0}
+    acc_fail_streak: dict[int, int] = {}
     last_external_check = 0.0
     while True:
         await asyncio.sleep(60)
@@ -124,44 +127,62 @@ async def health_check_loop():
                 continue
             last_external_check = now_ts
 
-            # --- 115 Cookie ---
-            # 正在执行转存或文件整理时优先复用缓存，避免向繁忙中的 115 并发强刷校验请求
-            in_heavy_115 = (
-                transfer_gate.get_gate_state() == "organizing"
-                or transfer_gate.is_transfer_active()
-            )
-            st = await pan.run_pan_thread(pan.check_login, not in_heavy_115)
-            if st.get("ok") is None:
-                # 网络抖动等未知状态：只告警，不计入 Cookie 失效熔断（避免误停机）
-                logstream.warn("115", f"115 Cookie 检查结果未知（网络异常，Cookie 状态保持不变）: "
-                                      f"{st.get('err', '')[:200]}")
-            elif st.get("ok"):
-                if fail_streak["115"]:
-                    logstream.info("115", "115 Cookie 已恢复有效")
-                    await asyncio.to_thread(db.set_setting, "cookie_prewarn_at", 0)
-                fail_streak["115"] = 0
-            else:
+            # --- 115 Cookie（遍历所有启用中的 115 账户） ---
+            enabled_accs = await asyncio.to_thread(db.list_accounts, True)
+            if not enabled_accs:
+                enabled_accs = [{"id": pan_mgr.default_account_id(), "name": "默认账户"}]
+
+            all_failed = True
+            last_err = ""
+            for acc in enabled_accs:
+                aid = int(acc["id"])
+                acc_name = str(acc.get("name") or f"账户#{aid}")
+                with pan_mgr.account_scope(aid):
+                    # 正在执行转存或文件整理时优先复用缓存，避免向繁忙中的 115 并发强刷校验请求
+                    in_heavy_115 = (
+                        transfer_gate.get_gate_state(account_id=aid) == "organizing"
+                        or transfer_gate.is_transfer_active(account_id=aid)
+                    )
+                    st = await pan.run_pan_thread(pan.check_login, not in_heavy_115)
+                    if st.get("ok") is None:
+                        all_failed = False
+                        logstream.warn("115", f"[{acc_name}] 115 Cookie 检查结果未知（网络异常，Cookie 状态保持不变）: "
+                                              f"{st.get('err', '')[:200]}")
+                    elif st.get("ok"):
+                        all_failed = False
+                        if acc_fail_streak.get(aid, 0):
+                            logstream.info("115", f"[{acc_name}] 115 Cookie 已恢复有效")
+                            await asyncio.to_thread(db.set_account_setting, aid, "cookie_prewarn_at", 0)
+                        acc_fail_streak[aid] = 0
+                    else:
+                        acc_fail_streak[aid] = acc_fail_streak.get(aid, 0) + 1
+                        last_err = st.get("err", "")[:120]
+                        logstream.warn("115", f"[{acc_name}] 115 Cookie 检查失败（连续 {acc_fail_streak[aid]} 次）: "
+                                              f"{st.get('err', '')[:200]}")
+                        if acc_fail_streak[aid] == 1:
+                            last_pw = float(await asyncio.to_thread(db.get_account_setting, aid, "cookie_prewarn_at", 0) or 0)
+                            if time.time() - last_pw >= 21600:
+                                await asyncio.to_thread(db.set_account_setting, aid, "cookie_prewarn_at", time.time())
+                                await pan.run_pan_thread(
+                                    _jobs().notify,
+                                    f"⚠️ [{acc_name}] 115 Cookie 异常预警（首次检测失败）\n\n"
+                                    f"详情：{last_err}\n"
+                                    "当前暂未触发自动停机；若全部账户均连续失效将自动停机保护，建议提前检查或更新 Cookie。",
+                                )
+
+            if all_failed:
                 fail_streak["115"] += 1
-                logstream.warn("115", f"115 Cookie 检查失败（连续 {fail_streak['115']} 次）: "
-                                      f"{st.get('err', '')[:200]}")
-                if fail_streak["115"] == 1:
-                    last_pw = float(await asyncio.to_thread(db.get_setting, "cookie_prewarn_at", 0) or 0)
-                    if time.time() - last_pw >= 21600:
-                        await asyncio.to_thread(db.set_setting, "cookie_prewarn_at", time.time())
-                        await pan.run_pan_thread(
-                            _jobs().notify,
-                            "⚠️ 115 Cookie 异常预警（首次检测失败）\n\n"
-                            f"详情：{st.get('err', '')[:120]}\n"
-                            "当前暂未触发自动停机；若下次巡检仍失败将自动停机保护，建议提前检查或更新 Cookie。",
-                        )
                 if fail_streak["115"] >= 2:
-                    # stop_system 内含同步 TG 通知（httpx 最长 15s）：放线程池，避免阻塞事件循环
+                    # 仅当所有启用账户连续两次失效时才全系统自动停机；单账户失效仅隔离告警，不影响其他健康账户
                     await pan.run_pan_thread(
                         stop_system,
-                        f"115 Cookie 失效（{st.get('err', '')[:120]}），"
+                        f"全部启用中的 115 账户 Cookie 均已失效（{last_err}），"
                         "转存已无法进行。请到「账号管理」重新扫码登录或导入 Cookie。")
                     fail_streak = {"115": 0, "tg": 0}
+                    acc_fail_streak.clear()
                     continue
+            else:
+                fail_streak["115"] = 0
 
             # --- TG 状态 ---
             if await asyncio.to_thread(_tg_health_ok):

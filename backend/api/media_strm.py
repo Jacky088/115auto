@@ -9,10 +9,20 @@ from pydantic import BaseModel
 from backend import database as db
 from backend.api.manage._common import _like_escape
 from backend.core import transfer_gate
+from backend.pan115 import manager as pan_mgr
 from backend.worker import media_worker
 from backend.worker.media_worker import strm as media_strm
 
 router = APIRouter()
+
+
+def _report_cache(key: str) -> tuple[int, object]:
+    """读取当前工作区的战报缓存；仅默认工作区回退到旧版全局战报。"""
+    aid = pan_mgr.resolve_account_id(None)
+    rep = db.get_account_setting(aid, key, None)
+    if (not isinstance(rep, dict) or not rep.get("batch_id")) and aid == db.get_default_account_id():
+        rep = db.get_setting(key, None)
+    return aid, rep
 
 
 def _valid_http_url(url: str) -> bool:
@@ -62,8 +72,9 @@ def _validate_rel_pan_path(raw: str, label: str) -> None:
         raise HTTPException(400, f"{label}不能包含 . 或 .. 路径段")
 
 
-def validate_and_normalize_strm_settings(data: dict) -> None:
+def validate_and_normalize_strm_settings(data: dict, account_id: int | None = None) -> None:
     """规范化并强校验 STRM / OpenList / Emby 联动参数。"""
+    aid = pan_mgr.resolve_account_id(account_id)
     if "media_strm_openlist_url" in data:
         data["media_strm_openlist_url"] = media_strm.normalize_openlist_url(data["media_strm_openlist_url"] or "")
     if "media_strm_openlist_mount" in data:
@@ -81,9 +92,9 @@ def validate_and_normalize_strm_settings(data: dict) -> None:
         else:
             data.pop("media_emby_api_key", None)
 
-    eff_strm_on = bool(data.get("media_strm_enabled", db.get_setting("media_strm_enabled", False)))
-    eff_ol_url = str(data.get("media_strm_openlist_url", db.get_setting("media_strm_openlist_url", "")) or "").strip()
-    eff_ol_mount = str(data.get("media_strm_openlist_mount", db.get_setting("media_strm_openlist_mount", "")) or "").strip()
+    eff_strm_on = bool(data.get("media_strm_enabled", db.get_account_setting(aid, "media_strm_enabled", False)))
+    eff_ol_url = str(data.get("media_strm_openlist_url", db.get_account_setting(aid, "media_strm_openlist_url", "")) or "").strip()
+    eff_ol_mount = str(data.get("media_strm_openlist_mount", db.get_account_setting(aid, "media_strm_openlist_mount", "")) or "").strip()
     if eff_strm_on or eff_ol_url:
         if not _valid_http_url(eff_ol_url):
             raise HTTPException(400, "OpenList 公网地址须为以 http:// 或 https:// 开头的有效 URL")
@@ -93,9 +104,9 @@ def validate_and_normalize_strm_settings(data: dict) -> None:
     if eff_strm_on and not eff_ol_mount:
         raise HTTPException(400, "开启本地 .strm 生成时，必须填写 OpenList 挂载路径前缀（如 /d/115媒体库）")
 
-    eff_emby_refresh = bool(data.get("media_emby_auto_refresh", db.get_setting("media_emby_auto_refresh", False)))
-    eff_emby_url = str(data.get("media_emby_url", db.get_setting("media_emby_url", "")) or "").strip()
-    eff_emby_key = str(data.get("media_emby_api_key", db.get_setting("media_emby_api_key", "")) or "").strip()
+    eff_emby_refresh = bool(data.get("media_emby_auto_refresh", db.get_account_setting(aid, "media_emby_auto_refresh", False)))
+    eff_emby_url = str(data.get("media_emby_url", db.get_account_setting(aid, "media_emby_url", "")) or "").strip()
+    eff_emby_key = str(data.get("media_emby_api_key", db.get_account_setting(aid, "media_emby_api_key", "")) or "").strip()
     if eff_emby_refresh or eff_emby_url:
         if not _valid_http_url(eff_emby_url):
             raise HTTPException(400, "请填写有效的 Emby 服务地址（以 http:// 或 https:// 开头）")
@@ -104,15 +115,16 @@ def validate_and_normalize_strm_settings(data: dict) -> None:
             raise HTTPException(400, "Emby API Key 为必填项，请先填写并保存 Emby API Key")
 
 
-def validate_media_schedule_settings(data: dict) -> None:
+def validate_media_schedule_settings(data: dict, account_id: int | None = None) -> None:
     """严格门禁校验：开启定时整理/自动增量刮削前，校验对应总开关、TMDB 与启用规则是否就绪。"""
+    aid = pan_mgr.resolve_account_id(account_id)
     eff_org_on = bool(data.get("media_organize_enabled", db.get_setting("media_organize_enabled", False)))
     if not eff_org_on and "media_organize_schedule_enabled" not in data:
         data["media_organize_schedule_enabled"] = False
     if bool(data.get("media_organize_schedule_enabled", db.get_setting("media_organize_schedule_enabled", False))):
         if not eff_org_on:
             raise HTTPException(400, "开启「定时整理」前，请先开启「目录整理」功能总开关")
-        org_row = db.query("SELECT count(*) c FROM media_rules WHERE enabled=1 AND organize_enabled=1", one=True)
+        org_row = db.query("SELECT count(*) c FROM media_rules WHERE account_id=? AND enabled=1 AND organize_enabled=1", (aid,), one=True)
         if int((org_row["c"] if org_row else 0) or 0) <= 0:
             raise HTTPException(400, "开启「定时整理」前，请先在「目录整理」中添加并启用至少 1 条整理规则")
 
@@ -123,28 +135,29 @@ def validate_media_schedule_settings(data: dict) -> None:
         if not eff_scr_on:
             raise HTTPException(400, "开启「新片/洗版自动增量刮削」前，请先开启「媒体刮削」功能总开关")
         if not str(db.get_setting("tmdb_api_key", "") or "").strip():
-            raise HTTPException(400, "开启「新片/洗版自动增量刮削」前，请先在「系统设置」配置 TMDB API Key")
-        scr_row = db.query("SELECT count(*) c FROM media_rules WHERE enabled=1 AND scrape_enabled=1", one=True)
+            raise HTTPException(400, "开启「新片/洗版自动增量刮削」前，请先在「订阅追剧」配置 TMDB API Key")
+        scr_row = db.query("SELECT count(*) c FROM media_rules WHERE account_id=? AND enabled=1 AND scrape_enabled=1", (aid,), one=True)
         if int((scr_row["c"] if scr_row else 0) or 0) <= 0:
             raise HTTPException(400, "开启「新片/洗版自动增量刮削」前，请先在「媒体刮削」中添加并启用至少 1 条刮削目录")
 
-    eff_strm_on = bool(data.get("media_strm_enabled", db.get_setting("media_strm_enabled", False)))
+    eff_strm_on = bool(data.get("media_strm_enabled", db.get_account_setting(aid, "media_strm_enabled", False)))
     if (not eff_strm_on or not eff_scr_on) and "media_strm_auto_on_scrape" not in data:
         data["media_strm_auto_on_scrape"] = False
-    if bool(data.get("media_strm_auto_on_scrape", db.get_setting("media_strm_auto_on_scrape", False))):
+    if bool(data.get("media_strm_auto_on_scrape", db.get_account_setting(aid, "media_strm_auto_on_scrape", False))):
         if not eff_strm_on:
             raise HTTPException(400, "开启「刮削后自动增量生成 STRM」前，请先开启「STRM 生成」功能总开关")
         if not eff_scr_on:
             raise HTTPException(400, "开启「刮削后自动增量生成 STRM」前，请先开启「媒体刮削」功能总开关")
         if not str(db.get_setting("tmdb_api_key", "") or "").strip():
-            raise HTTPException(400, "开启「刮削后自动增量生成 STRM」前，请先在「系统设置」配置 TMDB API Key")
-        scr_row = db.query("SELECT count(*) c FROM media_rules WHERE enabled=1 AND scrape_enabled=1", one=True)
+            raise HTTPException(400, "开启「刮削后自动增量生成 STRM」前，请先在「订阅追剧」配置 TMDB API Key")
+        scr_row = db.query("SELECT count(*) c FROM media_rules WHERE account_id=? AND enabled=1 AND scrape_enabled=1", (aid,), one=True)
         if int((scr_row["c"] if scr_row else 0) or 0) <= 0:
             raise HTTPException(400, "开启「刮削后自动增量生成 STRM」前，请先在「媒体刮削」中添加并启用至少 1 条刮削目录")
 
 
 @router.post("/emby/key")
 def save_emby_key(body: EmbyKeyIn):
+    aid = pan_mgr.resolve_account_id(None)
     key = str(body.media_emby_api_key or "").strip()
     if not key:
         raise HTTPException(400, "Emby API Key 为必填项，不能为空")
@@ -152,16 +165,17 @@ def save_emby_key(body: EmbyKeyIn):
         url = str(body.media_emby_url or "").strip().rstrip("/")
         if url and not _valid_http_url(url):
             raise HTTPException(400, "Emby 服务地址须为有效的 http:// 或 https:// 地址")
-        db.set_setting("media_emby_url", url)
-    db.set_setting("media_emby_api_key", key)
+        db.set_account_setting(aid, "media_emby_url", url)
+    db.set_account_setting(aid, "media_emby_api_key", key)
     return {"ok": True, "media_emby_api_key_configured": True}
 
 
 @router.delete("/emby/key")
 def clear_emby_key():
-    db.set_setting("media_emby_api_key", "")
-    if bool(db.get_setting("media_emby_auto_refresh", False)):
-        db.set_setting("media_emby_auto_refresh", False)
+    aid = pan_mgr.resolve_account_id(None)
+    db.set_account_setting(aid, "media_emby_api_key", "")
+    if bool(db.get_account_setting(aid, "media_emby_auto_refresh", False)):
+        db.set_account_setting(aid, "media_emby_auto_refresh", False)
     return {"ok": True, "media_emby_api_key_configured": False}
 
 
@@ -169,29 +183,33 @@ def clear_emby_key():
 async def rebuild_strm_files():
     if not await asyncio.to_thread(media_worker.is_system_running):
         raise HTTPException(400, "系统顶部运行开关已停止，请先启动系统后再执行 STRM 生成")
-    settings = await asyncio.to_thread(media_worker.get_media_settings)
+    aid = pan_mgr.resolve_account_id(None)
+    settings = await asyncio.to_thread(media_worker.get_media_settings, account_id=aid)
     if not bool(settings.get("media_strm_enabled")):
         raise HTTPException(400, "「STRM 生成」功能总开关已关闭，请先在「策略与设置」中开启")
     base = media_strm.normalize_openlist_url(settings.get("media_strm_openlist_url") or "")
     mount = media_strm.normalize_mount_prefix(settings.get("media_strm_openlist_mount") or "")
     if not base or not mount:
         raise HTTPException(400, "请先在「策略与设置」配置并保存 OpenList 公网地址与挂载路径前缀")
-    if transfer_gate.is_exclusive_busy():
-        mode = transfer_gate.get_active_mode()
-        raise HTTPException(409, f"当前有互斥任务（{mode}）正在排队或执行中，请等待结束后再执行 STRM 生成")
-    t = media_worker._ACTIVE_TASK_REF.get("strm")
+    if transfer_gate.is_exclusive_busy(account_id=aid):
+        mode_label = transfer_gate.get_active_mode_label(account_id=aid)
+        raise HTTPException(409, f"当前有互斥任务（{mode_label}）正在排队或执行中，请等待结束后再执行 STRM 生成")
+    ref_key = f"strm:{aid}"
+    t = media_worker._ACTIVE_TASK_REF.get(ref_key)
     if t and not t.done():
         raise HTTPException(409, "STRM 生成已在执行队列中")
-    media_worker._ACTIVE_TASK_REF["strm"] = asyncio.create_task(
-        media_worker.execute_strm_rebuild_queue(trigger="manual")
+    media_worker._ACTIVE_TASK_REF[ref_key] = asyncio.create_task(
+        media_worker.execute_strm_rebuild_queue(trigger="manual", account_id=aid)
     )
     return {"ok": True, "msg": "已发起 STRM 生成/重建：正在后台按序写入本地 .strm 文件"}
 
 
 @router.get("/strm/logs")
 def list_strm_logs(action: str = "", search: str = "", page: int = 1, page_size: int = 30):
-    where = ["1=1"]
-    params: list = []
+    from backend.pan115 import manager as _pan_mgr
+    aid = _pan_mgr.resolve_account_id(None)
+    where = ["account_id=?"]
+    params: list = [aid]
     if action:
         where.append("action=?")
         params.append(action)
@@ -212,18 +230,21 @@ def list_strm_logs(action: str = "", search: str = "", page: int = 1, page_size:
 
 @router.delete("/strm/logs")
 def clear_strm_logs():
-    db.execute("DELETE FROM media_strm_logs")
+    from backend.pan115 import manager as _pan_mgr
+    aid = _pan_mgr.resolve_account_id(None)
+    db.execute("DELETE FROM media_strm_logs WHERE account_id=?", (aid,))
     return {"ok": True}
 
 
 @router.get("/strm/latest-report")
 def get_latest_strm_report():
     """返回最近一轮 STRM 生成战报（含 Emby 联动状态与按作品聚合的最多前 20 部摘要）。"""
-    rep = db.get_setting("media_strm_last_report", None)
+    aid, rep = _report_cache("media_strm_last_report")
     if not isinstance(rep, dict) or not rep.get("batch_id"):
         row = db.query(
             "SELECT MAX(created_at) AS finished_at, COUNT(*) AS files_written "
-            "FROM media_strm_logs WHERE action IN ('generate','rebuild')",
+            "FROM media_strm_logs WHERE account_id=? AND action IN ('generate','rebuild')",
+            (aid,),
             one=True,
         )
         if not row or not row["finished_at"]:
@@ -246,12 +267,13 @@ def get_latest_strm_report():
 @router.get("/organize/latest-report")
 def get_latest_organize_report():
     """返回最近一轮目录整理战报（不论手动或定时，仅取最新一轮；附带该批次当前可撤销数）。"""
-    rep = db.get_setting("media_organize_last_report", None)
+    aid, rep = _report_cache("media_organize_last_report")
     if not isinstance(rep, dict) or not rep.get("batch_id"):
         row = db.query(
             "SELECT batch_id, MAX(created_at) AS finished_at, COUNT(*) AS done "
-            "FROM organized_records WHERE (action IS NULL OR action != 'auto_move') AND batch_id != '' "
+            "FROM organized_records WHERE account_id=? AND (action IS NULL OR action != 'auto_move') AND batch_id != '' "
             "GROUP BY batch_id ORDER BY MAX(id) DESC LIMIT 1",
+            (aid,),
             one=True,
         )
         if not row:
@@ -278,8 +300,8 @@ def get_latest_organize_report():
         st = db.query(
             "SELECT SUM(CASE WHEN COALESCE(status,'done')='done' AND undone=0 THEN 1 ELSE 0 END) AS active_cnt, "
             "SUM(CASE WHEN COALESCE(status,'done')='done' AND undone=1 THEN 1 ELSE 0 END) AS undone_cnt "
-            "FROM organized_records WHERE batch_id=? AND (action IS NULL OR action != 'auto_move')",
-            (bid,),
+            "FROM organized_records WHERE account_id=? AND batch_id=? AND (action IS NULL OR action != 'auto_move')",
+            (aid, bid),
             one=True,
         )
         if st:
@@ -301,8 +323,9 @@ def list_organize_records_paged(
     page: int = 1,
     page_size: int = 30,
 ):
-    where = ["(action IS NULL OR action != 'auto_move')"]
-    params: list = []
+    aid = pan_mgr.resolve_account_id(None)
+    where = ["account_id=?", "(action IS NULL OR action != 'auto_move')"]
+    params: list = [aid]
     st_val = str(status or "").strip()
     if st_val == "done":
         where.append("COALESCE(status,'done')='done' AND undone=0")
@@ -333,7 +356,7 @@ def list_organize_records_paged(
 @router.get("/scrape/latest-report")
 def get_latest_scrape_report():
     """返回最近一轮媒体刮削战报（不论手动、自动增量还是队列提交，仅取最新一轮）。"""
-    rep = db.get_setting("media_scrape_last_report", None)
+    aid, rep = _report_cache("media_scrape_last_report")
     if not isinstance(rep, dict) or not rep.get("batch_id"):
         row = db.query(
             "SELECT MAX(COALESCE(finished_at, updated_at, created_at)) AS finished_at, "
@@ -341,7 +364,8 @@ def get_latest_scrape_report():
             "SUM(CASE WHEN status='need_confirm' THEN 1 ELSE 0 END) AS confirm_cnt, "
             "SUM(CASE WHEN status='skipped' THEN 1 ELSE 0 END) AS skip_cnt, "
             "SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END) AS fail_cnt "
-            "FROM media_tasks WHERE task_kind='scrape' AND status IN ('done','need_confirm','skipped','failed')",
+            "FROM media_tasks WHERE account_id=? AND task_kind='scrape' AND status IN ('done','need_confirm','skipped','failed')",
+            (aid,),
             one=True,
         )
         if not row or not row["finished_at"]:
@@ -367,8 +391,9 @@ def get_latest_scrape_report():
 
 @router.get("/scrape/records")
 def list_scrape_records(status: str = "", search: str = "", page: int = 1, page_size: int = 30):
-    where = ["task_kind='scrape'"]
-    params: list = []
+    aid = pan_mgr.resolve_account_id(None)
+    where = ["account_id=?", "task_kind='scrape'"]
+    params: list = [aid]
     if status:
         where.append("status=?")
         params.append(status)

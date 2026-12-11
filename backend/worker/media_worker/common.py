@@ -6,9 +6,12 @@ import json
 import random
 import time
 
-from ... import database as db
+from pathlib import Path
+
+from ... import config, database as db
 from ...core import logstream, transfer_gate
 from ...core.media_parser import ParsedMedia, parse_media_filename
+from ...pan115 import manager as _pan_mgr
 from ...pan115.client import normalize_title
 
 def _mw():
@@ -49,11 +52,13 @@ def _is_risk_error(err: Exception | str) -> bool:
     return any(str(k).lower() in s for k in kws) or "405" in s or "limit" in s
 
 
-def _get_lock(name: str) -> asyncio.Lock:
-    lk = _mw()._TASK_LOCKS.get(name)
+def _get_lock(name: str, account_id: int | None = None) -> asyncio.Lock:
+    aid = _pan_mgr.resolve_account_id(account_id)
+    key = name if aid == 1 else f"{name}:{aid}"
+    lk = _mw()._TASK_LOCKS.get(key)
     if lk is None:
         lk = asyncio.Lock()
-        _mw()._TASK_LOCKS[name] = lk
+        _mw()._TASK_LOCKS[key] = lk
     return lk
 
 
@@ -61,8 +66,22 @@ def is_system_running() -> bool:
     return str(db.get_setting("running", False)).lower() == "true"
 
 
-def get_media_settings() -> dict:
-    """读取整理刮削相关全部设置项。"""
+_ACCOUNT_MEDIA_KEYS = frozenset({
+    "media_strm_enabled",
+    "media_strm_auto_on_scrape",
+    "media_strm_openlist_url",
+    "media_strm_openlist_mount",
+    "media_strm_pan_root",
+    "media_local_meta_dir",
+    "media_emby_url",
+    "media_emby_api_key",
+    "media_emby_auto_refresh",
+})
+
+
+def get_media_settings(account_id: int | None = None) -> dict:
+    """读取整理刮削相关全部设置项（STRM 挂载前缀/本地路径等按 account_id 隔离）。"""
+    aid = _pan_mgr.resolve_account_id(account_id)
     keys = (
         "tmdb_api_key",
         "media_organize_enabled",
@@ -108,7 +127,14 @@ def get_media_settings() -> dict:
     )
     out = {}
     for k in keys:
-        out[k] = db.get_setting(k, db.DEFAULT_SETTINGS.get(k))
+        if k in _ACCOUNT_MEDIA_KEYS:
+            out[k] = db.get_account_setting(aid, k, db.DEFAULT_SETTINGS.get(k))
+        else:
+            out[k] = db.get_setting(k, db.DEFAULT_SETTINGS.get(k))
+    # 多账户默认本地元数据/STRM 目录隔离：1 号账户沿用原 MEDIA_META_DIR，其余账户自动隔离到 acc_{id}
+    if aid > 1 and not str(out.get("media_local_meta_dir") or "").strip():
+        out["media_local_meta_dir"] = str((Path(config.MEDIA_META_DIR) / f"acc_{aid}").resolve())
+    out["account_id"] = aid
     ft_raw = out.get("media_organize_fixed_times")
     if isinstance(ft_raw, str):
         try:
@@ -190,16 +216,18 @@ async def _interruptible_batch_rest(
         await asyncio.sleep(min(0.4, max(0.05, end - time.monotonic())))
 
 
-def _load_db_transfer_hints() -> tuple[dict[str, dict], dict[str, dict]]:
-    """加载已转存记录与追更订阅作为第三层解析线索。
+def _load_db_transfer_hints(account_id: int | None = None) -> tuple[dict[str, dict], dict[str, dict]]:
+    """加载当前账户的已转存记录与追更订阅作为第三层解析线索。
 
     返回 `(by_norm_title, by_sub_id)`，供 `parse_media_context` 快速匹配。
     """
+    aid = _pan_mgr.resolve_account_id(account_id)
     by_title: dict[str, dict] = {}
     try:
         subs = db.query(
             "SELECT keyword, aliases, last_title, kind, tmdb_id "
-            "FROM subscriptions WHERE enabled=1 ORDER BY id DESC LIMIT 300"
+            "FROM subscriptions WHERE account_id=? AND enabled=1 ORDER BY id DESC LIMIT 300",
+            (aid,),
         )
         for r in subs:
             names: list[str] = []
@@ -231,7 +259,8 @@ def _load_db_transfer_hints() -> tuple[dict[str, dict], dict[str, dict]]:
     try:
         tr_rows = db.query(
             "SELECT title, category, target_dir FROM transfers "
-            "WHERE status='success' AND title != '' ORDER BY id DESC LIMIT 500"
+            "WHERE account_id=? AND status='success' AND title != '' ORDER BY id DESC LIMIT 500",
+            (aid,),
         )
         for r in tr_rows:
             raw_t = str(r["title"] or "").strip()
@@ -294,7 +323,7 @@ def _should_skip_extra(file_name: str, size_bytes: int, pm: ParsedMedia, setting
     return False
 
 
-def apply_subscription_tmdb(pm: ParsedMedia, type_hint: str = "auto") -> bool:
+def apply_subscription_tmdb(pm: ParsedMedia, type_hint: str = "auto", account_id: int | None = None) -> bool:
     """若文件名未显式携带 [tmdbid] 但命中订阅追剧绑定，则直接注入订阅的 tmdb_id。"""
     if getattr(pm, "tmdb_id", None):
         return False
@@ -306,10 +335,13 @@ def apply_subscription_tmdb(pm: ParsedMedia, type_hint: str = "auto") -> bool:
     cand_norms.discard("")
     if not cand_norms:
         return False
+    from ...pan115 import manager as _pan_mgr
+    aid = _pan_mgr.resolve_account_id(account_id)
     try:
         rows = db.query(
             "SELECT keyword, aliases, tmdb_id, kind FROM subscriptions "
-            "WHERE tmdb_id IS NOT NULL AND tmdb_id > 0 ORDER BY enabled DESC, id DESC"
+            "WHERE account_id=? AND tmdb_id IS NOT NULL AND tmdb_id > 0 ORDER BY enabled DESC, id DESC",
+            (aid,),
         )
     except Exception:
         return False

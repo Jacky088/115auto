@@ -17,8 +17,10 @@ poster_router = APIRouter(prefix="/api/media")
 def list_records(batch_id: str = "", undone: str = "all", limit: int = 120):
     # 整理刮削账本只展示本模块的记录：定时文件整理（auto_move）的移动账本
     # 在「分流记录 → 整理记录」页展示，两套账本互不混排
-    where = ["(action IS NULL OR action != 'auto_move')"]
-    params: list = []
+    from ...pan115 import manager as _pan_mgr
+    aid = _pan_mgr.resolve_account_id(None)
+    where = ["account_id=?", "(action IS NULL OR action != 'auto_move')"]
+    params: list = [aid]
     if batch_id:
         where.append("batch_id=?")
         params.append(batch_id)
@@ -39,11 +41,15 @@ async def undo_records(body: UndoIn):
 
 
 def _resolve_task_meta_dir(task_id: int) -> Path:
-    row = db.query("SELECT local_meta_dir FROM media_tasks WHERE id=?", (int(task_id),), one=True)
+    row = db.query("SELECT local_meta_dir, account_id FROM media_tasks WHERE id=?", (int(task_id),), one=True)
     if not row or not row["local_meta_dir"]:
         raise HTTPException(404, "该任务尚无本地生成的元数据目录")
-    custom_root = str(db.get_setting("media_local_meta_dir", "") or "").strip()
-    base = (Path(custom_root).expanduser() if custom_root else config.MEDIA_META_DIR).resolve()
+    task_aid = int(row["account_id"] or 1)
+    custom_root = str(db.get_account_setting(task_aid, "media_local_meta_dir", "") or "").strip()
+    if custom_root:
+        base = Path(custom_root).expanduser().resolve()
+    else:
+        base = config.MEDIA_META_DIR.resolve()
     target = Path(row["local_meta_dir"]).resolve()
     if target == base or not target.is_relative_to(base):
         raise HTTPException(403, "元数据路径超出允许根目录")

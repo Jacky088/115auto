@@ -266,7 +266,7 @@ def test_notify_new_media_debounce_and_rule_matching(isolated_env):
 
     scheduler._auto_scrape_first_at = 0.0
     scheduler._auto_scrape_deadline = 0.0
-    scheduler._auto_scrape_paths.clear()
+    scheduler._auto_scrape_paths_by_account.clear()
 
     # 开关关闭时不触发
     db.set_setting("media_scrape_auto_on_new", False)
@@ -277,12 +277,12 @@ def test_notify_new_media_debounce_and_rule_matching(isolated_env):
     db.set_setting("media_scrape_auto_on_new", True)
     scheduler.notify_new_media_for_scrape("/电影/新片")
     assert scheduler._auto_scrape_deadline > 0
-    assert scheduler._match_scrape_rule_ids(scheduler._auto_scrape_paths) == [rid1]
+    assert scheduler._match_scrape_rule_ids(scheduler._auto_scrape_paths_by_account.get(1, set())) == [rid1]
     assert scheduler._match_scrape_rule_ids({"/临时剧集/某剧"}) == [rid2]
 
     scheduler._auto_scrape_first_at = 0.0
     scheduler._auto_scrape_deadline = 0.0
-    scheduler._auto_scrape_paths.clear()
+    scheduler._auto_scrape_paths_by_account.clear()
     db.set_setting("media_scrape_auto_on_new", False)
 
 

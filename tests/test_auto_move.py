@@ -357,18 +357,21 @@ def test_switch_enforcement():
         assert e.status_code == 400
         assert "未开启" in str(e.detail)
 
-    # 4. 验证用户主动停止或系统致命故障停止时，auto_move_enabled 联动重置为 False
+    # 4. 验证用户主动停止或系统致命故障停止时（对齐媒体中心）：只关闭 running，不再重置 auto_move_enabled 持久化开关
     db.set_setting("running", "true")
     db.set_setting("auto_move_enabled", True)
     manage.system_stop()
     assert str(db.get_setting("running")).lower() == "false"
-    assert str(db.get_setting("auto_move_enabled")).lower() == "false"
+    assert bool(db.get_setting("auto_move_enabled")) is True
+    # 停机期间开关虽保留，但执行入口依然受 running 总闸门控拦截
+    res_after_stop = asyncio.run(jobs.execute_auto_move(trigger="manual"))
+    assert res_after_stop["ok"] is False and "系统处于停止状态" in res_after_stop["msg"]
 
     db.set_setting("running", "true")
     db.set_setting("auto_move_enabled", True)
     jobs.stop_system("测试故障停止")
     assert str(db.get_setting("running")).lower() == "false"
-    assert str(db.get_setting("auto_move_enabled")).lower() == "false"
+    assert bool(db.get_setting("auto_move_enabled")) is True
 
 
 def test_phase_gating_and_drain():
@@ -442,11 +445,13 @@ def test_api_endpoints():
 
     rule_id = rules[0]["id"]
 
-    # 3. 更新设置（系统停止时拒绝开启，系统运行时允许开启）
+    # 3. 更新设置（对齐媒体中心：系统停止时允许保存配置开关，仅限制必须有规则/有效时段；执行期仍受 running 门控）
     db.set_setting("running", "false")
+    manage.update_auto_move_settings({"auto_move_enabled": True})
+    assert manage.get_auto_move_rules()["settings"]["auto_move_enabled"] is True
     try:
-        manage.update_auto_move_settings({"auto_move_enabled": True})
-        assert False, "Should fail when system is stopped"
+        asyncio.run(manage.run_auto_move_now())
+        assert False, "Should fail execution when system is stopped"
     except manage.HTTPException as e:
         assert "系统处于停止状态" in str(e.detail)
 

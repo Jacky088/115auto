@@ -32,14 +32,13 @@ def _mw():
     return media_worker
 
 
-async def preview_organize(rule_ids: list[int] | None = None, ctx=None) -> dict:
-    """Dry-Run 预览待整理条目（只读 115 目录树与本地规则计算，零网盘写操作）。
-
-    ctx 由异步预览任务传入：走扫描索引增量 + 预算控制；不传则实时全量扫描。
-    """
-    if transfer_gate.is_exclusive_busy():
+async def preview_organize(rule_ids: list[int] | None = None, ctx=None, account_id: int | None = None) -> dict:
+    """Dry-Run 预览待整理条目（只读 115 目录树与本地规则计算，零网盘写操作）。"""
+    from ...pan115 import manager as _pan_mgr
+    aid = _pan_mgr.resolve_account_id(account_id)
+    if transfer_gate.is_exclusive_busy(account_id=aid):
         return {"ok": False, "msg": "当前有独占写任务正在执行，请待结束后再预览", "items": []}
-    settings = await asyncio.to_thread(get_media_settings)
+    settings = await asyncio.to_thread(get_media_settings, aid)
     scan_stats: dict = {}
     rules, items = await _mw().client.run_pan_thread(
         _mw()._scan_rules_sync, rule_ids, "organize_enabled", settings, False, scan_stats, ctx)
@@ -79,27 +78,69 @@ async def preview_organize(rule_ids: list[int] | None = None, ctx=None) -> dict:
     }
 
 async def execute_organize_queue(rule_ids: list[int] | None = None, trigger: str = "manual",
-                                 include_ids: list[str] | None = None) -> dict:
-    """模块 A：目录整理严格单队列顺序执行。
+                                 include_ids: list[str] | None = None, account_id: int | None = None) -> dict:
+    """模块 A：目录整理严格单队列顺序执行；定时触发时跨已启用账户并线独立运行。"""
+    from ...pan115 import manager as _pan_mgr
+    if account_id is None and trigger == "schedule":
+        accs = await asyncio.to_thread(db.list_accounts, True)
+        aids = [int(a["id"]) for a in accs] if accs else [1]
+        if len(aids) > 1:
+            results = await asyncio.gather(
+                *(_execute_organize_for_account(aid, rule_ids=rule_ids, trigger=trigger, include_ids=include_ids) for aid in aids),
+                return_exceptions=True,
+            )
+            ok_res = [r for r in results if isinstance(r, dict)]
+            return {
+                "ok": any(r.get("ok") for r in ok_res),
+                "done": sum(int(r.get("done") or 0) for r in ok_res),
+                "skipped": sum(int(r.get("skipped") or 0) for r in ok_res),
+                "failed": sum(int(r.get("failed") or 0) for r in ok_res),
+                "accounts": results,
+            }
+        return await _execute_organize_for_account(aids[0], rule_ids=rule_ids, trigger=trigger, include_ids=include_ids)
+    return await _execute_organize_for_account(
+        _pan_mgr.resolve_account_id(account_id), rule_ids=rule_ids, trigger=trigger, include_ids=include_ids,
+    )
 
-    include_ids 非 None 时，仅处理预览阶段用户明确勾选的 file_id（预览后新增文件不处理）。
-    """
+
+async def _execute_organize_for_account(
+    aid: int,
+    *,
+    rule_ids: list[int] | None = None,
+    trigger: str = "manual",
+    include_ids: list[str] | None = None,
+) -> dict:
+    from ...pan115 import manager as _pan_mgr
+    tok = _pan_mgr.current_account_id.set(aid)
+    try:
+        return await _execute_organize_inner(aid, rule_ids=rule_ids, trigger=trigger, include_ids=include_ids)
+    finally:
+        _pan_mgr.current_account_id.reset(tok)
+
+
+async def _execute_organize_inner(
+    aid: int,
+    *,
+    rule_ids: list[int] | None = None,
+    trigger: str = "manual",
+    include_ids: list[str] | None = None,
+) -> dict:
     if not is_system_running():
         return {"ok": False, "msg": "系统处于停止状态，请先点击顶栏「运行」启动系统"}
     if not await asyncio.to_thread(lambda: bool(db.get_setting("media_organize_enabled", False))):
         return {"ok": False, "msg": "「目录整理」总开关已关闭，请先在「策略与设置」中开启"}
-    cd = _mw().client.risk_cooldown_remaining()
+    cd = _mw().client.risk_cooldown_remaining(account_id=aid)
     if cd > 0:
         return {"ok": False, "risk_aborted": True, "msg": f"115 风控冷却中，请 {cd} 秒后再试"}
 
-    lock = _get_lock("organize")
+    lock = _get_lock("organize", aid)
     if lock.locked():
         return {"ok": False, "msg": "目录整理正在执行中，请勿重复发起"}
 
     started_at = time.monotonic()
-    settings = await asyncio.to_thread(get_media_settings)
+    settings = await asyncio.to_thread(get_media_settings, aid)
 
-    ok, busy_msg = transfer_gate.try_begin_exclusive("organize")
+    ok, busy_msg = transfer_gate.try_begin_exclusive("organize", account_id=aid)
     if not ok:
         return {"ok": False, "msg": busy_msg}
 
@@ -165,9 +206,9 @@ async def execute_organize_queue(rule_ids: list[int] | None = None, trigger: str
                     now = time.time()
                     tid = await asyncio.to_thread(
                         db.insert,
-                        "INSERT INTO media_tasks(task_kind,rule_id,media_type,source_dir,source_cid,file_id,orig_name,orig_path,"
-                        "parsed_json,target_path,target_name,status,batch_id,created_at,updated_at) VALUES('organize',?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                        (it["rule_id"], pm.media_type, it["source_dir"], it["source_cid"], it["file_id"],
+                        "INSERT INTO media_tasks(account_id,task_kind,rule_id,media_type,source_dir,source_cid,file_id,orig_name,orig_path,"
+                        "parsed_json,target_path,target_name,status,batch_id,created_at,updated_at) VALUES(?,'organize',?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (aid, it["rule_id"], pm.media_type, it["source_dir"], it["source_cid"], it["file_id"],
                          it["orig_name"], it["orig_path"], json.dumps(pm.to_dict(), ensure_ascii=False),
                          full_dest_dir, final_name, "running", batch_id, now, now),
                     )
@@ -200,10 +241,10 @@ async def execute_organize_queue(rule_ids: list[int] | None = None, trigger: str
                             await asyncio.to_thread(
                                 db.insert,
                                 "INSERT INTO organized_records "
-                                "(task_id, file_id, parent_cid, sha1, size, orig_path, orig_name, dest_path, dest_name, action, status, note, batch_id, undone, created_at) "
-                                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'skip', 'skipped', ?, ?, 0, ?)",
+                                "(account_id, task_id, file_id, parent_cid, sha1, size, orig_path, orig_name, dest_path, dest_name, action, status, note, batch_id, undone, created_at) "
+                                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'skip', 'skipped', ?, ?, 0, ?)",
                                 (
-                                    tid, it["file_id"], str(it.get("parent_cid") or ""), str(it.get("sha1") or ""),
+                                    aid, tid, it["file_id"], str(it.get("parent_cid") or ""), str(it.get("sha1") or ""),
                                     int(it.get("size") or 0), it["orig_path"], it["orig_name"],
                                     str(res.get("dest_path") or full_dest_dir), str(res.get("dest_name") or final_name),
                                     skip_reason, batch_id, time.time(),
@@ -229,17 +270,17 @@ async def execute_organize_queue(rule_ids: list[int] | None = None, trigger: str
                         await asyncio.to_thread(
                             db.insert,
                             "INSERT INTO organized_records "
-                            "(task_id, file_id, parent_cid, sha1, size, orig_path, orig_name, dest_path, dest_name, action, status, note, batch_id, undone, created_at) "
-                            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'fail', 'failed', ?, ?, 0, ?)",
+                            "(account_id, task_id, file_id, parent_cid, sha1, size, orig_path, orig_name, dest_path, dest_name, action, status, note, batch_id, undone, created_at) "
+                            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'fail', 'failed', ?, ?, 0, ?)",
                             (
-                                tid, it["file_id"], str(it.get("parent_cid") or ""), str(it.get("sha1") or ""),
+                                aid, tid, it["file_id"], str(it.get("parent_cid") or ""), str(it.get("sha1") or ""),
                                 int(it.get("size") or 0), it["orig_path"], it["orig_name"],
                                 full_dest_dir, final_name, str(e)[:300], batch_id, time.time(),
                             ),
                         )
                         if _is_risk_error(e):
                             consec_risk += 1
-                            if consec_risk >= 2 or _mw().client.risk_cooldown_remaining() > 0:
+                            if consec_risk >= 2 or _mw().client.risk_cooldown_remaining(account_id=aid) > 0:
                                 alert_msg = "🚨 目录整理触发 115 风控拦截，已立即安全熔断并恢复主程序队列！"
                                 logstream.error("organize", alert_msg)
                                 raise _RiskCircuitBreak("触发 115 风控限制，目录整理已安全熔断")
@@ -303,9 +344,6 @@ async def execute_organize_queue(rule_ids: list[int] | None = None, trigger: str
         if _mw()._ACTIVE_TASK_REF.get("organize") is asyncio.current_task():
             _mw()._ACTIVE_TASK_REF["organize"] = None
         transfer_gate.clear_cancel()
-        # 同步调用（不 await to_thread）：resume 内部只有短暂锁与事件 set；
-        # 若在此让出事件循环，新独占任务可能恰好 begin_exclusive 成功后被旧任务的
-        # resume 误复位门闸（jobs.auto_move 的 finally 亦为同步调用，口径一致）
         transfer_gate.resume_all()
 
     elapsed_sec = int(round(time.monotonic() - started_at))
@@ -335,7 +373,7 @@ async def execute_organize_queue(rule_ids: list[int] | None = None, trigger: str
             for g in all_groups[:20]
         ],
     }
-    await asyncio.to_thread(db.set_setting, "media_organize_last_report", latest_report)
+    await asyncio.to_thread(db.set_account_setting, aid, "media_organize_last_report", latest_report)
 
     tg_text = _build_organize_tg_report(
         outcome=outcome,
@@ -420,33 +458,40 @@ def _undo_records_sync(records: list[dict]) -> tuple[int, int]:
     return undone, failed
 
 
-async def undo_organized(batch_id: str = "", record_id: int = 0) -> dict:
+async def undo_organized(batch_id: str = "", record_id: int = 0, account_id: int | None = None) -> dict:
     """按单条记录或整个批次安全撤销已移动/重命名的网盘文件。"""
-    if transfer_gate.is_exclusive_busy():
+    from ...pan115 import manager as _pan_mgr
+    aid = _pan_mgr.resolve_account_id(account_id)
+    if transfer_gate.is_exclusive_busy(account_id=aid):
         return {"ok": False, "msg": "当前正在执行整理或刮削，请待结束后再执行撤销"}
     if not record_id and not batch_id:
         return {"ok": False, "msg": "请指定需要撤销的记录 ID 或批次 ID"}
 
-    lock = _get_lock("organize")
+    lock = _get_lock("organize", aid)
     if lock.locked():
         return {"ok": False, "msg": "目录整理或撤销任务已在执行中，请稍后再试"}
-    cd = _mw().client.risk_cooldown_remaining()
+    cd = _mw().client.risk_cooldown_remaining(account_id=aid)
     if cd > 0:
         return {"ok": False, "msg": f"115 风控冷却中，请 {cd} 秒后再试"}
 
-    ok, busy_msg = transfer_gate.try_begin_exclusive("organize", require_running=False)
+    ok, busy_msg = transfer_gate.try_begin_exclusive("organize", require_running=False, account_id=aid)
     if not ok:
         return {"ok": False, "msg": busy_msg}
 
+    tok = _pan_mgr.current_account_id.set(aid)
     try:
         async with lock:
             if record_id:
                 rows = [dict(r) for r in await asyncio.to_thread(
-                    db.query, "SELECT * FROM organized_records WHERE id=? AND COALESCE(status,'done')='done' AND undone=0", (int(record_id),)
+                    db.query,
+                    "SELECT * FROM organized_records WHERE account_id=? AND id=? AND COALESCE(status,'done')='done' AND undone=0",
+                    (aid, int(record_id)),
                 )]
             else:
                 rows = [dict(r) for r in await asyncio.to_thread(
-                    db.query, "SELECT * FROM organized_records WHERE batch_id=? AND COALESCE(status,'done')='done' AND undone=0 ORDER BY id DESC", (batch_id,)
+                    db.query,
+                    "SELECT * FROM organized_records WHERE account_id=? AND batch_id=? AND COALESCE(status,'done')='done' AND undone=0 ORDER BY id DESC",
+                    (aid, batch_id),
                 )]
             if not rows:
                 return {"ok": False, "msg": "没有找到可撤销的未回退记录"}
@@ -454,5 +499,6 @@ async def undo_organized(batch_id: str = "", record_id: int = 0) -> dict:
             undone, failed = await _mw().client.run_pan_thread(_undo_records_sync, rows)
             return {"ok": undone > 0, "undone": undone, "failed": failed, "msg": f"已撤销 {undone} 条，失败 {failed} 条"}
     finally:
-        transfer_gate.clear_cancel()
-        transfer_gate.resume_all()
+        _pan_mgr.current_account_id.reset(tok)
+        transfer_gate.clear_cancel(account_id=aid)
+        transfer_gate.resume_all(account_id=aid)

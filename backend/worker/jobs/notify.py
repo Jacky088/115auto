@@ -26,6 +26,19 @@ def enqueue_tg_message(
     chat_id = str(db.get_setting("notify_chat_id", "") or "").strip()
     if not token or not chat_id:
         return False
+    try:
+        from ...pan115 import manager as _pan_mgr
+        aid = _pan_mgr.current_account_id.get()
+        if aid is not None:
+            accs = db.list_accounts(enabled_only=True)
+            if len(accs) > 1:
+                acc = next((a for a in accs if int(a["id"]) == int(aid)), None)
+                if acc and acc.get("name"):
+                    tag = f"[{acc['name']}]"
+                    if tag not in str(text or ""):
+                        text = f"{tag} {text}"
+    except Exception:
+        pass
     if len(str(text or "")) > 3800:
         text = str(text)[:3740].rstrip() + "\n…（内容较长已截断，完整记录请查看网页）"
     try:
@@ -480,7 +493,7 @@ def notify_transfer(title: str, category: str, source: str, target: str,
         pass  # 通知失败不影响转存
 
 
-def check_space_alert(trigger: str = ""):
+def check_space_alert(trigger: str = "", account_id: int | None = None):
     """115 空间告急提醒：使用率跨过 90% / 95% 时推送一次醒目通知。
 
     阈值与仪表盘空间条变红一致（≥90%）。同一档位 24 小时内不重复推送，避免
@@ -490,34 +503,39 @@ def check_space_alert(trigger: str = ""):
     try:
         if not db.get_setting("notify_transfer_success", True):
             return
-        sp = pan.space_info()
+        from ...pan115 import manager as pan_mgr
+        aid = pan_mgr.resolve_account_id(account_id)
+        acc = db.get_account(aid)
+        with pan_mgr.account_scope(aid):
+            sp = pan.space_info()
         total = int(sp.get("total") or 0)
         use = int(sp.get("use") or 0)
         if total <= 0:
             return
         ratio = use * 100.0 / total
         level = 95 if ratio >= 95 else 90 if ratio >= 90 else 0
-        prev = int(db.get_setting("space_alert_level", 0) or 0)
+        prev = int(db.get_account_setting(aid, "space_alert_level", 0) or 0)
         if level == 0:
             if prev:
-                db.set_setting("space_alert_level", 0)
+                db.set_account_setting(aid, "space_alert_level", 0)
             return
         if level < prev:  # 空间略有回落（如 95% → 92%）：静默降档，便于再次跨档提醒
-            db.set_setting("space_alert_level", level)
+            db.set_account_setting(aid, "space_alert_level", level)
             return
-        last = float(db.get_setting("space_alert_at", 0) or 0)
+        last = float(db.get_account_setting(aid, "space_alert_at", 0) or 0)
         if level <= prev and time.time() - last < 86400:
             return  # 同档位 24 小时内只提醒一次
         remain = max(total - use, 0)
-        _jobs().notify("🟥🟥 115 空间告急！ 🟥🟥\n\n"
+        acc_label = f"（工作区：{acc['name']}）" if (acc and len(db.list_accounts(enabled_only=False)) > 1) else ""
+        _jobs().notify(f"🟥🟥 115 空间告急！{acc_label} 🟥🟥\n\n"
                f"📊 已用：{_fmt_size(use)} / {_fmt_size(total)}（{ratio:.1f}%）\n"
                f"📉 剩余：{_fmt_size(remain)}\n"
                + (f"📌 触发：{trigger}\n" if trigger else "") +
                "\n⚠️ 空间接近上限，后续转存/云下载可能失败。请到 115 网盘或网页「网盘文件」清理，也可在「系统设置」调低每日上限。\n"
                "空间降至 90% 以下后自动解除。")
-        db.set_setting("space_alert_level", level)
-        db.set_setting("space_alert_at", time.time())
+        db.set_account_setting(aid, "space_alert_level", level)
+        db.set_account_setting(aid, "space_alert_at", time.time())
         logstream.warn("system",
-                       f"115 空间告急：已用 {ratio:.1f}%（{_fmt_size(use)} / {_fmt_size(total)}）")
+                       f"115 空间告急{acc_label}：已用 {ratio:.1f}%（{_fmt_size(use)} / {_fmt_size(total)}）")
     except Exception as e:
         logstream.warn("system", f"空间告急检查失败: {e}")

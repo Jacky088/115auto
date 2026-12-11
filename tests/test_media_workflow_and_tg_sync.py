@@ -262,9 +262,9 @@ def test_scrape_0sec_skip_plain_tg_report_and_web_commit(tmp_path):
     assert "🎬 115 媒体刮削本轮完成" in msg
     assert "自动落盘 1 项｜跳过待确认 1 部" in msg
     assert "🎬 星球大战 (1977) [tmdbid=11]（1 部｜NFO + 海报）" in msg
-    assert "待确认作品" in msg and "待确认列表" in msg
+    assert "待确认作品" in msg and "媒体中心 → 媒体刮削 → 待确认" in msg
     assert "沙丘" in msg and "最高候选" in msg
-    assert "待确认列表" in msg and "确认并提交" in msg
+    assert "媒体中心 → 媒体刮削 → 待确认" in msg and "确认并提交" in msg
     assert "▶️ 主程序转存与云下载已恢复运行" in msg
 
     task_row = dict(db.query("SELECT * FROM media_tasks WHERE status='need_confirm' ORDER BY id DESC LIMIT 1", one=True))
@@ -395,7 +395,7 @@ def test_media_api_routes_and_bot_callbacks(tmp_path):
         assert calls == [
             ("answerCallbackQuery", {
                 "callback_query_id": "cq_legacy",
-                "text": "刮削确认与提交队列已调整为统一在网页「整理刮削 → 待确认列表」操作",
+                "text": "请直接点击卡片上的候选按钮确认，或前往网页「媒体中心 → 媒体刮削 → 待确认」操作",
                 "show_alert": True,
             })
         ]
@@ -761,7 +761,7 @@ def test_scrape_groups_ambiguous_tv_episodes_and_risk_circuit_breaker(tmp_path):
     assert len(pj["_grouped_items"]) == 3
     assert len(scr_sent) == 1
     assert "（共 3 集）" in scr_sent[0]
-    assert "待确认列表" in scr_sent[0]
+    assert "媒体中心 → 媒体刮削 → 待确认" in scr_sent[0]
     assert "`" not in scr_sent[0]
 
     # 再次扫描时，组内全部 3 集 file_id 都被跳过，绝不重复生卡
@@ -1581,6 +1581,112 @@ def test_meta_gc_on_replace_and_manual_orphan(tmp_path):
     assert (switch_dir / "movie.nfo").is_file()
     assert not (switch_dir / "tvshow.nfo").exists()
     assert not (switch_dir / "Season 01").exists()
+
+
+def test_tg_m_pick_callback_multi_account_and_probe_free_meta_gc(tmp_path):
+    """覆盖 Batch 1 P0 回归：
+    1) TG m:pick:<tid>:<idx> 按 task.account_id 提交并展示 selected_title；
+    2) scrape_rules 读取分账户 media_scrape_tg_confirm；
+    3) 原地规则二次全量扫描不误杀已完成 task/nfo，且 _safe_meta_path 不创建 _probe 目录。
+    """
+    from unittest.mock import patch
+    from backend.worker import bot_commands
+    from backend.worker.bot import dispatch as bot_dispatch, scrape_flow
+    from backend.worker.media_worker import meta_gc, scanner
+
+    db.execute(
+        "INSERT OR IGNORE INTO accounts(id,name,is_default,enabled,created_at) VALUES(2,'工作区2',0,1,?)",
+        (time.time(),),
+    )
+    try:
+        db.set_account_setting(2, "media_scrape_tg_confirm", True)
+        db.set_setting("running", True)
+        meta_root2 = tmp_path / "meta_acc2"
+        db.set_account_setting(2, "media_local_meta_dir", str(meta_root2))
+
+        # 1) m:pick 路由与跨账户 commit
+        assert bot_dispatch._handle_scrape_callback is scrape_flow._handle_scrape_callback
+        cands = json.dumps([{"tmdb_id": 603, "media_type": "movie", "title": "黑客帝国", "year": "1999"}], ensure_ascii=False)
+        tid = db.insert(
+            "INSERT INTO media_tasks(account_id,task_kind,media_type,rule_id,source_dir,file_id,orig_name,orig_path,status,candidates_json,created_at,updated_at) "
+            "VALUES(2,'scrape','movie',1,'/电影','f_m1','Matrix.mkv','/电影/Matrix.mkv','need_confirm',?,1,1)",
+            (cands,),
+        )
+        calls = []
+
+        class _FakeClient:
+            async def post(self, url, json=None):
+                calls.append((url.rsplit("/", 1)[-1], json))
+
+                class _R:
+                    status_code = 200
+                    text = "{}"
+                return _R()
+
+        scheduled_aids = []
+        with patch.object(media_worker, "schedule_commit_runner_if_idle", side_effect=lambda account_id=None: scheduled_aids.append(account_id)):
+            asyncio.run(scrape_flow._handle_scrape_callback(
+                _FakeClient(), "tok", "-1001",
+                {"id": "cq_m1", "data": f"m:pick:{tid}:0", "message": {"message_id": 88}},
+            ))
+
+        assert scheduled_aids == [2]
+        row = dict(db.query("SELECT * FROM media_tasks WHERE id=?", (tid,), one=True))
+        assert row["status"] == "queued"
+        assert row["select_source"] == "tg"
+        assert any(c[0] == "editMessageText" and "黑客帝国" in c[1]["text"] for c in calls)
+        assert any(c[0] == "answerCallbackQuery" and "已确认并提交刮削队列" in c[1]["text"] for c in calls)
+        assert callable(bot_commands._handle_scrape_callback)
+
+        # 2) 原地 rule 二次全量扫描：Exclude 前保留 live_id 且不建 _probe 目录
+        rid = db.insert(
+            "INSERT INTO media_rules(account_id,name,source_dir,target_dir,media_type,organize_enabled,scrape_enabled,enabled,created_at) "
+            "VALUES(2,'原地电影','/原地电影','/原地电影','movie',0,1,1,?)",
+            (time.time(),),
+        )
+        movie_dir = meta_root2 / "黑客帝国 (1999) [tmdbid=603]"
+        movie_dir.mkdir(parents=True, exist_ok=True)
+        (movie_dir / "movie.nfo").write_text("<movie/>", encoding="utf-8")
+        done_tid = db.insert(
+            "INSERT INTO media_tasks(account_id,task_kind,media_type,rule_id,source_dir,file_id,orig_name,orig_path,target_name,status,local_meta_dir,created_at,updated_at) "
+            "VALUES(2,'scrape','movie',?,'/原地电影','f_done1','Matrix.mkv','/原地电影/黑客帝国 (1999) [tmdbid=603]/黑客帝国 (1999) [tmdbid=603].mkv','黑客帝国 (1999) [tmdbid=603].mkv','done',?,1,1)",
+            (rid, str(movie_dir)),
+        )
+        db.execute(
+            "INSERT INTO organized_records(account_id,file_id,orig_name,orig_path,dest_path,dest_name,action,status,created_at) "
+            "VALUES(2,'f_done1','Matrix.mkv','/原地电影/Matrix.mkv','/原地电影/黑客帝国 (1999) [tmdbid=603]','黑客帝国 (1999) [tmdbid=603].mkv','move','done',1)",
+        )
+        rule_row = dict(db.query("SELECT * FROM media_rules WHERE id=?", (rid,), one=True))
+        tree = {
+            10: [{"id": "20", "name": "黑客帝国 (1999) [tmdbid=603]", "is_dir": True, "size": 0}],
+            20: [{"id": "f_done1", "name": "黑客帝国 (1999) [tmdbid=603].mkv", "is_dir": False, "size": 2 * 1024**3, "sha1": "S1"}],
+        }
+        from backend.pan115 import manager as pan_mgr
+        stats_out = {}
+        tok = pan_mgr.current_account_id.set(2)
+        try:
+            with patch.object(pan, "resolve_dir_cid", side_effect=lambda p: 10 if p == "/原地电影" else 20), \
+                 patch.object(pan, "list_entries", side_effect=lambda cid, limit=2000: tree.get(int(cid), [])):
+                _, scanned_items = scanner._scan_rules_sync(
+                    [rid], "scrape_enabled", {"account_id": 2}, stats_out=stats_out,
+                )
+        finally:
+            pan_mgr.current_account_id.reset(tok)
+        assert scanned_items == []  # 已被 organized_records 排除
+        assert "f_done1" in stats_out.get("scanned_live_ids", set())
+
+        with patch.object(scanner, "_collect_target_live_ids_sync", return_value=(set(), {rid})):
+            changed = asyncio.run(meta_gc.reconcile_after_scrape(media_worker, [rule_row], scanned_items, stats_out, None, account_id=2))
+        assert changed is False
+        assert (movie_dir / "movie.nfo").exists()
+        assert db.query("SELECT status FROM media_tasks WHERE id=?", (done_tid,), one=True)["status"] == "done"
+        assert not (meta_root2 / "_probe").exists()
+    finally:
+        db.execute("DELETE FROM organized_records")
+        db.execute("DELETE FROM media_tasks")
+        db.execute("DELETE FROM media_rules")
+        db.execute("DELETE FROM account_settings WHERE account_id != 1")
+        db.execute("DELETE FROM accounts WHERE id != 1")
 
 
 

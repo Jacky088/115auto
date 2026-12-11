@@ -51,8 +51,10 @@ def _scan_rules_sync(
     ctx 由异步预览任务传入：目录列表走扫描索引（TTL 内 0 请求、增量提前停止、预算截断）；
     ctx=None 时保持原有 client.walk_media_tree 实时全量扫描。
     """
-    sql = f"SELECT * FROM media_rules WHERE enabled=1 AND {mode_col}=1"
-    params: list = []
+    from ...pan115 import manager as _pan_mgr
+    aid = _pan_mgr.resolve_account_id(settings.get("account_id") if isinstance(settings, dict) else None)
+    sql = f"SELECT * FROM media_rules WHERE account_id=? AND enabled=1 AND {mode_col}=1"
+    params: list = [aid]
     if rule_ids:
         placeholders = ",".join("?" for _ in rule_ids)
         sql += f" AND id IN ({placeholders})"
@@ -255,6 +257,9 @@ def _scan_rules_sync(
         for it in raw_entries:
             it["ep_stats"] = dict(dir_stats.get(it["dir_path"], {"video_count": 1, "max_ep": it["parsed"].episode or 0}))
             items.append(it)
+
+    if stats_out is not None:
+        stats_out["scanned_live_ids"] = {str(it["file_id"]) for it in items if it.get("file_id")}
 
     # 默认跳过已执行整理过的文件（organized_records 未撤销），避免重复预览同一批内容
     items, excluded = scan_index.exclude_organized(items)
@@ -515,11 +520,14 @@ def _apply_media_placement_sync(
         if moved_parent_cids is not None and str(parent_cid_int) != str(item.get("source_cid")):
             moved_parent_cids.append(str(parent_cid_int))
 
+    from ...pan115 import manager as _pan_mgr
+    aid = _pan_mgr.resolve_account_id(settings.get("account_id") if isinstance(settings, dict) else None)
     now = time.time()
     db.insert(
-        "INSERT INTO organized_records(task_id,file_id,parent_cid,sha1,size,orig_path,orig_name,"
-        "dest_cid,dest_path,dest_name,action,tmdb_id,batch_id,undone,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,0,?)",
+        "INSERT INTO organized_records(account_id,task_id,file_id,parent_cid,sha1,size,orig_path,orig_name,"
+        "dest_cid,dest_path,dest_name,action,tmdb_id,batch_id,undone,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?)",
         (
+            aid,
             int(task_id or 0),
             str(item["file_id"]),
             str(item.get("parent_cid") or ""),
@@ -560,9 +568,10 @@ def _apply_media_placement_sync(
                 sub_moved += 1
                 time.sleep(random.uniform(0.2, 0.45) * _mw().client.pace_factor())
                 db.insert(
-                    "INSERT INTO organized_records(task_id,file_id,parent_cid,sha1,size,orig_path,orig_name,"
-                    "dest_cid,dest_path,dest_name,action,tmdb_id,batch_id,undone,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,0,?)",
+                    "INSERT INTO organized_records(account_id,task_id,file_id,parent_cid,sha1,size,orig_path,orig_name,"
+                    "dest_cid,dest_path,dest_name,action,tmdb_id,batch_id,undone,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?)",
                     (
+                        aid,
                         int(task_id or 0),
                         str(sub["id"]),
                         str(item.get("parent_cid") or ""),

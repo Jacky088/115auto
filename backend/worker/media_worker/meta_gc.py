@@ -7,18 +7,19 @@ from pathlib import Path
 import shutil
 import time
 
-from ... import database as db
-from ...core.tmdb_scraper import compute_local_meta_dir
+from ... import config, database as db
 
 
-def _safe_meta_path(path_str: str) -> Path | None:
+def _safe_meta_path(path_str: str, account_id: int | None = None) -> Path | None:
     """仅允许操作本地刮削元数据根目录下的子目录，绝不越界或误删根目录本身。"""
     raw = str(path_str or "").strip()
     if not raw:
         return None
     try:
-        custom = str(db.get_setting("media_local_meta_dir", "") or "").strip()
-        root = compute_local_meta_dir("_probe", custom).parent.resolve()
+        from ...pan115 import manager as _pan_mgr
+        aid = _pan_mgr.resolve_account_id(account_id)
+        custom = str(db.get_account_setting(aid, "media_local_meta_dir", "") or "").strip()
+        root = (Path(custom).expanduser() if custom else config.MEDIA_META_DIR).resolve()
         target = Path(raw).resolve()
         if target == root or not target.is_relative_to(root):
             return None
@@ -36,11 +37,12 @@ def _remove_task_meta_files(
     nfo_removed = 0
     dirs_removed = 0
     old_dir_raw = str(task_row.get("local_meta_dir") or "").strip()
-    old_dir = _safe_meta_path(old_dir_raw)
+    task_aid = task_row.get("account_id")
+    old_dir = _safe_meta_path(old_dir_raw, account_id=task_aid)
     if not old_dir or not old_dir.exists():
         return 0, 0
 
-    new_resolved = _safe_meta_path(new_meta_dir)
+    new_resolved = _safe_meta_path(new_meta_dir, account_id=task_aid)
     # 1. 若为剧集单集且新版文件名 stem 已变（或跨目录），删除旧单集 .nfo 并清理空季夹
     if str(task_row.get("media_type") or "") == "tv" and task_row.get("target_name"):
         old_stem = os.path.splitext(str(task_row["target_name"]))[0]
@@ -185,16 +187,19 @@ def gc_reconcile_live_files(
     live_file_ids: set[str],
     rule_ids: set[int],
     scope_paths: set[str] | None = None,
+    account_id: int | None = None,
 ) -> dict:
     """以 115 目标目录当前存活文件为准做 1:1 严格对账（支持电影、单集级剧集清理与增量局部对账）。"""
     if not rule_ids:
         return {"tasks_marked": 0, "nfo_removed": 0, "dirs_removed": 0}
+    from ...pan115 import manager as _pan_mgr
+    aid = _pan_mgr.resolve_account_id(account_id)
     placeholders = ",".join("?" for _ in rule_ids)
     rows = [
         dict(r)
         for r in db.query(
-            f"SELECT * FROM media_tasks WHERE task_kind='scrape' AND status='done' AND rule_id IN ({placeholders})",
-            tuple(sorted(rule_ids)),
+            f"SELECT * FROM media_tasks WHERE account_id=? AND task_kind='scrape' AND status='done' AND rule_id IN ({placeholders})",
+            (aid, *sorted(rule_ids)),
         )
     ]
     now = time.time()
@@ -223,7 +228,7 @@ def gc_reconcile_live_files(
                 nfo_rm += nr
                 dir_rm += dr
             elif removed_items and surviving:
-                old_dir = _safe_meta_path(str(r.get("local_meta_dir") or ""))
+                old_dir = _safe_meta_path(str(r.get("local_meta_dir") or ""), account_id=r.get("account_id"))
                 if old_dir:
                     for ri in removed_items:
                         oname = str(ri.get("orig_name") or "")
@@ -249,12 +254,12 @@ def gc_reconcile_live_files(
     return {"tasks_marked": marked, "nfo_removed": nfo_rm, "dirs_removed": dir_rm}
 
 
-def gc_orphan_local_metadata(live_file_ids: set[str], inplace_rule_ids: set[int]) -> dict:
+def gc_orphan_local_metadata(live_file_ids: set[str], inplace_rule_ids: set[int], account_id: int | None = None) -> dict:
     """复用全量扫描得到的存活 file_id 集合，对账清理用户手动删改后遗留的孤儿本地元数据。"""
-    return gc_reconcile_live_files(live_file_ids, inplace_rule_ids, scope_paths=None)
+    return gc_reconcile_live_files(live_file_ids, inplace_rule_ids, scope_paths=None, account_id=account_id)
 
 
-async def reconcile_after_scrape(mw, rules: list[dict], items: list[dict], scan_stats: dict, scan_paths) -> bool:
+async def reconcile_after_scrape(mw, rules: list[dict], items: list[dict], scan_stats: dict, scan_paths, account_id: int | None = None) -> bool:
     """刮削扫描完成后执行 1:1 孤儿元数据对账（全量含非原地目标库，增量仅限成功扫描的子路径）。"""
     import asyncio
     from ...core import logstream
@@ -263,7 +268,9 @@ async def reconcile_after_scrape(mw, rules: list[dict], items: list[dict], scan_
     ok_rids = set(scan_stats.get("scanned_ok_rules") or set())
     if not ok_rids:
         return False
-    live_ids = {str(it["file_id"]) for it in items if it.get("file_id")}
+    live_ids = set(scan_stats.get("scanned_live_ids") or set()) | {
+        str(it["file_id"]) for it in items if it.get("file_id")
+    }
     scope_paths = set(scan_stats.get("scanned_ok_paths") or set()) if scan_paths else None
     if not scan_paths:
         extra_live, reconciled_rids = await mw.client.run_pan_thread(scanner._collect_target_live_ids_sync, rules, ok_rids)
@@ -275,7 +282,7 @@ async def reconcile_after_scrape(mw, rules: list[dict], items: list[dict], scan_
         }
     if not reconciled_rids:
         return False
-    gc_res = await asyncio.to_thread(gc_reconcile_live_files, live_ids, reconciled_rids, scope_paths)
+    gc_res = await asyncio.to_thread(gc_reconcile_live_files, live_ids, reconciled_rids, scope_paths, account_id)
     if gc_res["tasks_marked"] > 0 or gc_res["nfo_removed"] > 0 or gc_res["dirs_removed"] > 0:
         logstream.info(
             "scrape",

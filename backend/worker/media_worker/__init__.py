@@ -43,6 +43,35 @@ from ...pan115.client import normalize_title, strip_duplicate_suffix  # noqa: F4
 _TASK_LOCKS: dict[str, asyncio.Lock] = {}
 _ACTIVE_TASK_REF: dict[str, asyncio.Task | None] = {"organize": None, "scrape": None, "strm": None}
 _COMMIT_WAKEUP_REQUESTED: bool = False
+_COMMIT_WAKEUP_ACCOUNTS: set[int] = set()
+
+
+def _wakeup_aid(account_id: int | None = None) -> int:
+    from ...pan115 import manager as _pan_mgr
+    return _pan_mgr.resolve_account_id(account_id)
+
+
+def request_commit_wakeup(account_id: int | None = None) -> None:
+    global _COMMIT_WAKEUP_REQUESTED
+    aid = _wakeup_aid(account_id)
+    _COMMIT_WAKEUP_ACCOUNTS.add(aid)
+    if aid == 1:
+        _COMMIT_WAKEUP_REQUESTED = True
+
+
+def has_commit_wakeup(account_id: int | None = None) -> bool:
+    aid = _wakeup_aid(account_id)
+    return aid in _COMMIT_WAKEUP_ACCOUNTS or (aid == 1 and bool(_COMMIT_WAKEUP_REQUESTED))
+
+
+def consume_commit_wakeup(account_id: int | None = None) -> bool:
+    global _COMMIT_WAKEUP_REQUESTED
+    aid = _wakeup_aid(account_id)
+    hit = aid in _COMMIT_WAKEUP_ACCOUNTS or (aid == 1 and bool(_COMMIT_WAKEUP_REQUESTED))
+    _COMMIT_WAKEUP_ACCOUNTS.discard(aid)
+    if aid == 1:
+        _COMMIT_WAKEUP_REQUESTED = False
+    return hit
 
 from .common import (  # noqa: E402, F401
     MediaCancelled,
@@ -88,7 +117,6 @@ from .scanner import (  # noqa: E402, F401
 from .scheduler import (  # noqa: E402, F401
     _last_media_fixed_trigger_minute,
     _pending_scheduled_organize,
-    _pending_scheduled_scrape,
     compute_media_organize_next_runs,
     media_organize_loop,
     notify_new_media_for_scrape,

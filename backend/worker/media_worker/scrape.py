@@ -67,20 +67,40 @@ async def execute_scrape_queue(
     rule_ids: list[int] | None = None,
     scan_paths: list[str] | set[str] | None = None,
     trigger: str | None = None,
+    account_id: int | None = None,
 ) -> dict:
     """模块 B：媒体刮削引擎（`scan_and_run` 扫描+刮削，或 `commit_only` 消费人工已确认队列）。"""
+    from ...pan115 import manager as _pan_mgr
+    aid = _pan_mgr.resolve_account_id(account_id)
+    tok = _pan_mgr.current_account_id.set(aid)
+    try:
+        return await _execute_scrape_inner(
+            aid, mode=mode, rule_ids=rule_ids, scan_paths=scan_paths, trigger=trigger,
+        )
+    finally:
+        _pan_mgr.current_account_id.reset(tok)
+
+
+async def _execute_scrape_inner(
+    aid: int,
+    *,
+    mode: str = "scan_and_run",
+    rule_ids: list[int] | None = None,
+    scan_paths: list[str] | set[str] | None = None,
+    trigger: str | None = None,
+) -> dict:
     if not is_system_running():
         return {"ok": False, "msg": "系统处于停止状态，请先点击顶栏「运行」启动系统"}
     if not await asyncio.to_thread(lambda: bool(db.get_setting("media_scrape_enabled", False))):
         return {"ok": False, "msg": "「媒体刮削」总开关已关闭，请先在「策略与设置」中开启"}
-    cd = _mw().client.risk_cooldown_remaining()
+    cd = _mw().client.risk_cooldown_remaining(account_id=aid)
     if cd > 0:
         return {"ok": False, "risk_aborted": True, "msg": f"115 风控冷却中，请 {cd} 秒后再试"}
 
-    settings = await asyncio.to_thread(get_media_settings)
+    settings = await asyncio.to_thread(get_media_settings, aid)
     api_key = str(settings.get("tmdb_api_key") or "").strip()
     if not api_key:
-        return {"ok": False, "msg": "请先在「系统设置」填写有效的 TMDB API Key 再运行媒体刮削"}
+        return {"ok": False, "msg": "请先在「订阅追剧」填写有效的 TMDB API Key 再运行媒体刮削"}
 
     try:
         conf_th = float(settings.get("media_scrape_confidence_threshold", 85) or 85)
@@ -91,7 +111,7 @@ async def execute_scrape_queue(
     except (TypeError, ValueError):
         margin_th = 12.0
 
-    lock = _get_lock("scrape")
+    lock = _get_lock("scrape", aid)
     if lock.locked():
         return {"ok": False, "msg": "媒体刮削任务正在执行中，请勿重复发起"}
 
@@ -154,7 +174,8 @@ async def execute_scrape_queue(
                     pending_rows = await asyncio.to_thread(
                         db.query,
                         "SELECT id, rule_id, media_type, file_id, status, parsed_json FROM media_tasks "
-                        "WHERE task_kind='scrape' AND status IN ('need_confirm','staged','queued') ORDER BY id ASC",
+                        "WHERE account_id=? AND task_kind='scrape' AND status IN ('need_confirm','staged','queued') ORDER BY id ASC",
+                        (aid,),
                     )
                     pending_file_ids: set[str] = set()
                     for pr in pending_rows:
@@ -250,9 +271,9 @@ async def execute_scrape_queue(
 
                         tid = await asyncio.to_thread(
                             db.insert,
-                            "INSERT INTO media_tasks(task_kind,rule_id,media_type,source_dir,source_cid,file_id,orig_name,orig_path,"
-                            "parsed_json,status,batch_id,created_at,updated_at) VALUES('scrape',?,?,?,?,?,?,?,?,?,?,?,?)",
-                            (it["rule_id"], pm.media_type, it["source_dir"], it["source_cid"], it["file_id"],
+                            "INSERT INTO media_tasks(account_id,task_kind,rule_id,media_type,source_dir,source_cid,file_id,orig_name,orig_path,"
+                            "parsed_json,status,batch_id,created_at,updated_at) VALUES(?,'scrape',?,?,?,?,?,?,?,?,?,?,?,?)",
+                            (aid, it["rule_id"], pm.media_type, it["source_dir"], it["source_cid"], it["file_id"],
                              it["orig_name"], it["orig_path"], json.dumps(parsed_snap, ensure_ascii=False),
                              "running", run_batch_id, now, now),
                         )
@@ -397,17 +418,19 @@ async def execute_scrape_queue(
             if not no_rules_exit:
                 q_cnt_row = await asyncio.to_thread(
                     db.query,
-                    "SELECT count(*) c FROM media_tasks WHERE task_kind='scrape' AND status='queued'",
+                    "SELECT count(*) c FROM media_tasks WHERE account_id=? AND task_kind='scrape' AND status='queued'",
+                    (aid,),
                     one=True,
                 )
                 total_queued = int(q_cnt_row["c"]) if q_cnt_row else 0
                 commit_idx = 0
                 while True:
                     _check_not_cancelled()
-                    _mw()._COMMIT_WAKEUP_REQUESTED = False
+                    _mw().consume_commit_wakeup(aid)
                     q_row = await asyncio.to_thread(
                         db.query,
-                        "SELECT * FROM media_tasks WHERE task_kind='scrape' AND status='queued' ORDER BY id ASC LIMIT 1",
+                        "SELECT * FROM media_tasks WHERE account_id=? AND task_kind='scrape' AND status='queued' ORDER BY id ASC LIMIT 1",
+                        (aid,),
                         one=True,
                     )
                     if not q_row:
@@ -472,7 +495,7 @@ async def execute_scrape_queue(
                 gc_changed = False
                 if mode == "scan_and_run" and rules:
                     from . import meta_gc
-                    gc_changed = await meta_gc.reconcile_after_scrape(_mw(), rules, items, scan_stats, scan_paths)
+                    gc_changed = await meta_gc.reconcile_after_scrape(_mw(), rules, items, scan_stats, scan_paths, account_id=aid)
 
                 if mode != "commit_only":
                     await asyncio.to_thread(db.set_setting, "media_scrape_last_run", time.time())
@@ -486,7 +509,7 @@ async def execute_scrape_queue(
                         emby_status = "skipped"
                 strm_rep = build_scrape_strm_report(auto_items, int(round(time.monotonic() - started_at)), emby_status)
                 if strm_rep:
-                    await asyncio.to_thread(db.set_setting, "media_strm_last_report", strm_rep)
+                    await asyncio.to_thread(db.set_account_setting, aid, "media_strm_last_report", strm_rep)
                 logstream.info("scrape", f"✅ 媒体刮削批次结束：完成 {auto_cnt}，待确认 {confirm_cnt}，失败 {fail_cnt}")
                 result_payload = {
                     "ok": True,
@@ -514,10 +537,11 @@ async def execute_scrape_queue(
         result_payload = {"ok": False, "msg": str(e)}
     finally:
         # 主程序转存与云下载先于通知立即恢复运行（同步调用防门闸复位竞态，口径同 organize）
-        transfer_gate.clear_cancel()
-        transfer_gate.resume_all()
-        rerun_committed = bool(_mw()._COMMIT_WAKEUP_REQUESTED and outcome == "done" and is_system_running())
-        _mw()._COMMIT_WAKEUP_REQUESTED = False
+        transfer_gate.clear_cancel(account_id=aid)
+        transfer_gate.resume_all(account_id=aid)
+        rerun_committed = bool(_mw().consume_commit_wakeup(aid) and outcome == "done" and is_system_running())
+        if _mw()._ACTIVE_TASK_REF.get(f"scrape:{aid}") is asyncio.current_task():
+            _mw()._ACTIVE_TASK_REF[f"scrape:{aid}"] = None
         if _mw()._ACTIVE_TASK_REF.get("scrape") is asyncio.current_task():
             _mw()._ACTIVE_TASK_REF["scrape"] = None
 
@@ -538,7 +562,7 @@ async def execute_scrape_queue(
         removed_dirs=removed_dirs,
         auto_items=auto_items,
     )
-    await asyncio.to_thread(db.set_setting, "media_scrape_last_report", latest_report)
+    await asyncio.to_thread(db.set_account_setting, aid, "media_scrape_last_report", latest_report)
 
     tg_text = _build_scrape_tg_report(
         mode=mode,
@@ -562,7 +586,7 @@ async def execute_scrape_queue(
 
     if rerun_committed:
         try:
-            asyncio.get_running_loop().call_soon(_mw().schedule_commit_runner_if_idle)
+            asyncio.get_running_loop().call_soon(_mw().schedule_commit_runner_if_idle, aid)
         except RuntimeError:
             pass
 

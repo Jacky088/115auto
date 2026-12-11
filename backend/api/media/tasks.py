@@ -16,10 +16,29 @@ from .models import BatchApplyTmdbIn, BatchStageIn, CommitIn, RebindTaskIn, Sele
 router = APIRouter()
 
 
+def _resolve_aid() -> int:
+    from ...pan115 import manager as _pan_mgr
+    return _pan_mgr.resolve_account_id(None)
+
+
+def _owned_task(task_id: int) -> dict:
+    """读取当前工作区名下的任务；跨工作区传入 task_id 时按不存在处理。"""
+    row = db.query(
+        "SELECT * FROM media_tasks WHERE id=? AND account_id=?",
+        (int(task_id), _resolve_aid()),
+        one=True,
+    )
+    if not row:
+        raise HTTPException(404, "任务不存在")
+    return dict(row)
+
+
 @router.get("/tasks")
 def list_tasks(status: str = "all", task_kind: str = "all", limit: int = 120):
-    where = ["1=1"]
-    params: list = []
+    from ...pan115 import manager as _pan_mgr
+    aid = _pan_mgr.resolve_account_id(None)
+    where = ["account_id=?"]
+    params: list = [aid]
     if task_kind in ("scrape", "organize"):
         where.append("task_kind=?")
         params.append(task_kind)
@@ -52,6 +71,7 @@ def list_tasks(status: str = "all", task_kind: str = "all", limit: int = 120):
 
 @router.post("/tasks/{task_id}/select")
 async def select_task_candidate(task_id: int, body: SelectTaskIn):
+    _owned_task(task_id)
     if body.cand_idx is not None:
         res = await asyncio.to_thread(media_worker.stage_task_selection, task_id, body.cand_idx, None, "web")
     elif body.tmdb_id:
@@ -82,6 +102,7 @@ async def select_task_candidate(task_id: int, body: SelectTaskIn):
 
 @router.post("/tasks/{task_id}/unstage")
 async def unstage_task(task_id: int):
+    _owned_task(task_id)
     res = await asyncio.to_thread(media_worker.unstage_task_selection, task_id, "web")
     if not res["ok"]:
         raise HTTPException(409, res["msg"])
@@ -90,6 +111,7 @@ async def unstage_task(task_id: int):
 
 @router.post("/tasks/{task_id}/ignore")
 async def ignore_task(task_id: int):
+    _owned_task(task_id)
     res = await asyncio.to_thread(media_worker.ignore_task, task_id, "web")
     if not res["ok"]:
         raise HTTPException(409, res["msg"])
@@ -103,9 +125,7 @@ async def retry_task(task_id: int):
         raise HTTPException(400, "系统处于停止状态，请先点击顶栏「开始运行」")
     if not await asyncio.to_thread(lambda: bool(db.get_setting("media_scrape_enabled", False))):
         raise HTTPException(400, "「媒体刮削」功能总开关已关闭，请先在「策略与设置」中开启")
-    row = await asyncio.to_thread(db.query, "SELECT * FROM media_tasks WHERE id=?", (task_id,), one=True)
-    if not row:
-        raise HTTPException(404, "任务不存在")
+    row = await asyncio.to_thread(_owned_task, task_id)
     r = dict(row)
     if r.get("status") != "failed":
         raise HTTPException(409, f"当前状态（{r.get('status')}）不支持重试")
@@ -139,6 +159,7 @@ async def retry_task(task_id: int):
 @router.post("/tasks/{task_id}/rebind")
 async def rebind_task(task_id: int, body: RebindTaskIn):
     """对已完成或已跳过的刮削任务执行手动 TMDB 纠偏改绑（115 改名迁移 + 重建 NFO/海报/STRM + 清理旧元数据）。"""
+    _owned_task(task_id)
     res = await media_worker.rebind_scraped_task(task_id, body.tmdb_id, body.kind)
     if not res.get("ok"):
         code = res.get("code") or ""
@@ -149,8 +170,11 @@ async def rebind_task(task_id: int, body: RebindTaskIn):
 
 @router.post("/tasks/batch-stage")
 async def batch_stage(body: BatchStageIn):
+    aid = _resolve_aid()
     rows = [dict(r) for r in await asyncio.to_thread(
-        db.query, "SELECT * FROM media_tasks WHERE status='need_confirm' AND task_kind='scrape' ORDER BY id ASC"
+        db.query,
+        "SELECT * FROM media_tasks WHERE account_id=? AND status='need_confirm' AND task_kind='scrape' ORDER BY id ASC",
+        (aid,),
     )]
     cnt = 0
     for r in rows:
@@ -191,8 +215,11 @@ async def batch_apply_tmdb(body: BatchApplyTmdbIn):
         "year": dt[:4] if len(dt) >= 4 else "",
         "poster_path": str(det.get("poster_path") or ""),
     }
+    aid = _resolve_aid()
     rows = [dict(r) for r in await asyncio.to_thread(
-        db.query, "SELECT id, parsed_json FROM media_tasks WHERE status='need_confirm' AND task_kind='scrape' ORDER BY id ASC"
+        db.query,
+        "SELECT id, parsed_json FROM media_tasks WHERE account_id=? AND status='need_confirm' AND task_kind='scrape' ORDER BY id ASC",
+        (aid,),
     )]
     cnt = 0
     for r in rows:
@@ -217,6 +244,7 @@ async def commit_tasks(body: CommitIn | None = None):
         body.task_ids if body else None,
         body.tg_batch_id if body else "",
         "web",
+        account_id=_resolve_aid(),
     )
     if not res["ok"]:
         code = 409 if res.get("code") == "mutex_busy" else 400
@@ -227,12 +255,22 @@ async def commit_tasks(body: CommitIn | None = None):
 
 @router.delete("/tasks/clear")
 def clear_finished_tasks(scope: str = "finished"):
+    aid = _resolve_aid()
     if scope == "failed":
-        n = db.execute("DELETE FROM media_tasks WHERE task_kind='scrape' AND status='failed'")
+        n = db.execute(
+            "DELETE FROM media_tasks WHERE account_id=? AND task_kind='scrape' AND status='failed'",
+            (aid,),
+        )
     elif scope == "all_history":
-        n = db.execute("DELETE FROM media_tasks WHERE status IN ('done','skipped','failed','ignored')")
+        n = db.execute(
+            "DELETE FROM media_tasks WHERE account_id=? AND status IN ('done','skipped','failed','ignored')",
+            (aid,),
+        )
     else:
-        n = db.execute("DELETE FROM media_tasks WHERE status IN ('done','skipped','ignored')")
+        n = db.execute(
+            "DELETE FROM media_tasks WHERE account_id=? AND status IN ('done','skipped','ignored')",
+            (aid,),
+        )
     return {"ok": True, "deleted": n}
 
 

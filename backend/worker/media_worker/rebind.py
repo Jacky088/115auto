@@ -48,6 +48,8 @@ def _locate_live_files_sync(task_row: dict) -> dict[str, tuple[str, str, str]]:
 
 async def rebind_scraped_task(task_id: int, tmdb_id: int, kind: str = "movie") -> dict:
     """对已完成或已跳过的刮削任务执行手动 TMDB 纠偏改绑。"""
+    from ...pan115 import manager as _pan_mgr
+
     if not is_system_running():
         return {"ok": False, "code": "stopped", "msg": "系统处于停止状态，请先点击顶栏「开始运行」"}
     if not await asyncio.to_thread(lambda: bool(db.get_setting("media_scrape_enabled", False))):
@@ -55,20 +57,26 @@ async def rebind_scraped_task(task_id: int, tmdb_id: int, kind: str = "movie") -
     if kind not in ("movie", "tv"):
         return {"ok": False, "code": "bad_kind", "msg": "媒体类型必须为 movie 或 tv"}
 
-    settings = await asyncio.to_thread(get_media_settings)
+    pre_row = await asyncio.to_thread(db.query, "SELECT account_id FROM media_tasks WHERE id=?", (int(task_id),), True)
+    if not pre_row:
+        return {"ok": False, "code": "not_found", "msg": "该刮削任务不存在"}
+    aid = int(pre_row["account_id"] or 1)
+
+    settings = await asyncio.to_thread(get_media_settings, aid)
     api_key = str(settings.get("tmdb_api_key") or "").strip()
     if not api_key:
-        return {"ok": False, "code": "no_tmdb_key", "msg": "请先在「系统设置」配置 TMDB API Key"}
+        return {"ok": False, "code": "no_tmdb_key", "msg": "请先在「订阅追剧」配置 TMDB API Key"}
 
     cand_detail = await asyncio.to_thread(get_tmdb_detail, kind, int(tmdb_id), api_key)
     if not cand_detail or not cand_detail.get("id"):
         return {"ok": False, "code": "tmdb_not_found", "msg": f"未在 TMDB 找到对应条目 ({kind}:{tmdb_id})"}
 
-    ok, busy_msg = transfer_gate.try_begin_exclusive("scrape")
+    ok, busy_msg = transfer_gate.try_begin_exclusive("scrape", account_id=aid)
     if not ok:
         return {"ok": False, "code": "busy", "msg": busy_msg or "当前有互斥任务执行中，请稍后再试"}
+    tok = _pan_mgr.current_account_id.set(aid)
     try:
-        async with _get_lock("scrape"):
+        async with _get_lock("scrape", aid):
             row = await asyncio.to_thread(db.query, "SELECT * FROM media_tasks WHERE id=?", (int(task_id),), True)
             if not row:
                 return {"ok": False, "code": "not_found", "msg": "该刮削任务不存在"}
@@ -77,8 +85,8 @@ async def rebind_scraped_task(task_id: int, tmdb_id: int, kind: str = "movie") -
                 return {"ok": False, "code": "bad_task", "msg": "仅支持对媒体刮削任务执行纠偏改绑"}
             if str(task_row.get("status") or "") not in ("done", "skipped"):
                 return {"ok": False, "code": "bad_status", "msg": "当前状态请直接点击候选或手动搜索暂存"}
-            transfer_gate.clear_cancel()
-            drained = await transfer_gate.prepare_and_drain_transfers(max_wait_seconds=15.0, mode="scrape")
+            transfer_gate.clear_cancel(account_id=aid)
+            drained = await transfer_gate.prepare_and_drain_transfers(max_wait_seconds=15.0, mode="scrape", account_id=aid)
             if drained is False:
                 return {"ok": False, "code": "busy", "msg": "等待主程序队列停稳超时或被中断"}
             live_map = await _mw().client.run_pan_thread(_locate_live_files_sync, task_row)
@@ -130,6 +138,7 @@ async def rebind_scraped_task(task_id: int, tmdb_id: int, kind: str = "movie") -
                     meta_gc._remove_task_meta_files,
                     {
                         "id": int(task_id),
+                        "account_id": aid,
                         "media_type": str(task_row.get("media_type") or ""),
                         "target_name": old_target_name,
                         "local_meta_dir": old_meta_dir,
@@ -144,7 +153,8 @@ async def rebind_scraped_task(task_id: int, tmdb_id: int, kind: str = "movie") -
             logstream.info("scrape", f"✏️ 已手动纠偏改绑：{task_row.get('selected_title') or os.path.basename(work_task['orig_path'])} → {placed.get('title')}")
             return {"ok": True, "msg": f"已纠偏改绑为「{placed.get('title')}」", "task": placed}
     finally:
-        transfer_gate.clear_cancel()
-        transfer_gate.resume_all()
-        if getattr(_mw(), "_COMMIT_WAKEUP_REQUESTED", False):
-            _mw().schedule_commit_runner_if_idle()
+        _pan_mgr.current_account_id.reset(tok)
+        transfer_gate.clear_cancel(account_id=aid)
+        transfer_gate.resume_all(account_id=aid)
+        if _mw().has_commit_wakeup(aid):
+            _mw().schedule_commit_runner_if_idle(account_id=aid)

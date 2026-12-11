@@ -7,6 +7,7 @@ import time
 from ... import database as db
 from ...core import logstream, transfer_gate
 from ...pan115 import client as pan
+from ...pan115 import manager as pan_mgr
 from .. import scan_index
 
 
@@ -16,9 +17,10 @@ def _am():
     return auto_move
 
 
-async def preview_auto_move(rule_ids: list[int] | None = None, ctx=None) -> dict:
-    """整理前预览（dry_run）：按启用规则扫描源目录，返回「将会移动哪些文件」的计划。"""
+async def preview_auto_move(rule_ids: list[int] | None = None, ctx=None, account_id: int | None = None) -> dict:
+    """整理前预览（dry_run）：按当前工作区的启用规则扫描源目录，返回「将会移动哪些文件」的计划。"""
     am = _am()
+    aid = pan_mgr.resolve_account_id(account_id)
 
     def _preflight():
         return (str(db.get_setting("running", False)).lower() == "true",
@@ -29,8 +31,8 @@ async def preview_auto_move(rule_ids: list[int] | None = None, ctx=None) -> dict
         return {"ok": False, "msg": "系统处于停止状态，请先在顶栏点击「开始运行」后再预览"}
     if not am_enabled:
         return {"ok": False, "msg": "定时自动归档分流功能未开启，请先打开功能总开关"}
-    if transfer_gate.is_exclusive_busy():
-        return {"ok": False, "msg": f"当前有互斥任务（{transfer_gate.get_active_mode()}）执行中，请待结束后再预览"}
+    if transfer_gate.is_exclusive_busy(account_id=aid):
+        return {"ok": False, "msg": f"当前有互斥任务（{transfer_gate.get_active_mode_label(account_id=aid)}）执行中，请待结束后再预览"}
 
     lock = am._get_auto_move_lock()
     if lock.locked():
@@ -38,7 +40,7 @@ async def preview_auto_move(rule_ids: list[int] | None = None, ctx=None) -> dict
 
     async with lock:
         all_enabled_rules = [dict(r) for r in await asyncio.to_thread(
-            db.query, "SELECT * FROM auto_move_rules WHERE enabled=1 ORDER BY id ASC")]
+            db.query, "SELECT * FROM auto_move_rules WHERE account_id=? AND enabled=1 ORDER BY id ASC", (aid,))]
         rules = list(all_enabled_rules)
         if rule_ids:
             want = {int(x) for x in rule_ids if str(x).isdigit()}
@@ -70,8 +72,8 @@ async def preview_auto_move(rule_ids: list[int] | None = None, ctx=None) -> dict
         ambiguous_kws: set[str] = set()
         if len(lib_targets) >= 2:
             ambiguous_kws = await pan.run_pan_thread(
-                pan.collect_library_keyword_conflicts, lib_targets, fuzzy_t2s, scan_cache)
-        cd_dirs = await asyncio.to_thread(am.cloud_download_dirs)
+                pan.collect_library_keyword_conflicts, lib_targets, fuzzy_t2s, scan_cache, False)
+        cd_dirs = await asyncio.to_thread(am.cloud_download_dirs, aid)
 
         out_rules: list[dict] = []
         total_planned = 0
@@ -244,8 +246,10 @@ async def undo_auto_move_records(record_id: int = 0, batch_id: str = "",
                                  stop_rule_ids: list[int] | None = None) -> dict:
     """撤销整理记录（单条或整批），可选同时停用涉及的规则。"""
     am = _am()
-    if transfer_gate.is_exclusive_busy():
-        return {"ok": False, "msg": f"当前有互斥任务（{transfer_gate.get_active_mode()}）执行中，请待结束后再撤销"}
+    from ...pan115 import manager as pan_mgr
+    aid = pan_mgr.resolve_account_id(None)
+    if transfer_gate.is_exclusive_busy(account_id=aid):
+        return {"ok": False, "msg": f"当前有互斥任务（{transfer_gate.get_active_mode_label(account_id=aid)}）执行中，请待结束后再撤销"}
     if not record_id and not batch_id:
         return {"ok": False, "msg": "请指定要撤销的记录或批次"}
 
@@ -254,33 +258,38 @@ async def undo_auto_move_records(record_id: int = 0, batch_id: str = "",
         return {"ok": False, "msg": "定时整理或撤销操作正在执行中，请稍后再试"}
 
     async with lock:
-        ok, busy_msg = transfer_gate.try_begin_exclusive("auto_move", require_running=False)
+        ok, busy_msg = transfer_gate.try_begin_exclusive("auto_move", require_running=False, account_id=aid)
         if not ok:
             return {"ok": False, "msg": busy_msg or "当前有互斥任务执行中，请待结束后再撤销"}
         try:
             if record_id:
                 rows = [dict(r) for r in await asyncio.to_thread(
-                    db.query, "SELECT * FROM organized_records WHERE id=? AND action='auto_move' AND undone=0",
-                    (int(record_id),))]
+                    db.query, "SELECT * FROM organized_records WHERE account_id=? AND id=? AND action='auto_move' AND undone=0",
+                    (aid, int(record_id)))]
             else:
                 rows = [dict(r) for r in await asyncio.to_thread(
-                    db.query, "SELECT * FROM organized_records WHERE batch_id=? AND action='auto_move' AND undone=0"
-                              " ORDER BY id DESC", (batch_id,))]
+                    db.query, "SELECT * FROM organized_records WHERE account_id=? AND batch_id=? AND action='auto_move' AND undone=0"
+                              " ORDER BY id DESC", (aid, batch_id))]
             if not rows:
                 return {"ok": False, "msg": "没有可撤销的记录（可能已撤销或不存在）"}
 
             involved = {int(r["task_id"] or 0) for r in rows if r["task_id"]}
             stop_ids = [int(x) for x in (stop_rule_ids or []) if str(x).isdigit() and int(x) in involved]
 
-            res = await pan.run_pan_thread(_undo_auto_move_sync, rows)
+            with pan_mgr.account_scope(aid):
+                res = await pan.run_pan_thread(_undo_auto_move_sync, rows)
 
             def _disable_rules_sync() -> list[int]:
                 out: list[int] = []
                 if res["undone"] > 0 and stop_ids:
                     for rid in stop_ids:
-                        db.execute("UPDATE auto_move_rules SET enabled=0 WHERE id=?", (rid,))
+                        db.execute("UPDATE auto_move_rules SET enabled=0 WHERE id=? AND account_id=?", (rid, aid))
                         out.append(rid)
-                    rem = db.query("SELECT count(*) c FROM auto_move_rules WHERE enabled=1", one=True)
+                    rem = db.query(
+                        "SELECT count(*) c FROM auto_move_rules r JOIN accounts a ON a.id=r.account_id"
+                        " WHERE a.enabled=1 AND r.enabled=1",
+                        one=True,
+                    )
                     if not rem or int(rem["c"]) == 0:
                         if bool(db.get_setting("auto_move_enabled", False)):
                             db.set_setting("auto_move_enabled", False)

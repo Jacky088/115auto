@@ -22,18 +22,21 @@ router = APIRouter()
 
 @router.get("/status")
 def media_status():
-    rows = db.query("SELECT status, count(*) c FROM media_tasks GROUP BY status")
+    from ...pan115 import manager as _pan_mgr
+    aid = _pan_mgr.resolve_account_id(None)
+    rows = db.query("SELECT status, count(*) c FROM media_tasks WHERE account_id=? GROUP BY status", (aid,))
     counts = {r["status"]: int(r["c"]) for r in rows}
-    org_rules = db.query("SELECT count(*) c FROM media_rules WHERE enabled=1 AND organize_enabled=1", one=True)["c"]
-    scr_rules = db.query("SELECT count(*) c FROM media_rules WHERE enabled=1 AND scrape_enabled=1", one=True)["c"]
-    rec_cnt = db.query("SELECT count(*) c FROM organized_records WHERE undone=0 AND COALESCE(status,'done')='done'", one=True)["c"]
-    dedupe_rules_cnt = db.query("SELECT count(*) c FROM dedupe_rules WHERE enabled=1", one=True)["c"]
+    org_rules = db.query("SELECT count(*) c FROM media_rules WHERE account_id=? AND enabled=1 AND organize_enabled=1", (aid,), one=True)["c"]
+    scr_rules = db.query("SELECT count(*) c FROM media_rules WHERE account_id=? AND enabled=1 AND scrape_enabled=1", (aid,), one=True)["c"]
+    rec_cnt = db.query("SELECT count(*) c FROM organized_records WHERE account_id=? AND undone=0 AND COALESCE(status,'done')='done'", (aid,), one=True)["c"]
+    dedupe_rules_cnt = db.query("SELECT count(*) c FROM dedupe_rules WHERE account_id=? AND enabled=1", (aid,), one=True)["c"]
     strm_ready_cnt = db.query(
-        "SELECT count(*) c FROM media_tasks WHERE status='done' AND local_meta_dir!='' AND target_path!=''",
+        "SELECT count(*) c FROM media_tasks WHERE account_id=? AND status='done' AND local_meta_dir!='' AND target_path!=''",
+        (aid,),
         one=True,
     )["c"]
-    ol_url = str(db.get_setting("media_strm_openlist_url", "") or "").strip()
-    ol_mount = str(db.get_setting("media_strm_openlist_mount", "") or "").strip()
+    ol_url = str(db.get_account_setting(aid, "media_strm_openlist_url", "") or "").strip()
+    ol_mount = str(db.get_account_setting(aid, "media_strm_openlist_mount", "") or "").strip()
     return {
         "running": media_worker.is_system_running(),
         "tmdb_configured": bool(str(db.get_setting("tmdb_api_key", "") or "").strip()),
@@ -41,10 +44,10 @@ def media_status():
         "enabled": {
             "organize": bool(db.get_setting("media_organize_enabled", False)),
             "scrape": bool(db.get_setting("media_scrape_enabled", False)),
-            "strm": bool(db.get_setting("media_strm_enabled", False)),
+            "strm": bool(db.get_account_setting(aid, "media_strm_enabled", False)),
             "dedupe": bool(db.get_setting("media_dedupe_enabled", False)),
         },
-        "gate": transfer_gate.get_exclusive_status(),
+        "gate": transfer_gate.get_exclusive_status(account_id=aid),
         "counts": {
             "need_confirm": counts.get("need_confirm", 0),
             "staged": counts.get("staged", 0),
@@ -89,32 +92,50 @@ def _norm_media_dir(raw: str, label: str, allow_empty: bool = False) -> str:
     return "/" + "/".join(segs)
 
 
-def _sync_media_rule_schedules() -> None:
-    org_cnt = (db.query("SELECT count(*) c FROM media_rules WHERE enabled=1 AND organize_enabled=1", one=True) or {}).get("c", 0)
+def _sync_media_rule_schedules(account_id: int | None = None) -> None:
+    org_cnt = (db.query(
+        "SELECT count(*) c FROM media_rules mr JOIN accounts a ON a.id=mr.account_id"
+        " WHERE a.enabled=1 AND mr.enabled=1 AND mr.organize_enabled=1",
+        one=True,
+    ) or {}).get("c", 0)
     if int(org_cnt or 0) <= 0 and db.get_setting("media_organize_schedule_enabled", False):
         db.set_setting("media_organize_schedule_enabled", False)
-    scr_cnt = (db.query("SELECT count(*) c FROM media_rules WHERE enabled=1 AND scrape_enabled=1", one=True) or {}).get("c", 0)
-    if int(scr_cnt or 0) <= 0:
-        if db.get_setting("media_scrape_auto_on_new", False):
-            db.set_setting("media_scrape_auto_on_new", False)
-        if db.get_setting("media_strm_auto_on_scrape", False):
-            db.set_setting("media_strm_auto_on_scrape", False)
+    scr_cnt = (db.query(
+        "SELECT count(*) c FROM media_rules mr JOIN accounts a ON a.id=mr.account_id"
+        " WHERE a.enabled=1 AND mr.enabled=1 AND mr.scrape_enabled=1",
+        one=True,
+    ) or {}).get("c", 0)
+    if int(scr_cnt or 0) <= 0 and db.get_setting("media_scrape_auto_on_new", False):
+        db.set_setting("media_scrape_auto_on_new", False)
+    if account_id is not None:
+        acc_scr = (db.query(
+            "SELECT count(*) c FROM media_rules WHERE account_id=? AND enabled=1 AND scrape_enabled=1",
+            (int(account_id),),
+            one=True,
+        ) or {}).get("c", 0)
+        if int(acc_scr or 0) <= 0 and db.get_account_setting(int(account_id), "media_strm_auto_on_scrape", False):
+            db.set_account_setting(int(account_id), "media_strm_auto_on_scrape", False)
 
 
 @router.get("/rules")
 def list_rules():
-    return [dict(r) for r in db.query("SELECT * FROM media_rules ORDER BY id ASC")]
+    from ...pan115 import manager as _pan_mgr
+    aid = _pan_mgr.resolve_account_id(None)
+    return [dict(r) for r in db.query("SELECT * FROM media_rules WHERE account_id=? ORDER BY id ASC", (aid,))]
 
 
 @router.post("/rules")
 def create_rule(body: RuleIn):
+    from ...pan115 import manager as _pan_mgr
+    aid = _pan_mgr.resolve_account_id(None)
     src = _norm_media_dir(body.source_dir, "源监控目录")
     tgt = _norm_media_dir(body.target_dir, "目标目录", allow_empty=True) or src
     mt = body.media_type if body.media_type in ("auto", "movie", "tv") else "auto"
     rid = db.insert(
-        "INSERT INTO media_rules(name,source_dir,target_dir,media_type,organize_enabled,scrape_enabled,enabled,created_at) "
-        "VALUES(?,?,?,?,?,?,?,?)",
+        "INSERT INTO media_rules(account_id,name,source_dir,target_dir,media_type,organize_enabled,scrape_enabled,enabled,created_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?)",
         (
+            aid,
             (body.name or "").strip() or src.rsplit("/", 1)[-1],
             src, tgt, mt,
             1 if body.organize_enabled else 0,
@@ -128,7 +149,9 @@ def create_rule(body: RuleIn):
 
 @router.put("/rules/{rule_id}")
 def update_rule(rule_id: int, body: RuleIn):
-    existing = db.query("SELECT id FROM media_rules WHERE id=?", (rule_id,), one=True)
+    from ...pan115 import manager as _pan_mgr
+    aid = _pan_mgr.resolve_account_id(None)
+    existing = db.query("SELECT id FROM media_rules WHERE id=? AND account_id=?", (rule_id, aid), one=True)
     if not existing:
         raise HTTPException(404, "规则不存在")
     src = _norm_media_dir(body.source_dir, "源监控目录")
@@ -136,30 +159,34 @@ def update_rule(rule_id: int, body: RuleIn):
     mt = body.media_type if body.media_type in ("auto", "movie", "tv") else "auto"
     db.execute(
         "UPDATE media_rules SET name=?, source_dir=?, target_dir=?, media_type=?, "
-        "organize_enabled=?, scrape_enabled=?, enabled=? WHERE id=?",
+        "organize_enabled=?, scrape_enabled=?, enabled=? WHERE id=? AND account_id=?",
         (
             (body.name or "").strip() or src.rsplit("/", 1)[-1],
             src, tgt, mt,
             1 if body.organize_enabled else 0,
             1 if body.scrape_enabled else 0,
             1 if body.enabled else 0,
-            rule_id,
+            rule_id, aid,
         ),
     )
-    _sync_media_rule_schedules()
+    _sync_media_rule_schedules(aid)
     return {"ok": True}
 
 
 @router.delete("/rules/{rule_id}")
 def delete_rule(rule_id: int):
-    db.execute("DELETE FROM media_rules WHERE id=?", (rule_id,))
-    _sync_media_rule_schedules()
+    from ...pan115 import manager as _pan_mgr
+    aid = _pan_mgr.resolve_account_id(None)
+    db.execute("DELETE FROM media_rules WHERE id=? AND account_id=?", (rule_id, aid))
+    _sync_media_rule_schedules(aid)
     return {"ok": True}
 
 
 @router.get("/settings")
 def get_settings():
-    s = media_worker.get_media_settings()
+    from ...pan115 import manager as _pan_mgr
+    aid = _pan_mgr.resolve_account_id(None)
+    s = media_worker.get_media_settings(account_id=aid)
     s["tmdb_configured"] = bool(str(s.pop("tmdb_api_key", "") or "").strip())
     s["media_emby_api_key_configured"] = bool(str(s.pop("media_emby_api_key", "") or "").strip())
     s["next_runs"] = media_worker.compute_media_organize_next_runs()
@@ -234,11 +261,16 @@ def save_settings(body: MediaSettingsIn):
         if raw_dir:
             resolved_dir = Path(raw_dir).expanduser().resolve()
             data_dir_resolved = config.DATA_DIR.resolve()
+            media_meta_resolved = config.MEDIA_META_DIR.resolve()
+            in_default_meta = (
+                resolved_dir == media_meta_resolved
+                or resolved_dir.is_relative_to(media_meta_resolved)
+            )
             if (
                 len(resolved_dir.parts) <= 1
                 or resolved_dir.is_relative_to(_APP_BACKEND_DIR)
                 or _APP_BACKEND_DIR.is_relative_to(resolved_dir)
-                or resolved_dir.is_relative_to(data_dir_resolved)
+                or (resolved_dir.is_relative_to(data_dir_resolved) and not in_default_meta)
                 or data_dir_resolved.is_relative_to(resolved_dir)
             ):
                 raise HTTPException(400, "本地元数据目录不允许设为系统根目录、程序目录或系统数据目录")
@@ -247,11 +279,16 @@ def save_settings(body: MediaSettingsIn):
         else:
             data["media_local_meta_dir"] = ""
 
-    validate_and_normalize_strm_settings(data)
-    validate_media_schedule_settings(data)
-
+    from ...db.accounts import ACCOUNT_SETTING_KEYS
+    from ...pan115 import manager as _pan_mgr
+    aid = _pan_mgr.resolve_account_id(None)
+    validate_and_normalize_strm_settings(data, account_id=aid)
+    validate_media_schedule_settings(data, account_id=aid)
     for k, v in data.items():
-        db.set_setting(k, v)
+        if k in ACCOUNT_SETTING_KEYS:
+            db.set_account_setting(aid, k, v)
+        else:
+            db.set_setting(k, v)
     normalized = {
         k: data[k]
         for k in (

@@ -116,14 +116,17 @@ def commit_staged_tasks(
     task_ids: list[int] | None = None,
     tg_batch_id: str = "",
     source: str = "web",
+    account_id: int | None = None,
 ) -> dict:
     """统一『🚀 提交队列』按钮逻辑：受顶部 running 开关与四方互斥保护，将 `staged -> queued` 并唤醒串行刮削执行。"""
+    from ...pan115 import manager as _pan_mgr
+    aid = _pan_mgr.resolve_account_id(account_id)
     if not is_system_running():
         return {"ok": False, "code": "system_stopped", "msg": "系统顶部运行开关处于「已停止」，禁止提交执行！已为您保留已选条目。"}
 
-    active_mode = transfer_gate.get_active_mode()
+    active_mode = transfer_gate.get_active_mode(account_id=aid)
     if active_mode in ("organize", "auto_move", "strm", "dedupe") or (
-        transfer_gate.is_exclusive_busy() and active_mode != "scrape"
+        transfer_gate.is_exclusive_busy(account_id=aid) and active_mode != "scrape"
     ):
         mode_zh = {
             "organize": "目录整理",
@@ -137,8 +140,8 @@ def commit_staged_tasks(
     committed_rows: list[dict] = []
 
     with db.transaction() as conn:
-        sql = "SELECT * FROM media_tasks WHERE status='staged' AND task_kind='scrape'"
-        params: list = []
+        sql = "SELECT * FROM media_tasks WHERE account_id=? AND status='staged' AND task_kind='scrape'"
+        params: list = [aid]
         if task_ids:
             placeholders = ",".join("?" for _ in task_ids)
             sql += f" AND id IN ({placeholders})"
@@ -168,23 +171,31 @@ def commit_staged_tasks(
     }
 
 
-def schedule_commit_runner_if_idle() -> bool:
+def schedule_commit_runner_if_idle(account_id: int | None = None) -> bool:
     """提交队列后，若当前刮削循环未运行且门禁空闲，则在当前事件循环中拉起 `commit_only` 消费循环。"""
-    t = _mw()._ACTIVE_TASK_REF.get("scrape")
+    from ...pan115 import manager as _pan_mgr
+    aid = _pan_mgr.resolve_account_id(account_id)
+    ref_key = f"scrape:{aid}"
+    t = _mw()._ACTIVE_TASK_REF.get(ref_key)
+    if t is None and aid == _pan_mgr.default_account_id():
+        t = _mw()._ACTIVE_TASK_REF.get("scrape")
     if t and not t.done():
-        _mw()._COMMIT_WAKEUP_REQUESTED = True
+        _mw().request_commit_wakeup(aid)
         return False
-    if transfer_gate.is_exclusive_busy():
-        if transfer_gate.get_active_mode() == "scrape":
-            _mw()._COMMIT_WAKEUP_REQUESTED = True
+    if transfer_gate.is_exclusive_busy(account_id=aid):
+        if transfer_gate.get_active_mode(account_id=aid) == "scrape":
+            _mw().request_commit_wakeup(aid)
         return False
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return False
-    _mw()._COMMIT_WAKEUP_REQUESTED = False
+    _mw().consume_commit_wakeup(aid)
     from .scrape import execute_scrape_queue
-    _mw()._ACTIVE_TASK_REF["scrape"] = loop.create_task(execute_scrape_queue(mode="commit_only"))
+    task = loop.create_task(execute_scrape_queue(mode="commit_only", account_id=aid))
+    _mw()._ACTIVE_TASK_REF[ref_key] = task
+    if aid == _pan_mgr.default_account_id():
+        _mw()._ACTIVE_TASK_REF["scrape"] = task
     return True
 
 
@@ -195,16 +206,17 @@ async def retry_recall_failed_task(task_row: dict) -> dict:
     from ...core.tmdb_scraper import compact_candidates, decide_match
     from .common import apply_subscription_tmdb, get_media_settings
 
+    aid = int(task_row.get("account_id") or 1)
     if not is_system_running():
         return {"ok": False, "code": 400, "msg": "系统处于停止状态，请先点击顶栏「开始运行」"}
     if not await asyncio.to_thread(lambda: bool(db.get_setting("media_scrape_enabled", False))):
         return {"ok": False, "code": 400, "msg": "「媒体刮削」功能总开关已关闭，请先在「策略与设置」中开启"}
 
     tid = int(task_row["id"])
-    settings = await asyncio.to_thread(get_media_settings)
+    settings = await asyncio.to_thread(get_media_settings, aid)
     api_key = str(settings.get("tmdb_api_key") or "").strip()
     if not api_key:
-        return {"ok": False, "code": 400, "msg": "未配置 TMDB API Key，请先在「系统设置」填写个人 API Key"}
+        return {"ok": False, "code": 400, "msg": "未配置 TMDB API Key，请先在「订阅追剧」填写个人 API Key"}
 
     raw_p = {}
     try:
@@ -240,7 +252,7 @@ async def retry_recall_failed_task(task_row: dict) -> dict:
         )
         if not changed:
             return {"ok": False, "code": 409, "msg": "任务状态已变化，请刷新后重试"}
-        schedule_commit_runner_if_idle()
+        schedule_commit_runner_if_idle(account_id=aid)
         return {"ok": True, "msg": f"任务 #{tid} 已重新匹配「{top1['title']}」并加入提交队列"}
 
     changed = await asyncio.to_thread(

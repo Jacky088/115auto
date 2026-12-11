@@ -14,6 +14,7 @@ import httpx
 from ... import config, database as db
 from ...core import logstream, transfer_gate
 from ...core.tmdb_scraper import sanitize_filename
+from ...pan115 import manager as _pan_mgr
 from .common import _get_lock, get_media_settings, is_system_running
 
 
@@ -33,13 +34,16 @@ def record_strm_log(
     strm_url: str = "",
     emby_status: str = "",
     detail: str = "",
+    account_id: int | None = None,
 ) -> None:
     """写入 STRM 生成/重建/替换/清理审计账本，并自动滚动保留最近 2000 条。"""
+    aid = _pan_mgr.resolve_account_id(account_id)
     try:
         db.execute(
-            "INSERT INTO media_strm_logs (action, title, strm_path, strm_url, emby_status, detail, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO media_strm_logs (account_id, action, title, strm_path, strm_url, emby_status, detail, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
+                aid,
                 str(action or "generate")[:32],
                 str(title or "")[:200],
                 str(strm_path or "")[:500],
@@ -50,8 +54,9 @@ def record_strm_log(
             ),
         )
         db.execute(
-            "DELETE FROM media_strm_logs WHERE id NOT IN "
-            "(SELECT id FROM media_strm_logs ORDER BY id DESC LIMIT 2000)"
+            "DELETE FROM media_strm_logs WHERE account_id=? AND id NOT IN "
+            "(SELECT id FROM media_strm_logs WHERE account_id=? ORDER BY id DESC LIMIT 2000)",
+            (aid, aid),
         )
     except Exception:
         pass
@@ -203,8 +208,9 @@ def _infer_grouped_tv_items(task_row: dict, meta_dir: Path) -> list[dict]:
     return out
 
 
-def rebuild_all_strm(settings: dict, progress_cb=None, cancel_cb=None) -> dict:
+def rebuild_all_strm(settings: dict, progress_cb=None, cancel_cb=None, account_id: int | None = None) -> dict:
     """依据已刮削完成记录批量补全或重写本地 `.strm` 文件（零 TMDB / 零 115 请求）。"""
+    aid = _pan_mgr.resolve_account_id(account_id if account_id is not None else settings.get("account_id"))
     base = normalize_openlist_url(settings.get("media_strm_openlist_url") or "")
     mount = normalize_mount_prefix(settings.get("media_strm_openlist_mount") or "")
     if not base or not mount:
@@ -213,7 +219,8 @@ def rebuild_all_strm(settings: dict, progress_cb=None, cancel_cb=None) -> dict:
     rows = db.query(
         "SELECT id, media_type, target_path, target_name, selected_title, selected_year, selected_tmdb_id, "
         "local_meta_dir, parsed_json "
-        "FROM media_tasks WHERE status='done' AND local_meta_dir!='' AND target_path!=''"
+        "FROM media_tasks WHERE account_id=? AND status='done' AND local_meta_dir!='' AND target_path!=''",
+        (aid,),
     )
     meta_base = _resolve_meta_base(str(settings.get("media_local_meta_dir") or "").strip())
     local_settings = dict(settings)
@@ -300,19 +307,20 @@ def rebuild_all_strm(settings: dict, progress_cb=None, cancel_cb=None) -> dict:
     }
 
 
-async def execute_strm_rebuild_queue(trigger: str = "manual") -> dict:
+async def execute_strm_rebuild_queue(trigger: str = "manual", account_id: int | None = None) -> dict:
     """后台独占排队执行 STRM 批量生成/重建，实时上报进度并支持安全中断。"""
     if not is_system_running():
         return {"ok": False, "msg": "系统处于停止状态，请先点击顶栏「运行」启动系统"}
-    settings = await asyncio.to_thread(get_media_settings)
+    aid = _pan_mgr.resolve_account_id(account_id)
+    settings = await asyncio.to_thread(get_media_settings, aid)
     if not bool(settings.get("media_strm_enabled")):
         return {"ok": False, "msg": "「STRM 生成」总开关已关闭，请先在「策略与设置」中开启"}
 
-    lock = _get_lock("strm")
+    lock = _get_lock("strm", aid)
     if lock.locked():
         return {"ok": False, "msg": "STRM 生成已在执行中"}
 
-    ok, busy_msg = transfer_gate.try_begin_exclusive("strm")
+    ok, busy_msg = transfer_gate.try_begin_exclusive("strm", account_id=aid)
     if not ok:
         return {"ok": False, "msg": busy_msg}
 
@@ -330,12 +338,12 @@ async def execute_strm_rebuild_queue(trigger: str = "manual") -> dict:
     result_payload: dict
     try:
         async with lock:
-            transfer_gate.clear_cancel()
+            transfer_gate.clear_cancel(account_id=aid)
             transfer_gate.set_media_progress({
                 "mode": "strm", "phase": "draining", "current": 0, "total": 0,
                 "label": "等待转存队列消化",
             })
-            drained = await transfer_gate.prepare_and_drain_transfers(mode="strm")
+            drained = await transfer_gate.prepare_and_drain_transfers(mode="strm", account_id=aid)
             if drained is False:
                 outcome = "cancelled"
                 outcome_msg = "STRM 生成已在排队阶段取消"
@@ -354,7 +362,7 @@ async def execute_strm_rebuild_queue(trigger: str = "manual") -> dict:
                 })
 
             res = await asyncio.to_thread(
-                rebuild_all_strm, settings, _on_progress, transfer_gate.is_cancel_requested
+                rebuild_all_strm, settings, _on_progress, lambda: transfer_gate.is_cancel_requested(account_id=aid)
             )
             tasks_ok = int(res.get("tasks") or 0)
             files_written = int(res.get("files") or 0)
@@ -379,10 +387,12 @@ async def execute_strm_rebuild_queue(trigger: str = "manual") -> dict:
         logstream.error("strm", f"STRM 生成异常: {logstream.exc(e)}")
         result_payload = {"ok": False, "msg": outcome_msg}
     finally:
+        if _mw._ACTIVE_TASK_REF.get(f"strm:{aid}") is asyncio.current_task():
+            _mw._ACTIVE_TASK_REF[f"strm:{aid}"] = None
         if _mw._ACTIVE_TASK_REF.get("strm") is asyncio.current_task():
             _mw._ACTIVE_TASK_REF["strm"] = None
-        transfer_gate.clear_cancel()
-        transfer_gate.resume_all()
+        transfer_gate.clear_cancel(account_id=aid)
+        transfer_gate.resume_all(account_id=aid)
 
     import uuid
     elapsed_sec = int(round(time.monotonic() - started_at))
@@ -398,7 +408,7 @@ async def execute_strm_rebuild_queue(trigger: str = "manual") -> dict:
         "total_groups": int(res.get("total_groups") or 0),
         "groups": list(res.get("groups") or [])[:20],
     }
-    await asyncio.to_thread(db.set_setting, "media_strm_last_report", latest_report)
+    await asyncio.to_thread(db.set_account_setting, aid, "media_strm_last_report", latest_report)
 
     if bool(settings.get("media_strm_notify", True)):
         tg_text = _build_strm_tg_report(

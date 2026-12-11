@@ -333,7 +333,7 @@ def _build_scrape_tg_report(
             lines.append(f"{idx}. {icon} {disp}{yr_part}{ep_part}｜{hint}")
         if len(pending_items) > 6:
             lines.append(f"… 另有 {len(pending_items) - 6} 部待确认作品，请打开网页查看")
-        lines.append("👉 请到网页「整理刮削 → 待确认列表」确认并提交")
+        lines.append("👉 请到网页「媒体中心 → 媒体刮削 → 待确认」确认并提交")
 
     if fail_items:
         lines.append("")
@@ -443,7 +443,7 @@ def _build_dedupe_tg_report(
     if items:
         lines.append("")
         if len(items) > 30:
-            lines.append(f"ℹ️ 本次共清理 {len(items)} 个重复文件（已移入 115 回收站，可随时还原），完整明细见网页「整理刮削 → 重复清理」")
+            lines.append(f"ℹ️ 本次共清理 {len(items)} 个重复文件（已移入 115 回收站，可随时还原），完整明细见网页「媒体中心 → 重复清理」")
         else:
             sorted_items = sorted(items, key=lambda x: int(x.get("size") or 0), reverse=True)
             lines.append("已移入 115 回收站（按体积从大到小，可随时还原）：")
