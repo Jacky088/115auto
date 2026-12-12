@@ -9,7 +9,8 @@ const checkStandalone = () => {
   return (
     window.matchMedia('(display-mode: standalone)').matches ||
     window.navigator.standalone === true ||
-    document.referrer.includes('android-app://')
+    document.referrer.includes('android-app://') ||
+    typeof window.AndroidBridge !== 'undefined'
   )
 }
 

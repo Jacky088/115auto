@@ -57,6 +57,7 @@ class MainActivity : ComponentActivity() {
     private var swipeRefreshLayout: SwipeRefreshLayout? = null
     private var serverUrl: String? = null
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    private var lastTopInsetPx: Int = 0
 
     private val prefs by lazy { getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
 
@@ -262,6 +263,18 @@ class MainActivity : ComponentActivity() {
             ))
         }
 
+        // 实时捕获状态栏 + 摄像头挖孔物理高度，保证真机避让精准
+        ViewCompat.setOnApplyWindowInsetsListener(swipe) { v, insets ->
+            val topBars = insets.getInsets(
+                WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            if (topBars.top > 0) {
+                lastTopInsetPx = topBars.top
+                applyStatusBarSpacing(wv, swipe, topBars.top)
+            }
+            insets
+        }
+
         webView = wv
         swipeRefreshLayout = swipe
         setContentView(swipe)
@@ -293,6 +306,17 @@ class MainActivity : ComponentActivity() {
         link.substringAfterLast('/').ifEmpty { "download" }
 
     // ---------- WebView 客户端 ----------
+
+    private fun applyStatusBarSpacing(view: WebView?, swipe: SwipeRefreshLayout?, px: Int) {
+        val density = resources.displayMetrics.density
+        // 物理状态栏/挖孔高度基础上额外增加 6dp 呼吸间距，避免顶栏图标贴近状态栏
+        val dp = kotlin.math.ceil(px / density).toInt() + 6
+        view?.evaluateJavascript(
+            "document.documentElement.style.setProperty('--android-status-bar-height', '${dp}px');",
+            null
+        )
+        swipe?.setProgressViewOffset(false, px, px + (56 * density).toInt())
+    }
 
     private inner class PanelClient : WebViewClient() {
         override fun shouldOverrideUrlLoading(
@@ -333,20 +357,13 @@ class MainActivity : ComponentActivity() {
             super.onPageFinished(view, url)
             swipeRefreshLayout?.isRefreshing = false
             // 将 Android 物理状态栏/挖孔高度安全注入 WebView CSS 变量，确保顶栏精准沉浸避让
-            val resourceId = resources.getIdentifier("status_bar_height", "dimen", "android")
-            val px = if (resourceId > 0) resources.getDimensionPixelSize(resourceId) else 0
-            val dp = (px / resources.displayMetrics.density).toInt()
-            if (dp > 0) {
-                view?.evaluateJavascript(
-                    "document.documentElement.style.setProperty('--android-status-bar-height', '${dp}px');",
-                    null
-                )
-                // 精准动态同步下拉刷新指示器位置
-                swipeRefreshLayout?.setProgressViewOffset(
-                    false,
-                    px,
-                    px + (56 * resources.displayMetrics.density).toInt()
-                )
+            val rootInsets = view?.let { ViewCompat.getRootWindowInsets(it) }
+                ?.getInsets(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout())
+            val resId = resources.getIdentifier("status_bar_height", "dimen", "android")
+            val dimenPx = if (resId > 0) resources.getDimensionPixelSize(resId) else 0
+            val px = maxOf(lastTopInsetPx, rootInsets?.top ?: 0, dimenPx)
+            if (px > 0) {
+                applyStatusBarSpacing(view, swipeRefreshLayout, px)
             }
         }
 

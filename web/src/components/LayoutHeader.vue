@@ -135,7 +135,7 @@
         </button>
       </el-tooltip>
 
-      <el-tooltip v-if="!isMobile" :content="isDark ? '切换到浅色模式' : '切换到深色模式'" placement="bottom">
+      <el-tooltip :content="isDark ? '切换到浅色模式' : '切换到深色模式'" placement="bottom">
         <button class="theme-btn"
                 :aria-label="isDark ? '切换到浅色模式' : '切换到深色模式'"
                 @click="$emit('toggle-theme')">
@@ -160,10 +160,7 @@
         <template #dropdown>
           <el-dropdown-menu>
             <el-dropdown-item v-if="isMobile" disabled>当前账号：{{ username || 'admin' }}</el-dropdown-item>
-            <el-dropdown-item v-if="isMobile" command="theme" divided>
-              {{ isDark ? '切换到浅色模式' : '切换到深色模式' }}
-            </el-dropdown-item>
-            <el-dropdown-item v-if="isMobile && !isInstalled" command="install">
+            <el-dropdown-item v-if="isMobile && !isInstalled" command="install" divided>
               安装为独立应用 (PWA)
             </el-dropdown-item>
             <el-dropdown-item command="pwd" :divided="isMobile">修改用户名 / 密码</el-dropdown-item>
@@ -268,10 +265,12 @@ html.dark .theme-btn:hover {
   background: rgba(255, 255, 255, 0.86);
   -webkit-backdrop-filter: blur(12px);
   backdrop-filter: blur(12px);
-  border-bottom: 1px solid var(--glass-border); padding: 0 12px;
+  border-bottom: 1px solid var(--glass-border);
+  padding-left: 12px; padding-right: 12px; padding-bottom: 0;
   box-sizing: border-box;
-  padding-top: var(--android-status-bar-height, env(safe-area-inset-top, 0px));
-  height: calc(52px + var(--android-status-bar-height, env(safe-area-inset-top, 0px))) !important;
+  --header-safe-top: var(--android-status-bar-height, env(safe-area-inset-top, 0px));
+  padding-top: var(--header-safe-top);
+  height: calc(52px + var(--header-safe-top)) !important;
 }
 html.dark .header { background: rgba(18, 20, 28, 0.82); }
 .header-left { flex: 1 1 auto; display: flex; align-items: center; gap: 10px; min-width: 0; overflow: hidden; white-space: nowrap; }
@@ -333,7 +332,8 @@ html.dark .header { background: rgba(18, 20, 28, 0.82); }
 /* 移动端防重叠适配 */
 @media (max-width: 768px) {
   .menu-btn { display: inline-flex; padding: 4px; margin-right: -2px; flex-shrink: 0; }
-  .header { padding: 0 8px; gap: 6px; }
+  /* 仅覆写左右内边距，保留顶部安全区 padding-top 避让系统状态栏 */
+  .header { padding-left: 8px; padding-right: 8px; gap: 6px; }
   .header-left { gap: 6px; min-width: 0; flex: 1 1 auto; overflow: hidden; }
   .header-title { font-size: var(--fs-title); gap: 6px; min-width: 0; flex: 0 1 auto; overflow: hidden; }
   .header-title .title-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: none; }
@@ -353,21 +353,23 @@ html.dark .header { background: rgba(18, 20, 28, 0.82); }
   .user-name { display: none; }
   .user-chip { padding: 1px 2px; gap: 0; }
   .user-chip .el-icon { display: none !important; }
-  .header-right { gap: 4px; flex-shrink: 0; margin-left: auto; }
+  .header-right { gap: 3px; flex-shrink: 0; margin-left: auto; }
   .theme-btn { width: 28px; height: 28px; padding: 2px; flex-shrink: 0; }
   .avatar { width: 26px; height: 26px; font-size: var(--fs-caption); }
-  .acc-switch-name { max-width: 64px; }
-  .acc-switch-btn { padding: 0 8px; gap: 4px; margin-right: 4px; height: 28px; font-size: 12px; }
+  .acc-switch-name { max-width: 58px; }
+  .acc-switch-btn { padding: 0 7px; gap: 4px; margin-right: 2px; height: 28px; font-size: 12px; }
 }
 @media (max-width: 390px) {
-  .header { padding: 0 6px; gap: 4px; }
+  .header { padding-left: 6px; padding-right: 6px; gap: 4px; }
   .header-left { gap: 4px; }
   .header-title { gap: 5px; }
   .header-title .title-text { font-size: 13.5px; }
-  .mobile-status-btn { height: 24px; padding: 0 7px; font-size: 11.5px; }
-  .header-right { gap: 3px; }
-  .acc-switch-name { max-width: 52px; }
-  .acc-switch-btn { padding: 0 6px; margin-right: 2px; }
+  .mobile-status-btn { height: 24px; padding: 0 6px; font-size: 11.5px; }
+  .header-right { gap: 2px; }
+  .theme-btn { width: 26px; height: 26px; }
+  .avatar { width: 25px; height: 25px; }
+  .acc-switch-name { max-width: 48px; }
+  .acc-switch-btn { padding: 0 6px; margin-right: 1px; }
 }
 @media (max-width: 330px) {
   .header-title .title-text { max-width: 48px; }
