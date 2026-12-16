@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends
 
 from ..manage import require_user
 from ..media_strm import router as _media_strm_router
+from .openlist import router as _openlist_router
 from .models import (
     BatchApplyTmdbIn,
     BatchStageIn,
@@ -67,6 +68,7 @@ router.include_router(_ops_router)
 router.include_router(_tasks_router)
 router.include_router(_records_router)
 router.include_router(_media_strm_router)
+router.include_router(_openlist_router)
 
 __all__ = [
     "router",

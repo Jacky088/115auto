@@ -1,0 +1,66 @@
+.openlist-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.openlist-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.openlist-head-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.openlist-meta-time {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.openlist-cred-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  width: 100%;
+}
+
+.openlist-cred-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.openlist-mount-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  width: 100%;
+}
+
+.openlist-mount-select {
+  min-width: 240px;
+  flex: 1 1 240px;
+}
+
+.openlist-preview-box {
+  width: 100%;
+  margin-top: 8px;
+  word-break: break-all;
+}
+
+.openlist-unit {
+  margin-left: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+}

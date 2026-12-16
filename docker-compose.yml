@@ -5,21 +5,24 @@ services:
     # image: yourname/autosave115:latest   # 推到镜像仓库后可改用镜像名
     container_name: autosave115
     ports:
-      # 默认监听所有网卡，局域网/公网可直接用 http://服务器IP:38080 访问。
-      # 只想本机访问（需反代或 SSH 隧道）时，在同目录 .env 写入 PAN_BIND_IP=127.0.0.1。
-      - "${PAN_BIND_IP:-0.0.0.0}:38080:8000"
+      # 默认仅监听本机回环，供反向代理或 SSH 隧道访问，避免直接暴露到局域网/公网。
+      # 需要在局域网直接访问时，在同目录 .env 显式写入 PAN_BIND_IP=0.0.0.0（建议配合 HTTPS 反代）。
+      - "${PAN_BIND_IP:-127.0.0.1}:38080:8000"
     volumes:
       - ./data:/app/data          # 数据库 / Cookie / TG session / 日志，备份=复制此目录
     environment:
       - TZ=Asia/Shanghai
       - WEB_USERNAME=${WEB_USERNAME:-admin}   # 初始登录用户名（可在网页改）
-      # 留空 = 首次启动自动生成随机密码：看 `docker compose logs` 或打开
-      # data/initial_password.txt 获取，登录后尽快在右上角修改（改密后该文件自动删除）。
-      # 也可直接填强密码。
+      # 留空 = 首次启动自动生成随机密码并写入 data/initial_password.txt（日志仅提示路径，不打印密码），
+      # 登录后尽快在右上角修改（改密后该文件自动删除）。也可直接填强密码。
       - WEB_PASSWORD=${WEB_PASSWORD:-}
+      # 开放接口文档（/docs、/redoc、/openapi.json）：默认关闭，仅本地调试时在 .env 设为 1
+      - OPENAPI_ENABLED=${OPENAPI_ENABLED:-}
       # 反向代理地址（逗号分隔 IP/CIDR）：仅这些来源的 X-Forwarded-For 会被信任，
       # 未配置时一律使用直连 IP，防止伪造 XFF 绕过登录限速。
       - TRUSTED_PROXIES=${TRUSTED_PROXIES:-}
+      # 默认自动信任 Cloudflare 官方回源 IP 段（小黄云开箱即用）；若不需要可设为 0 关闭
+      - TRUST_CLOUDFLARE=${TRUST_CLOUDFLARE:-1}
     # 小内存 NAS 可取消注释限制内存，并配合下方日志轮转防止磁盘写满
     # mem_limit: 1g
     logging:
@@ -35,4 +38,36 @@ services:
       timeout: 10s
       retries: 3
       start_period: 30s
+    restart: unless-stopped
+
+  # 可选伴生服务：OpenList（只读状态探测 + 302 播放直链，不设 depends_on 避免影响主程序启动）
+  # 启用方式：在 .env 中设置 COMPOSE_PROFILES=openlist 后执行 docker compose up -d
+  # 安全提示：默认仅监听 127.0.0.1:5244，需经反向代理或 SSH 隧道访问；电视/手机直连播放时在 .env 显式设置
+  # OPENLIST_BIND_IP=0.0.0.0，并务必使用强密码、反代与 HTTPS。
+  openlist:
+    image: openlistteam/openlist:v4.2.10
+    profiles: ["openlist"]
+    container_name: autosave115-openlist
+    ports:
+      - "${OPENLIST_BIND_IP:-127.0.0.1}:${OPENLIST_PORT:-5244}:5244"
+    volumes:
+      - ./openlist_data:/opt/openlist/data
+    environment:
+      # 默认以非 root（1000:1000）运行；如宿主 uid/gid 不同或需兼容旧数据卷属主，可在 .env 覆盖
+      - PUID=${OPENLIST_PUID:-1000}
+      - PGID=${OPENLIST_PGID:-1000}
+      - UMASK=022
+      - TZ=${TZ:-Asia/Shanghai}
+    healthcheck:
+      # OpenList 官方镜像基于 Alpine，自带 busybox wget；若替换为精简镜像请同步调整
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:5244/ping || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     restart: unless-stopped

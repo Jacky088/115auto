@@ -16,7 +16,9 @@
             <el-tag v-if="dirty" type="danger" effect="plain" size="small">● 有未保存的更改</el-tag>
             <el-button v-if="dirty" type="primary" size="small" @click="save">保存设置</el-button>
             <el-button size="small" class="doctor-btn" :loading="doctorLoading" @click="onDoctorClick">系统自检</el-button>
-            <span class="tip pc-only-tip" style="margin-left: 4px">修改需点击「保存设置」后生效</span>
+            <span class="tip pc-only-tip" style="margin-left: 4px">
+              {{ saveHint }}
+            </span>
           </div>
 
           <div class="toolbar-right">
@@ -50,6 +52,9 @@
         <div class="tip-box" style="margin-bottom: 12px">
           <span v-if="activeTab === 'transfer'">
             <strong>作用域提示：</strong>115 分享转存与云下载开关、每日上限、分享体积下限、云下载正片最小体积按当前工作区「<strong>{{ currentAccount?.name || '默认账户' }}</strong>」独立保存；分享追更、按文件名去重、转存间隔、失败重试退避、115 空间不足自动暂停及 Telegram 相关配置为全局共享。
+          </span>
+          <span v-else-if="activeTab === 'media'">
+            <strong>作用域提示：</strong>OpenList 服务连接与管理员凭据为<strong>全局共享</strong>；各工作区的存储映射请在「媒体中心 → 策略与设置」中配置。
           </span>
           <span v-else>
             <strong>作用域提示：</strong>此页签配置为<strong>全局共享</strong>，修改后对所有 115 工作区共同生效。
@@ -87,8 +92,15 @@
             <BackupSettings ref="backupRef" :f="f" @dirty="onChildDirty" />
           </el-tab-pane>
 
+          <el-tab-pane name="media">
+            <template #label><span class="tab-label"><el-icon><VideoCamera /></el-icon><span>媒体服务</span></span></template>
+            <div id="settings-openlist-service" class="media-settings-group">
+              <OpenListServiceCard />
+            </div>
+          </el-tab-pane>
+
           <el-tab-pane name="api">
-            <template #label><span class="tab-label"><el-icon><Key /></el-icon><span>开放接口</span></span></template>
+            <template #label><span class="tab-label"><el-icon><Key /></el-icon><span>接口与服务</span></span></template>
             <ApiSettings :f="f" @sync-f="syncF" />
           </el-tab-pane>
         </el-tabs>
@@ -110,10 +122,7 @@
         <el-tag :type="doctorTagType(doctor.overall)" effect="dark">
           {{ doctorTagText(doctor.overall) }}
         </el-tag>
-        <span class="tip">
-          共 {{ doctor.checks.length }} 项：正常 {{ doctor.counts.ok }} / 警告 {{ doctor.counts.warn }} /
-          失败 {{ doctor.counts.fail }} · 版本 {{ doctor.version }}
-        </span>
+        <span class="tip">{{ doctorSummary }}</span>
       </div>
       <el-table :data="doctor ? doctor.checks : []" size="small" max-height="420">
         <el-table-column prop="name" label="检查项" width="150" />
@@ -133,7 +142,7 @@
 </template>
 
 <script setup>
-import { nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { api, errMsg, saveOk, SECRET_MASK } from '../api'
@@ -147,6 +156,7 @@ import NotifySettings from '../components/settings/NotifySettings.vue'
 import WashSettings from '../components/settings/WashSettings.vue'
 import BackupSettings from '../components/settings/BackupSettings.vue'
 import ApiSettings from '../components/settings/ApiSettings.vue'
+import OpenListServiceCard from '../components/settings/OpenListServiceCard.vue'
 import { useAccountStore } from '../composables/accountStore'
 import '../components/settings/settings.css'
 
@@ -164,11 +174,19 @@ const TAB_LABELS = {
   schedule: '风控管理',
   wash: '洗版升级',
   backup: '备份恢复',
-  api: '开放接口',
+  media: '媒体服务',
+  api: '接口与服务',
 }
 const tabLabel = (tab) => TAB_LABELS[tab] || tab
 
 const activeTab = usePersistedTab('settings', Object.keys(TAB_LABELS), 'transfer', route)
+const SAVE_HINTS = {
+  media: 'OpenList 配置为独立保存，修改后立即生效',
+  notify: '各通知渠道凭据由对应「保存」按钮独立生效；其余开关修改需点击「保存设置」后生效',
+  api: 'API Token 由卡片内「保存」按钮独立生效',
+  backup: 'WebDAV、本地备份与保留份数由卡片内按钮独立保存；其余修改需点击「保存设置」后生效',
+}
+const saveHint = computed(() => SAVE_HINTS[activeTab.value] || '修改需点击「保存设置」后生效')
 const searchQuery = ref('')
 
 const retryPreset = ref('标准（1分/5分/30分）')
@@ -185,7 +203,7 @@ const SEARCH_INDEX = [
   { value: '网络代理设置 (HTTP / SOCKS5)', tab: 'transfer', keywords: ['代理', 'proxy', 'socks5', 'http', '梯子'] },
   { value: '轮询检索间隔', tab: 'transfer', keywords: ['轮询', '间隔', '秒', '分钟', '频控'] },
   { value: '转存与云下载执行间隔', tab: 'transfer', keywords: ['转存', '云下载', '执行', '延迟', '间隔', '频控'] },
-  { value: '失败重试退避阶梯 (60s/300s/1800s)', tab: 'transfer', keywords: ['重试', '失败', '退避', '报错', '阶梯'] },
+  { value: '失败重试', tab: 'transfer', keywords: ['重试', '失败', '退避', '报错', '间隔'] },
   { value: '115 空间不足自动暂停', tab: 'transfer', keywords: ['空间', '暂停', '空间保护', '空间预警', '熔断', 'gb', 'tb', '容量'] },
   { value: '每日转存上限 (1~50 笔/天)', tab: 'transfer', keywords: ['每日', '限额', '上限', '额度', '50'] },
   { value: '分享体积下限 (过滤微小资源)', tab: 'transfer', keywords: ['体积', '下限', '过滤', '小文件', 'gb'] },
@@ -200,25 +218,33 @@ const SEARCH_INDEX = [
   { value: '每日转存摘要报告 (日报推送时间)', tab: 'notify', keywords: ['每日', '摘要', '日报', '统计', '定时', '推送时间'] },
 
   // 风控管理 (schedule)
-  { value: '定时计划与避让时间段 (静默防风控)', tab: 'schedule', keywords: ['定时', '计划', '避让', '深夜', '时间段', '起止', '跨零点'] },
+  { value: '定时计划（允许执行时段）', tab: 'schedule', keywords: ['定时', '计划', '避让', '深夜', '时间段', '起止', '跨零点'] },
   { value: '开工随机扰动 (随机微差)', tab: 'schedule', keywords: ['扰动', '随机', 'jitter', '微差', '防封'] },
   { value: '后台健康巡检周期 (115 Cookie 与 TG 通道检测)', tab: 'schedule', keywords: ['健康', '巡检', 'cookie', 'tg', '检查', '间隔'] },
-  { value: '同名去重缓存时间 (秒)', tab: 'schedule', keywords: ['去重', '缓存', 'ttl', '秒'] },
+  { value: '查重缓存 (秒)', tab: 'schedule', keywords: ['去重', '查重', '缓存', 'ttl', '秒'] },
 
   // 追更洗版 (wash)
   { value: '分享追更模式 (同一链接增量转存)', tab: 'transfer', keywords: ['追更', '增量', '分享', '同链接', '集数', '加更'] },
-  { value: '按文件名同名去重', tab: 'transfer', keywords: ['去重', '同名', '查重', '文件名'] },
+  { value: '按文件名去重', tab: 'transfer', keywords: ['去重', '同名', '查重', '文件名'] },
   { value: '智能画质洗版升级 (高画质替换低画质)', tab: 'wash', keywords: ['洗版', '画质', '4k', '1080p', '升级', '替换', '优质'] },
   { value: '旧版归档目录（升级/替换时移入，不删除）', tab: 'wash', keywords: ['旧版', '归档', '回收站', '删除', '目录', '还原'] },
 
   // 备份恢复 (backup)
-  { value: '定时自动备份至 Telegram Bot / WebDAV', tab: 'backup', keywords: ['自动备份', '定时', '计划', '天数', '时间', 'bot'] },
+  { value: '定时自动备份（Telegram Bot / WebDAV / 本地存储）', tab: 'backup', keywords: ['自动备份', '定时', '计划', '天数', '时间', 'bot', '本地'] },
   { value: 'WebDAV 云端备份与恢复', tab: 'backup', keywords: ['webdav', '云端', '坚果云', 'alist', '备份', '恢复'] },
-  { value: '导出轻量配置备份 (.json)', tab: 'backup', keywords: ['导出', '配置', '备份', 'json', '下载'] },
-  { value: '导出全量迁移包 (含媒体刮削与操作账本)', tab: 'backup', keywords: ['全量', '迁移包', '导出', '换机', '换服务器', 'bundle'] },
+  { value: '导出数据备份 (.json)', tab: 'backup', keywords: ['导出', '配置', '备份', 'json', '下载'] },
+  { value: '导出迁移包 (.zip，含媒体刮削与操作账本)', tab: 'backup', keywords: ['全量', '迁移包', '导出', '换机', '换服务器', 'bundle'] },
   { value: '恢复历史备份或全量迁移包', tab: 'backup', keywords: ['恢复', '还原', '导入', '上传', '覆盖'] },
 
-  // 开放接口 (api)
+  // 媒体服务 (media)
+  {
+    value: 'OpenList 服务连接与管理员凭据',
+    tab: 'media',
+    anchor: '#settings-openlist-service',
+    keywords: ['openlist', '只读', '直链', '302', '播放', '5244', '账号', '密码', '凭据'],
+  },
+
+  // 接口与服务 (api)
   { value: '对外 API Token (开放转存接口)', tab: 'api', keywords: ['api', 'token', '开放', '接口', '外部', '密钥', '第三方', '调用'] },
 ]
 
@@ -242,6 +268,9 @@ const onSearchSelect = (item) => {
   activeTab.value = item.tab
   nextTick(() => {
     searchQuery.value = ''
+    const anchor = item.anchor
+      ? document.querySelector(`.settings-page ${item.anchor}`)
+      : null
     const pane = document.querySelector(`.settings-page #pane-${item.tab}`) ||
       document.querySelector(`.settings-page .${item.tab}-settings-group`)
     let target = null
@@ -265,7 +294,7 @@ const onSearchSelect = (item) => {
         }
       }
     }
-    const el = target || document.querySelector(`.settings-page .${item.tab}-settings-group`) || pane
+    const el = anchor || target || document.querySelector(`.settings-page .${item.tab}-settings-group`) || pane
     if (el) {
       el.scrollIntoView({ behavior: 'smooth', block: 'center' })
       el.classList.add('setting-highlight-flash')
@@ -304,6 +333,14 @@ const doctorLoading = ref(false)
 const doctor = ref(null)
 const DOCTOR_TEXT = { ok: '正常', warn: '警告', fail: '失败', skip: '跳过' }
 const doctorTagText = (s) => DOCTOR_TEXT[s] || s || ''
+const doctorSummary = computed(() => {
+  const d = doctor.value
+  if (!d) return ''
+  const c = d.counts || {}
+  const parts = [`正常 ${c.ok || 0}`, `警告 ${c.warn || 0}`, `失败 ${c.fail || 0}`]
+  if (c.skip) parts.push(`跳过 ${c.skip}`)
+  return `共 ${d.checks.length} 项：${parts.join(' / ')} · 版本 ${d.version}`
+})
 const doctorTagType = (s) => (s === 'ok' ? 'success' : s === 'warn' ? 'warning'
   : s === 'fail' ? 'danger' : 'info')
 const executeDoctor = async () => {
@@ -452,7 +489,7 @@ const validateForm = () => {
   // 2. 分享体积下限 (>= 0)
   const ms = Number(f.value.min_size_gb)
   if (isNaN(ms) || ms < 0 || ms > 1000) {
-    alertWarning({ title: '参数设置无效', message: '分享体积下限需为 ≥0 的数字' })
+    alertWarning({ title: '参数设置无效', message: '分享体积下限需为 0 ~ 1000 之间的数字（0 表示不过滤）' })
     activeTab.value = 'transfer'
     return false
   }
@@ -560,7 +597,7 @@ const validateForm = () => {
 
   const proxyVal = String(f.value.proxy || '').trim()
   if (proxyVal && proxyVal !== SECRET_MASK && !/^(https?|socks5h?|socks4):\/\/[^\s]+$/i.test(proxyVal)) {
-    alertWarning({ title: 'TG 代理地址不合规', message: '代理地址需以 http(s):// 或 socks5:// 开头且不能包含空白字符' })
+    alertWarning({ title: 'TG 代理地址不合规', message: '代理地址需以 http://、https://、socks5://、socks5h:// 或 socks4:// 开头且不能包含空白字符' })
     activeTab.value = 'transfer'
     return false
   }

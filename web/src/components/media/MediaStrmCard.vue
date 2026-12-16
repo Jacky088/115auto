@@ -70,7 +70,7 @@
 
       <el-form-item label="Emby API Key" :required="Boolean(String(cfg.media_emby_url || '').trim() || cfg.media_emby_auto_refresh)">
         <div v-if="cfg.media_emby_api_key_configured && !editingEmbyKey" class="secret-status-row">
-          <el-tag type="success" effect="plain" size="small">✓ 已配置并加密隐藏</el-tag>
+          <el-tag type="success" effect="plain" size="small">✓ 已配置（不回显）</el-tag>
           <el-button text type="primary" size="small" @click="startEditEmbyKey">更换</el-button>
           <el-button text type="danger" size="small" :loading="clearingEmbyKey" @click="clearEmbyKey">清除</el-button>
         </div>
@@ -95,7 +95,7 @@
             @change="onAutoRefreshChange"
           />
           <span class="tip-inline">
-            {{ canAutoRefreshEmby ? '每次媒体刮削、纠偏改绑、STRM 生成或 1:1 清理完成后，自动通知 Emby 全库刷新（建议在 Emby 中关闭 .strm 媒体信息探测以防触发 115 并发直链请求）' : '需先填写 Emby 地址并保存 Emby API Key 后才可开启' }}
+            {{ canAutoRefreshEmby ? '每次媒体刮削有新增/清理、纠偏改绑或 STRM 生成完成后，自动通知 Emby 全库刷新（建议在 Emby 中关闭 .strm 媒体信息探测以防触发 115 并发直链请求）' : '需先填写 Emby 地址并保存 Emby API Key 后才可开启' }}
           </span>
         </div>
       </el-form-item>

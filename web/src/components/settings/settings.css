@@ -229,6 +229,12 @@ html.dark .settings-page .tip-box--warn {
   }
 }
 
+/* 媒体服务页签：单张宽卡片，保持整行宽度 */
+.settings-page .media-settings-group {
+  width: 100%;
+  margin-bottom: 16px;
+}
+
 /* 各 Tab 内卡片瀑布流：双列纵向紧凑排布，短卡自动上提填补空白；窄屏单列 */
 .settings-page .transfer-settings-group,
 .settings-page .notify-settings-group,

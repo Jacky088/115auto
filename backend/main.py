@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import auth, config, database as db, pan115  # noqa: F401
-from .api import account, accounts_manage, dedupe, ext, files, manage, media, ws
+from .api import account, accounts_manage, dedupe, ext, files, manage, media, metrics, ws
 from .core import logstream
 from .tg import episode_backfill, polling, userbot
 from .worker import bot_commands, jobs, queue_worker
@@ -37,14 +37,21 @@ def _harden_credential_files():
     """启动时收紧凭据文件权限（cookie / JWT 密钥 / TG session）。已存在才处理，尽力而为。"""
     import os
     candidates = [config.COOKIE_FILE, config.SECRET_FILE, auth.INITIAL_PASSWORD_FILE,
+                  config.OPENLIST_ADMIN_FILE,
+                  config.DB_PATH,
+                  config.DB_PATH.with_name(config.DB_PATH.name + "-wal"),
+                  config.DB_PATH.with_name(config.DB_PATH.name + "-shm"),
                   config.TG_SESSION_FILE.with_name(config.TG_SESSION_FILE.name + ".session"),
                   config.TG_SESSION_FILE.with_name(config.TG_SESSION_FILE.name + ".session-journal")]
     cookies_dir = config.DATA_DIR / "cookies"
     if cookies_dir.is_dir():
         candidates.extend(cookies_dir.glob("*.txt"))
+    backups_dir = config.DATA_DIR / "backups"
+    if backups_dir.is_dir():
+        candidates.extend(backups_dir.glob("*"))
     for p in candidates:
         try:
-            if p.exists():
+            if p.is_file() and not p.is_symlink():
                 os.chmod(p, 0o600)
         except OSError:
             pass
@@ -91,6 +98,7 @@ async def lifespan(app: FastAPI):
     _background.append(asyncio.create_task(jobs.tg_notify_worker()))
     _background.append(asyncio.create_task(bot_commands.bot_command_loop()))
     _background.append(asyncio.create_task(jobs.auto_move_loop()))
+    _background.append(asyncio.create_task(jobs.openlist_status_loop()))
     from .worker import media_worker
     _background.append(asyncio.create_task(media_worker.media_organize_loop()))
     if recovered_scrape:
@@ -114,7 +122,9 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="115 自动转存助手", lifespan=lifespan,
-              docs_url=None, redoc_url=None, openapi_url=None)
+              docs_url="/docs" if config.OPENAPI_ENABLED else None,
+              redoc_url="/redoc" if config.OPENAPI_ENABLED else None,
+              openapi_url="/openapi.json" if config.OPENAPI_ENABLED else None)
 
 
 class _BodyTooLarge(BaseException):
@@ -223,6 +233,7 @@ app.include_router(account.router)
 app.include_router(accounts_manage.router)
 app.include_router(files.router)
 app.include_router(ws.router)
+app.include_router(metrics.router)
 
 
 @app.get("/api/health")

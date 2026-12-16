@@ -2,7 +2,7 @@
 import os
 from pathlib import Path
 
-APP_VERSION = "2.1.0"  # 展示于网页页脚与 /api/version，随发行包更新
+APP_VERSION = "3.0.0"  # 展示于网页页脚与 /api/version，随发行包更新
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 BACKEND_DIR = Path(__file__).resolve().parent
@@ -14,18 +14,43 @@ LOG_DIR = DATA_DIR / "logs"
 MEDIA_META_DIR = DATA_DIR / "media_meta"
 TG_SESSION_FILE = DATA_DIR / "tg_session"
 SECRET_FILE = DATA_DIR / "secret.key"
+OPENLIST_ADMIN_FILE = DATA_DIR / "openlist_admin.txt"
 
 WEB_USERNAME = os.environ.get("WEB_USERNAME", "admin")
 WEB_PASSWORD = os.environ.get("WEB_PASSWORD", "admin123")
 
-# 可信反向代理（逗号分隔 IP/CIDR）。只有直连来源命中此列表时才解析 X-Forwarded-For，
-# 否则一律使用 socket 来源地址，防止客户端伪造 XFF 绕过登录限速。
+# 开发用开关：默认关闭 OpenAPI 文档（/docs、/redoc、/openapi.json），生产环境保持不暴露；
+# 本地调试时设置 OPENAPI_ENABLED=1 即可开启。
+OPENAPI_ENABLED = os.environ.get("OPENAPI_ENABLED", "").strip().lower() in ("1", "true", "yes", "on")
+
+# Cloudflare 官方回源 IPv4/IPv6 段（默认开启信任，设 TRUST_CLOUDFLARE=0 可关闭）
+_CLOUDFLARE_PROXIES = (
+    "173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22",
+    "141.101.64.0/18", "108.162.192.0/18", "190.93.240.0/20", "188.114.96.0/20",
+    "197.234.240.0/22", "198.41.128.0/17", "162.158.0.0/15", "104.16.0.0/13",
+    "104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22",
+    "2400:cb00::/32", "2606:4700::/32", "2803:f800::/32", "2405:b500::/32",
+    "2405:8100::/32", "2a06:98c0::/29", "2c0f:f248::/32",
+)
+TRUST_CLOUDFLARE = os.environ.get("TRUST_CLOUDFLARE", "1").strip().lower() in ("1", "true", "yes", "on")
+
+# 可信反向代理（逗号分隔 IP/CIDR）。只有直连来源命中此列表时才解析 X-Forwarded-For / CF-Connecting-IP，
+# 否则一律使用 socket 来源地址，防止客户端伪造请求头绕过登录限速。
 TRUSTED_PROXIES = tuple(
     p.strip() for p in os.environ.get("TRUSTED_PROXIES", "").split(",") if p.strip()
-)
+) + (_CLOUDFLARE_PROXIES if TRUST_CLOUDFLARE else ())
+
+def secure_dir(p: "Path") -> None:
+    """收紧数据/日志目录权限（Linux 下 700），避免同机其他用户读取数据卷。"""
+    try:
+        os.chmod(p, 0o700)
+    except OSError:
+        pass
+
 
 for d in (DATA_DIR, LOG_DIR, MEDIA_META_DIR):
     d.mkdir(parents=True, exist_ok=True)
+    secure_dir(d)
 
 
 def _ensure_writable_home(posix: bool | None = None) -> None:

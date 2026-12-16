@@ -207,6 +207,7 @@
 
     <!-- STRM 直链与 Emby 联动 -->
     <MediaStrmCard :cfg="cfg" :dirty="dirty" />
+    <MediaOpenListMountCard :cfg="cfg" />
 
     <!-- 115 防风控节流 -->
     <div class="section-card">
@@ -237,10 +238,10 @@
               当前全局防风控：
               <template v-if="cfg.risk_schedule_enabled">
                 <b>允许时段 {{ cfg.risk_schedule_start }} ~ {{ cfg.risk_schedule_end }}</b>
-                <template v-if="cfg.risk_jitter_min > 0">｜开工扰动 0~{{ cfg.risk_jitter_min }} 分钟</template>
+                <template v-if="cfg.risk_jitter_min > 0">｜开工随机扰动 0~{{ cfg.risk_jitter_min }} 分钟</template>
               </template>
               <template v-else><b>全天候运行（未限制时段）</b></template>
-              ｜连存小憩：{{ cfg.risk_batch_rest_enabled ? '已开启' : '未开启' }}
+              ｜拟人化连存小憩：{{ cfg.risk_batch_rest_enabled ? '已开启' : '未开启' }}
             </div>
           </div>
         </el-form-item>
@@ -281,6 +282,7 @@ import { useUnsavedGuard } from '../../composables/unsavedGuard'
 import { useAccountStore } from '../../composables/accountStore'
 import SaveDock from '../SaveDock.vue'
 import MediaStrmCard from './MediaStrmCard.vue'
+import MediaOpenListMountCard from './MediaOpenListMountCard.vue'
 import MediaModuleScheduleCard from './MediaModuleScheduleCard.vue'
 
 const { status, activeOrganizeRules, activeScrapeRules, loadStatus, switchTab } = inject('mediaCtx', {})
@@ -493,7 +495,7 @@ async function cancelSettings() {
 async function saveSettings() {
   if (cfg.value.media_conflict_policy === 'replace_if_better' && !String(cfg.value.wash_archive_dir || '').trim()) {
     cfg.value.media_conflict_policy = 'skip'
-    await alertWarning({ title: '无法保存设置', message: '开启洗版策略时，请先前往「系统设置 → 洗版升级」配置旧版归档目录。' })
+    await alertWarning({ title: '无法保存设置', message: '启用「高画质替换」时，请先前往「系统设置 → 洗版升级」配置旧版归档目录。' })
     return
   }
   if (Number(cfg.value.media_op_delay_min) > Number(cfg.value.media_op_delay_max)) {
@@ -588,7 +590,7 @@ async function saveSettings() {
     if (!cfg.value.media_emby_api_key_configured && !String(cfg.value.media_emby_api_key || '').trim()) {
       await alertWarning({
         title: '缺少 Emby API Key',
-        message: '填写 Emby 服务地址或开启自动刷新时，请先在下方填写 Emby API Key 并点击右侧「保存」。',
+        message: '填写 Emby 服务地址或开启自动刷新时，请先在下方填写 Emby API Key 并点击「保存」。',
       })
       scrollToStrm()
       return
