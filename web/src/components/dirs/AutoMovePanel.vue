@@ -162,129 +162,15 @@
       </div>
 
       <!-- 卡片 B：调度计划与时间预测 -->
-      <div class="config-card">
-        <div class="config-card-header">
-          <div class="config-card-title">
-            <el-icon><Timer /></el-icon>
-            <span>定时计划调度</span>
-          </div>
-          <span class="schedule-risk-badge" title="受系统设置防风控定时计划保护">
-            <el-icon><Lock /></el-icon> 受防风控时段保护
-          </span>
-        </div>
-
-        <div class="tip-box is-neutral" style="margin-bottom: 10px">
-          执行周期同时受防风控允许时段管辖，时段外触发将自动顺延，避免深夜高频写操作。
-        </div>
-
-        <div class="config-form-item">
-          <span class="config-label">调度方式：</span>
-          <div class="config-control">
-            <el-tooltip
-              :content="moveSettings.auto_move_schedule_type === 'interval'
-                ? '固定间隔：按设定间隔周期性归档'
-                : '当前为【每天固定时间点】：在每天设定的指定整点准时排队扫描并归档'"
-              placement="top"
-            >
-              <div class="capsule-toggle">
-                <button
-                  type="button"
-                  class="capsule-seg"
-                  :class="{ 'is-active': moveSettings.auto_move_schedule_type === 'interval' }"
-                  @click="changeScheduleType('interval')"
-                >
-                  固定间隔轮询
-                </button>
-                <div class="capsule-divider"></div>
-                <button
-                  type="button"
-                  class="capsule-seg"
-                  :class="{ 'is-active': moveSettings.auto_move_schedule_type === 'fixed_times' }"
-                  @click="changeScheduleType('fixed_times')"
-                >
-                  每天固定时间点
-                </button>
-              </div>
-            </el-tooltip>
-          </div>
-        </div>
-
-        <!-- 间隔模式配置 -->
-        <div v-if="moveSettings.auto_move_schedule_type === 'interval'" class="config-form-item">
-          <span class="config-label">间隔时长：</span>
-          <div class="config-control">
-            <el-select v-model="moveSettings.auto_move_interval_hours" style="width: 170px" @change="saveMoveSettings">
-              <el-option label="每 2 小时" :value="2" />
-              <el-option label="每 4 小时" :value="4" />
-              <el-option label="每 6 小时" :value="6" />
-              <el-option label="每 8 小时" :value="8" />
-              <el-option label="每 12 小时" :value="12" />
-              <el-option label="每 24 小时" :value="24" />
-            </el-select>
-          </div>
-        </div>
-
-        <!-- 固定时间点配置 -->
-        <div v-else class="fixed-times-layout">
-          <div class="config-form-item">
-            <span class="config-label">已设时段：</span>
-            <div class="fixed-tags-scroll">
-              <el-tag
-                v-for="t in (moveSettings.auto_move_fixed_times || [])"
-                :key="t"
-                closable
-                type="primary"
-                effect="light"
-                class="fixed-time-tag"
-                @close="removeFixedTime(t)"
-              >
-                {{ t }}
-              </el-tag>
-              <span v-if="!(moveSettings.auto_move_fixed_times || []).length" class="empty-tag-tip">
-                暂未配置时间点，请在下方选择并添加
-              </span>
-            </div>
-          </div>
-
-          <div class="config-form-item">
-            <span class="config-label">添加时段：</span>
-            <div class="time-select-row">
-              <el-time-select
-                v-model="newFixedTime"
-                start="00:00"
-                step="01:00"
-                end="23:00"
-                placeholder="选择时间点"
-                style="width: 140px"
-              />
-              <el-button type="primary" plain :disabled="!newFixedTime" @click="addFixedTime">
-                <el-icon><Plus /></el-icon>
-                <span>添加时段</span>
-              </el-button>
-            </div>
-          </div>
-        </div>
-
-        <!-- 未来 48 小时执行时间预测嵌入 -->
-        <div v-if="nextRuns && nextRuns.length" class="prediction-box">
-          <div class="prediction-header">
-            <el-icon style="color: var(--el-color-primary)"><Calendar /></el-icon>
-            <span>{{ !moveSettings.auto_move_enabled ? '按当前设定（总开关开启后生效）预计时间点：' : (systemRunning ? '接下来 2 天（48 小时）预计开启时间点：' : '定时已开启（点击顶栏「开始运行」后按下列时间点执行）：') }}</span>
-          </div>
-          <div class="prediction-tags">
-            <el-tag
-              v-for="(timeStr, idx) in nextRuns"
-              :key="idx"
-              size="small"
-              :type="idx === 0 ? 'success' : 'info'"
-              :effect="idx === 0 ? 'light' : 'plain'"
-              class="prediction-chip"
-            >
-              {{ timeStr }}
-            </el-tag>
-          </div>
-        </div>
-      </div>
+      <AutoMoveScheduleCard
+        :settings="moveSettings"
+        :next-runs="nextRuns"
+        :system-running="systemRunning"
+        @change-schedule-type="changeScheduleType"
+        @add-time="addFixedTime"
+        @remove-time="removeFixedTime"
+        @update-interval="onUpdateInterval"
+      />
     </div>
 
     <!-- 动态排空/整理状态条（强点或定时触发时实时跟踪队列终点） -->
@@ -347,6 +233,7 @@ import DirPicker from '../DirPicker.vue'
 import AutoMoveRulesTable from './AutoMoveRulesTable.vue'
 import AutoMoveRuleDialog from './AutoMoveRuleDialog.vue'
 import AutoMovePreviewDialog from './AutoMovePreviewDialog.vue'
+import AutoMoveScheduleCard from './AutoMoveScheduleCard.vue'
 import { extractKeyword, formatTime, normPath } from './autoMoveUtils'
 
 const previewDlgRef = ref(null)
@@ -376,7 +263,6 @@ const exclusiveBusy = ref(false)
 const isMediaMutexActive = computed(() => exclusiveBusy.value && ['organize', 'scrape', 'strm', 'dedupe'].includes(activeMode.value))
 const drainStatus = ref({ unfinished: 0, queued: 0, retrying: 0, running: 0, submitted: 0 })
 const nextRuns = ref([])
-const newFixedTime = ref('')
 const systemRunning = ref(false)
 const runningMove = ref(false)
 const dialogVisible = ref(false)
@@ -528,6 +414,11 @@ const changeMoveMode = (mode) => {
   saveMoveSettings()
 }
 
+const onUpdateInterval = (v) => {
+  moveSettings.value.auto_move_interval_hours = v
+  saveMoveSettings()
+}
+
 const changeScheduleType = (type) => {
   if (moveSettings.value.auto_move_schedule_type === type) return
   moveSettings.value.auto_move_schedule_type = type
@@ -552,24 +443,21 @@ const saveMoveSettings = async () => {
   }
 }
 
-const addFixedTime = () => {
-  if (!newFixedTime.value) return
-  const t = newFixedTime.value.trim()
+const addFixedTime = (raw) => {
+  const t = String(raw || '').trim()
+  if (!t) return
   if (!/^([01]?\d|2[0-3]):([0-5]\d)$/.test(t)) {
-    newFixedTime.value = ''
     alertWarning({ title: '时间格式无效', message: '时间格式须为 HH:MM（如 06:00）' })
     return
   }
   const cur = Array.isArray(moveSettings.value.auto_move_fixed_times) ? [...moveSettings.value.auto_move_fixed_times] : []
   if (cur.includes(t)) {
-    newFixedTime.value = ''
     ElMessage.info('该时间点已存在')
     return
   }
   cur.push(t)
   cur.sort()
   moveSettings.value.auto_move_fixed_times = cur
-  newFixedTime.value = ''
   saveMoveSettings()
 }
 

@@ -155,56 +155,7 @@
 
         <BackfillDialog ref="backfillDialogRef" />
 
-        <!-- 手动转存 / Web Share Target 接收弹窗 -->
-        <el-dialog v-model="manualDialog.open" title="手动添加转存" width="min(540px, calc(100vw - 36px))" align-center class="pc-dialog">
-          <el-form :model="manualDialog" label-width="84px" @submit.prevent>
-            <el-form-item label="转存内容" required>
-              <el-input v-model="manualDialog.text" type="textarea" :rows="4"
-                        placeholder="支持粘贴 115 分享链接（含提取码）、磁力链接 (magnet:?)、电驴链接 (ed2k://)，或包含链接的整段消息文本..." />
-            </el-form-item>
-            <el-form-item label="转存方式">
-              <el-radio-group v-model="manualDialog.mode">
-                <el-radio value="route">按分类自动选择目录</el-radio>
-                <el-radio value="dir">指定 115 网盘目录</el-radio>
-              </el-radio-group>
-            </el-form-item>
-            <el-form-item v-if="manualDialog.mode === 'route'" label="指定分类">
-              <el-select v-model="manualDialog.category" placeholder="默认按标题规则自动分类" clearable style="width: 100%">
-                <el-option v-for="r in routeOptions" :key="r.category" :label="r.category" :value="r.category">
-                  <div class="route-opt-row">
-                    <span>{{ r.category }}</span>
-                    <span class="route-opt-dir" :class="{ skip: r.target_dir === 'skip' }">
-                      {{ r.target_dir === 'skip' ? '跳过（不转存）' : (r.target_dir || '未设置') }}
-                    </span>
-                  </div>
-                </el-option>
-              </el-select>
-            </el-form-item>
-            <el-form-item v-else label="目标目录" required>
-              <div class="manual-dir-row">
-                <el-button class="manual-dir-btn" @click="manualDirPicker = true">
-                  <el-icon><FolderOpened /></el-icon>
-                  <span class="manual-dir-text" :class="{ empty: !manualDialog.target_dir }">
-                    {{ manualDialog.target_dir || '点击选择 115 网盘目录' }}
-                  </span>
-                </el-button>
-                <el-button v-if="manualDialog.target_dir" text type="info" @click="manualDialog.target_dir = ''">
-                  清空
-                </el-button>
-              </div>
-            </el-form-item>
-          </el-form>
-          <template #footer>
-            <div class="dialog-footer">
-              <el-button @click="manualDialog.open = false">取消</el-button>
-              <el-button type="primary" :loading="manualDialog.submitting" @click="submitManualTransfer">
-                加入转存队列
-              </el-button>
-            </div>
-          </template>
-        </el-dialog>
-
-        <DirPicker v-model="manualDirPicker" title="选择手动转存目标目录" @pick="onPickManualDir" />
+        <ManualTransferDialog ref="manualDialogRef" :route-options="routeOptions" @submitted="loadFromFirstPage" />
 
         <el-pagination style="margin-top: 14px; justify-content: flex-end" layout="total, sizes, prev, pager, next"
                        :total="total" :page-size="size" :page-sizes="[20, 50, 100]"
@@ -276,25 +227,7 @@
                        v-model:current-page="ledgerPage" v-model:page-size="ledgerSize"
                        @current-change="loadLedger" @size-change="onLedgerSizeChange" />
 
-        <!-- 撤销确认弹窗：说明「再移走」后果，可选停用涉及规则 -->
-        <el-dialog v-model="undoDialog.visible" title="撤销分流" width="min(480px, calc(100vw - 36px))" align-center>
-          <p style="margin: 0 0 8px">
-            将撤销 <b>{{ undoDialog.label }}</b>，文件会被移回分流前的源目录。
-          </p>
-          <el-alert type="warning" :closable="false" show-icon style="margin-bottom: 10px"
-                    title="规则未停用时，下次定时分流会再次移走该文件" />
-          <div class="feature-switch-pill" :class="{ 'is-active': undoDialog.stopRules }">
-            <div class="feature-meta">
-              <span class="feature-name">同时停用涉及的分流规则</span>
-              <span class="feature-hint">{{ undoDialog.ruleLabels || '无' }}</span>
-            </div>
-            <el-switch v-model="undoDialog.stopRules" />
-          </div>
-          <template #footer>
-            <el-button @click="undoDialog.visible = false">取消</el-button>
-            <el-button type="danger" :loading="undoDialog.loading" @click="doUndo">撤销并移回</el-button>
-          </template>
-        </el-dialog>
+        <LedgerUndoDialog ref="undoDlgRef" @done="loadLedger" />
       </el-tab-pane>
 
       <!-- ============ Tab 3：整理记录（整理刮削 → 目录整理） ============ -->
@@ -326,27 +259,20 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Search } from '@element-plus/icons-vue'
 import { api, errMsg, fmtSize, fmtTime, saveOk, statusLabel, statusTagType } from '../api'
-import { alertWarning, confirmAction } from '../composables/confirmDialog'
+import { confirmAction } from '../composables/confirmDialog'
 import { usePersistedTab } from '../composables/usePersistedTab'
 import BackfillDialog from '../components/BackfillDialog.vue'
-import DirPicker from '../components/DirPicker.vue'
+import ManualTransferDialog from '../components/transfers/ManualTransferDialog.vue'
 import OrganizeLedgerTab from '../components/transfers/OrganizeLedgerTab.vue'
 import ScrapeRecordsTab from '../components/transfers/ScrapeRecordsTab.vue'
 import StrmLogsTab from '../components/transfers/StrmLogsTab.vue'
 import DedupeRecordsTab from '../components/transfers/DedupeRecordsTab.vue'
+import LedgerUndoDialog from '../components/transfers/LedgerUndoDialog.vue'
 
 const route = useRoute()
 const router = useRouter()
 const routeOptions = ref([])
-const manualDirPicker = ref(false)
-const manualDialog = reactive({
-  open: false,
-  text: '',
-  mode: 'route',
-  category: '',
-  target_dir: '',
-  submitting: false,
-})
+const manualDialogRef = ref(null)
 
 const loadRoutes = async () => {
   try {
@@ -357,60 +283,8 @@ const loadRoutes = async () => {
   } catch { /* ignore */ }
 }
 
-const onPickManualDir = (path) => {
-  if (!path || path === '/') {
-    alertWarning({ title: '目录选择无效', message: '不能选择网盘根目录 /，请选择具体子目录' })
-    return
-  }
-  manualDialog.target_dir = path
-}
-
 const openManualDialog = () => {
-  manualDialog.open = true
-  loadRoutes()
-}
-
-const submitManualTransfer = async () => {
-  const text = manualDialog.text.trim()
-  if (!text) {
-    alertWarning({ title: '请输入链接', message: '请输入转存链接或包含链接的文本' })
-    return
-  }
-  if (manualDialog.mode === 'dir' && !manualDialog.target_dir) {
-    alertWarning({ title: '未选择目录', message: '请先选择 115 目标目录' })
-    return
-  }
-  manualDialog.submitting = true
-  try {
-    const payload = manualDialog.mode === 'dir'
-      ? { text, target_dir: manualDialog.target_dir }
-      : { text, category: manualDialog.category }
-    const { data } = await api.post('/api/transfers/manual', payload)
-    const res = data.result || {}
-    if (res.queued > 0) {
-      saveOk('转存任务已入队', `已添加 ${res.queued} 个任务${res.duplicates ? `，重复跳过 ${res.duplicates} 个` : ''}`)
-      manualDialog.open = false
-      manualDialog.text = ''
-      manualDialog.category = ''
-      loadFromFirstPage()
-    } else if (res.duplicates > 0) {
-      ElMessage.info(`链接已存在，重复跳过 ${res.duplicates} 个任务`)
-      manualDialog.open = false
-      loadFromFirstPage()
-    } else if (res.blocked) {
-      alertWarning({ title: '链接已被拦截', message: '该链接命中黑名单规则，无法加入转存队列' })
-    } else if (res.disabled > 0) {
-      alertWarning({ title: '转存功能已关闭', message: '对应的「分享转存」或「云下载」功能开关已关闭，请先在「系统设置 → 转存控制」开启后再试' })
-    } else if (res.skipped > 0) {
-      alertWarning({ title: '未匹配到目标目录', message: '未匹配到有效目标目录（未命中分类或该分类设为「跳过」），请指定分类或切换到「指定 115 目录」后重试' })
-    } else {
-      alertWarning({ title: '未识别到有效链接', message: '未能识别到有效的 115 分享链接或云下载链接' })
-    }
-  } catch (e) {
-    ElMessage.error(errMsg(e))
-  } finally {
-    manualDialog.submitting = false
-  }
+  manualDialogRef.value?.open()
 }
 
 const isMobile = ref(window.innerWidth <= 768)
@@ -597,59 +471,25 @@ const loadLedgerFromFirstPage = () => { ledgerPage.value = 1; loadLedger() }
 const onLedgerSizeChange = () => { ledgerPage.value = 1; loadLedger() }
 
 // ---- 撤销（单条 / 整批），可选停用涉及规则 ----
-const undoDialog = reactive({
-  visible: false, loading: false, label: '', ruleLabels: '',
-  record_id: 0, batch_id: '', stopRules: false,
-})
+const undoDlgRef = ref(null)
 const openUndoOne = (row) => {
-  undoDialog.record_id = row.id
-  undoDialog.batch_id = ''
-  undoDialog.label = `「${row.orig_name}」`
-  undoDialog.ruleLabels = row.rule_label || ''
-  undoDialog.stopRules = false
-  undoDialog.visible = true
+  undoDlgRef.value?.openOne(row)
 }
 const openUndoBatch = () => {
   const b = ledgerBatches.value.find((x) => x.batch_id === ledgerFilter.batch_id)
   if (!b) return
-  undoDialog.record_id = 0
-  undoDialog.batch_id = b.batch_id
-  undoDialog.label = `本批次（${b.c} 条记录）`
   const ids = String(b.rule_ids || '').split(',').filter((x) => x && x !== '0').map(Number)
-  undoDialog.ruleLabels = ids
+  const ruleLabels = ids
     .map((id) => ledgerRules.value.find((r) => r.id === id))
     .filter(Boolean)
     .map((r) => `${r.source_dir} ➔ ${r.target_dir}`)
     .join('；') || '（规则已删除）'
-  undoDialog.stopRules = false
-  undoDialog.visible = true
-}
-const doUndo = async () => {
-  undoDialog.loading = true
-  try {
-    const { data } = await api.post('/api/auto-move/records/undo', {
-      record_id: undoDialog.record_id || undefined,
-      batch_id: undoDialog.batch_id || undefined,
-      stop_rule_ids: undoDialog.stopRules ? currentStopRuleIds() : [],
-    })
-    const parts = [`恢复 ${data.undone} 条`]
-    if (data.failed) parts.push(`失败 ${data.failed} 条`)
-    if (data.skipped?.length) parts.push(`跳过 ${data.skipped.length} 条（${data.skipped[0].reason}）`)
-    if (data.disabled_rules?.length) parts.push(`已停用 ${data.disabled_rules.length} 条规则`)
-    if (data.undone > 0) saveOk('撤销完成', parts.join('，'))
-    else ElMessage.warning(parts.join('，') || '没有可撤销的记录')
-    undoDialog.visible = false
-    loadLedger()
-  } catch (e) { ElMessage.error(errMsg(e)) } finally { undoDialog.loading = false }
-}
-// 停用规则 id 取当前撤销目标的涉及规则（单条=该行规则；整批=批次聚合的 rule_ids）
-const currentStopRuleIds = () => {
-  if (undoDialog.record_id) {
-    const row = ledgerItems.value.find((x) => x.id === undoDialog.record_id)
-    return row ? [row.task_id] : []
-  }
-  const b = ledgerBatches.value.find((x) => x.batch_id === undoDialog.batch_id)
-  return String(b?.rule_ids || '').split(',').filter((x) => x && x !== '0').map(Number)
+  undoDlgRef.value?.openBatch({
+    batchId: b.batch_id,
+    count: b.c,
+    ruleLabels,
+    stopRuleIds: ids,
+  })
 }
 
 watch(activeTab, (tab) => {
@@ -682,9 +522,8 @@ onMounted(() => {
   const su = String(q.share_url || q.url || '').trim()
   const sharedText = st && su && !st.includes(su) ? `${st}\n${su}` : (st || su)
   if (sharedText) {
-    manualDialog.text = sharedText
-    manualDialog.open = true
     loadRoutes()
+    manualDialogRef.value?.open(sharedText)
     router.replace({ path: '/transfers', query: {} })
   }
 })
@@ -694,13 +533,6 @@ onMounted(() => {
 .card-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
 .title-with-badge { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .card-title { font-weight: 700; font-size: var(--fs-title); color: var(--saas-text-main); }
-.route-opt-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; }
-.route-opt-dir { font-size: var(--fs-caption); color: var(--text-muted); max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
-.route-opt-dir.skip { color: var(--el-color-warning); }
-.manual-dir-row { display: flex; align-items: center; gap: 8px; width: 100%; }
-.manual-dir-btn { flex: 1; min-width: 0; justify-content: flex-start; }
-.manual-dir-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.manual-dir-text.empty { color: var(--text-muted); }
 .status-chips { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
 .status-chip {
   display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; border-radius: 6px;

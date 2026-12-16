@@ -1,0 +1,266 @@
+/* ================== 深色模式适配（html.dark，由 Layout 顶栏切换） ================== */
+html.dark {
+  /* Linear 沉浸深空冷黑与微发光硬边框 */
+  --glass-bg: #12141c;
+  --glass-bg-strong: #161822;
+  --glass-border: rgba(255, 255, 255, 0.08);
+  --glass-shadow: 0 1px 2px rgba(0, 0, 0, 0.45), 0 8px 24px rgba(0, 0, 0, 0.35);
+  --glass-shadow-lg: 0 16px 48px rgba(0, 0, 0, 0.65);
+  /* 旧变量别名（深色值） */
+  --saas-bg: #0b0c10;
+  --saas-sidebar-1: #12141c;
+  --saas-sidebar-2: #0e1017;
+  --saas-card: #12141c;
+  --saas-hover: rgba(37, 107, 245, 0.14);
+  --saas-line: rgba(255, 255, 255, 0.08);
+  --saas-text-main: #f1f3f7;
+  --saas-text-sub: #9da4b3;
+  /* Element Plus 变量：统一为纯正冷暗工业灰黑（消除生硬蓝紫底） */
+  --el-bg-color: #12141c;
+  --el-bg-color-page: #0b0c10;
+  --el-bg-color-overlay: #161822;
+  --el-border-color: rgba(255, 255, 255, 0.08);
+  --el-border-color-light: rgba(255, 255, 255, 0.06);
+  --el-border-color-lighter: rgba(255, 255, 255, 0.04);
+  --el-fill-color: #161822;
+  --el-fill-color-light: #1c1f2b;
+  --el-fill-color-lighter: #161822;
+  /* 补齐剩余中性变量：输入框/分页底色 */
+  --el-fill-color-blank: #12141c;
+  --el-fill-color-dark: #222634;
+  --el-fill-color-darker: #282d3d;
+
+  --card-head-bg: rgba(255, 255, 255, 0.02);
+  --subcard-bg: #161822;
+  --subcard-head-bg: rgba(37, 107, 245, 0.08);
+  --label-secondary: #9da4b3;
+  --table-fixed-bg: #12141c;
+  --table-fixed-head-bg: #161822;
+  --table-fixed-hover-bg: #1c1f2b;
+  --text-muted: #656c7d;
+  --text-warn: #e6a23c;
+}
+/* 深色下悬停"变深"不可见：语义色填充按钮悬停/按下反转为提亮一档，同样无外发光 */
+html.dark .el-button.el-button--success:not(.is-plain):not(.is-text):not(.is-link):not(.is-disabled):hover,
+html.dark .el-button.el-button--success:not(.is-plain):not(.is-text):not(.is-link):not(.is-disabled):active,
+html.dark .el-button.el-button--warning:not(.is-plain):not(.is-text):not(.is-link):not(.is-disabled):hover,
+html.dark .el-button.el-button--warning:not(.is-plain):not(.is-text):not(.is-link):not(.is-disabled):active,
+html.dark .el-button.el-button--danger:not(.is-plain):not(.is-text):not(.is-link):not(.is-disabled):not(.danger-confirm-btn):hover,
+html.dark .el-button.el-button--danger:not(.is-plain):not(.is-text):not(.is-link):not(.is-disabled):not(.danger-confirm-btn):active,
+html.dark .el-button.el-button--info:not(.is-plain):not(.is-text):not(.is-link):not(.is-disabled):hover,
+html.dark .el-button.el-button--info:not(.is-plain):not(.is-text):not(.is-link):not(.is-disabled):active {
+  background-color: color-mix(in srgb, var(--btn-type-color) 88%, #fff);
+}
+/* 深色下主按钮悬停保持提亮方向（保证在深底上清晰可见高光科技蓝） */
+html.dark .el-button--primary:not(.is-plain):not(.is-text):not(.is-link):not(.is-disabled):not(.danger-confirm-btn):not(.el-button--danger):hover {
+  background: #3b7af7 !important;
+  border-color: rgba(255, 255, 255, 0.28) !important;
+  box-shadow: 0 2px 6px rgba(37, 107, 245, 0.35) !important;
+}
+html.dark .el-button--primary:not(.is-plain):not(.is-text):not(.is-link):not(.is-disabled):not(.danger-confirm-btn):not(.el-button--danger):active {
+  background: #1d5fe6 !important;
+}
+html.dark body {
+  background: linear-gradient(180deg, #0e1017 0%, #090a0e 100%);
+  background-attachment: fixed;
+}
+html.dark .el-card__header { border-bottom-color: var(--saas-line); }
+html.dark .el-dialog__header { border-bottom-color: var(--saas-line); }
+html.dark .el-message-box__header { border-bottom-color: var(--saas-line); }
+html.dark .el-drawer__header { border-bottom-color: var(--saas-line); }
+/* 表格：深色模式适配 */
+html.dark .el-table {
+  --el-table-header-bg-color: rgba(255, 255, 255, 0.02);
+  --el-table-header-text-color: #9da4b3;
+  --el-table-border-color: var(--saas-line);
+  --el-table-tr-bg-color: transparent;
+  --el-table-fixed-right-column: inset -10px 0 14px -10px rgba(0, 0, 0, .55);
+  --el-table-fixed-left-column: inset 10px 0 14px -10px rgba(0, 0, 0, .55);
+}
+html.dark .el-table--enable-row-hover .el-table__body tr:hover > td.el-table__cell {
+  background: rgba(255, 255, 255, 0.04) !important;
+}
+/* 组件内写死的浅色背景 */
+html.dark .header { background: var(--glass-bg); }
+html.dark .theme-btn { color: #9da4b3; }
+html.dark .theme-btn:hover { color: var(--el-color-primary); background: rgba(255, 255, 255, 0.06); }
+html.dark .user-chip:hover { background: rgba(255, 255, 255, 0.06) !important; }
+html.dark .user-name { color: #f1f3f7; }
+html.dark .auto-stop-body { color: #9da4b3; }
+html.dark .aside-menu .el-menu-item:hover,
+html.dark .aside-menu .el-menu-item:focus {
+  background: rgba(255, 255, 255, 0.05) !important;
+  color: #f1f3f7 !important;
+}
+html.dark .aside-menu .el-menu-item:active {
+  background: rgba(37, 107, 245, 0.20) !important;
+  color: var(--el-color-primary, #256bf5) !important;
+}
+html.dark .aside-menu .el-menu-item.is-active,
+html.dark .aside-menu .el-menu-item.is-active:hover,
+html.dark .aside-menu .el-menu-item.is-active:focus,
+html.dark .aside-menu .el-menu-item.is-active:focus-visible,
+html.dark .aside-menu .el-menu-item.is-active:active {
+  position: relative;
+  background: rgba(37, 107, 245, 0.18) !important;
+  color: #93b8fa !important;
+  font-weight: 600;
+  outline: none !important;
+}
+html.dark .aside-menu .el-menu-item.is-active::before {
+  background: #669bf8;
+}
+html.dark .el-select-dropdown__item.hover,
+html.dark .el-select-dropdown__item:hover,
+html.dark .el-dropdown-menu__item:hover,
+html.dark .el-dropdown-menu__item:focus {
+  background-color: rgba(255, 255, 255, 0.06) !important;
+  color: #f1f3f7 !important;
+}
+html.dark .el-dropdown-menu__item.danger-dropdown-item {
+  color: #ff7878 !important;
+}
+html.dark .el-dropdown-menu__item.danger-dropdown-item:hover,
+html.dark .el-dropdown-menu__item.danger-dropdown-item:focus {
+  background-color: rgba(239, 68, 68, .22) !important;
+  color: #ff9494 !important;
+}
+html.dark .el-select-dropdown__item.is-selected {
+  background-color: rgba(37, 107, 245, .20) !important;
+  color: #ffffff !important;
+}
+.bf-tip {
+  font-size: var(--fs-caption); line-height: 1.8; color: #7c8aa5;
+  background: #f6f9ff; border: 1px solid #e9eefb; border-radius: 8px; padding: 10px 12px;
+}
+.bf-line { color: var(--saas-text-main); font-size: var(--fs-body); }
+html.dark .bf-tip { background: var(--subcard-bg); border-color: var(--saas-line); }
+html.dark .pwd-tips { background: var(--subcard-bg); border-color: var(--saas-line); }
+html.dark .pwd-tips-title { color: #f1f3f7; }
+html.dark .pwd-tips li { color: #9da4b3; }
+html.dark .section-card { background: var(--subcard-bg); }
+html.dark .day-chip { background: var(--subcard-bg); }
+html.dark .msg-item { background: var(--subcard-bg); border-color: var(--saas-line); }
+html.dark .msg-body { color: #f1f3f7; }
+html.dark .files-toolbar { background: var(--subcard-bg); }
+html.dark .detail-content { background: var(--subcard-bg); border-color: var(--saas-line); color: #f1f3f7; }
+html.dark .help-body p, html.dark .help-body li { color: #9da4b3; }
+html.dark .help-body .eg { background: #1a1d2c; }
+html.dark .dp-crumbs { background: var(--subcard-bg); border-color: var(--saas-line); }
+html.dark .dp-crumb.current { color: var(--saas-text-main); }
+html.dark .dp-list { border-color: var(--saas-line); }
+html.dark .dp-row { border-bottom-color: var(--saas-line); color: var(--saas-text-main); }
+html.dark .dp-row:hover { background: rgba(37, 107, 245, 0.16); color: var(--el-color-primary); }
+html.dark .dp-row.active { background: rgba(37, 107, 245, 0.22); }
+html.dark .dp-radio { border-color: rgba(255, 255, 255, 0.25); }
+html.dark ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, .12); }
+html.dark ::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, .22); }
+
+/* 灰色辅助文字（各页 scoped 的 .tip/.sep 等，浅色下为 #999/#909399）：深色下统一为中性冷灰 */
+html.dark .tip, html.dark .sep, html.dark .page-tip, html.dark .hit-title,
+html.dark .dp-sep, html.dark .dp-empty, html.dark .dp-picked,
+html.dark .ci-tip, html.dark .ub-hint, html.dark .ch-type-tip,
+html.dark .tg-ch-sub, html.dark .ub-ch-title { color: #9da4b3; }
+
+/* 历史日志：日期徽标浅色底改为半透明语义色底 + 提亮文字 */
+html.dark .d-badge.err { background: rgba(248, 113, 113, .16); color: #ff9b8f; }
+html.dark .d-badge.warn { background: rgba(251, 191, 36, .16); color: #fbbf24; }
+html.dark .d-badge.okdot { background: #3b5aa0; }
+html.dark .d-warn-text { color: #fbbf24; }
+html.dark .d-err-text { color: #ff9b8f; }
+
+/* 频道健康状态文字：深色下提亮保证可读 */
+html.dark .health-ok { color: #4ade80; }
+html.dark .health-bad { color: #ff9b8f; }
+
+/* 文件管理：面包屑分隔符/文件名/已选计数（浅色下写死深色文字，深色下不可读） */
+html.dark .crumb-sep { color: #5e6573; }
+html.dark .file-text { color: #f1f3f7; }
+html.dark .selected-count { color: #9da4b3; }
+
+/* 规则测试器：命中摘要正文色 */
+html.dark .hit-summary { color: #f1f3f7; }
+
+/* 初始化向导：步骤说明/提示/就绪清单文字 */
+html.dark .step-desc, html.dark .ub-wizard-tip { color: #9da4b3; }
+html.dark .ready-item { color: #f1f3f7; }
+
+/* Cookie 导入弹窗：步骤说明与代码高亮底 */
+html.dark .ci-steps { color: #b7c4de; }
+html.dark .ci-steps code { background: #1c2740; color: #b7c4de; }
+
+
+/* 超窄屏（<=480px）：保持至少 20px 左右外侧留白安全边距，视觉舒适绝不贴边 */
+@media (max-width: 480px) {
+  .el-dialog {
+    width: calc(100vw - 40px) !important;
+    max-width: calc(100vw - 40px) !important;
+    margin: 0 auto !important;
+  }
+  .el-overlay-dialog {
+    padding: 20px !important;
+    box-sizing: border-box !important;
+  }
+  .el-message-box {
+    width: calc(100vw - 40px) !important;
+    max-width: calc(100vw - 40px) !important;
+    padding: 18px 18px 16px !important;
+    margin: 0 auto !important;
+  }
+  .el-form-item__label { font-size: var(--fs-body); }
+  .stat-value { font-size: clamp(20px, 6vw, var(--fs-stat)) !important; }
+}
+
+/* 表格长文本悬浮提示：限制最大宽度并自动换行，显式锁定高对比度文字与背景（避免继承 .el-table 的 --el-bg-color: transparent 导致文字透明） */
+.el-popper.is-dark {
+  max-width: min(460px, calc(100vw - 32px));
+  background: #1f2430 !important;
+  color: #f8fafc !important;
+  border: 1px solid rgba(255, 255, 255, 0.12) !important;
+}
+.el-popper.is-dark > .el-popper__arrow::before {
+  background: #1f2430 !important;
+  border-color: rgba(255, 255, 255, 0.12) !important;
+}
+.el-popper.is-dark .el-popper__content,
+.el-popper.is-dark span {
+  color: #f8fafc !important;
+  white-space: normal;
+  word-break: break-word;
+  line-height: 1.5;
+}
+
+/* 全站统一的字段/标题旁说明图标（i 图标 + 深色悬浮提示气泡） */
+.info-tip-icon {
+  color: var(--text-muted);
+  cursor: help;
+  vertical-align: middle;
+  flex: none;
+  transition: color .15s ease;
+}
+.info-tip-icon:hover,
+.info-tip-icon:focus-visible {
+  color: var(--el-color-primary);
+  outline: none;
+}
+.info-tip-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* 状态标签旁伴随的耗时与时间戳辅助文本 */
+.status-meta-tip {
+  font-size: var(--fs-caption);
+  color: var(--text-muted);
+  line-height: 1;
+}
+
+.tab-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.tab-label .el-icon {
+  font-size: 15px;
+}

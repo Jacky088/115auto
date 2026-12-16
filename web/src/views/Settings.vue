@@ -159,6 +159,7 @@ import ApiSettings from '../components/settings/ApiSettings.vue'
 import OpenListServiceCard from '../components/settings/OpenListServiceCard.vue'
 import { useAccountStore } from '../composables/accountStore'
 import '../components/settings/settings.css'
+import '../components/settings/settings-cards.css'
 
 const { currentAccount } = useAccountStore()
 const route = useRoute()

@@ -1,0 +1,189 @@
+.settings-page .bundle-est-box {
+  width: 100%;
+  background: var(--subcard-head-bg);
+  border: 1px solid var(--saas-line);
+  border-radius: var(--r-sm);
+  padding: 10px 12px;
+}
+
+.settings-page .bundle-est-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.settings-page .bundle-est-caption {
+  font-size: var(--fs-caption);
+  font-weight: 600;
+  color: var(--saas-text-main);
+  white-space: nowrap;
+}
+
+.settings-page .bundle-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: 8px;
+}
+
+.settings-page .bundle-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--saas-line);
+  border-radius: 8px;
+  background: var(--subcard-bg);
+}
+
+.settings-page .bm-label {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.settings-page .bm-value {
+  font-size: var(--fs-caption);
+  font-weight: 600;
+  color: var(--saas-text-main);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-page .bundle-meta-root {
+  margin-top: 8px;
+  overflow-wrap: anywhere;
+}
+
+.settings-page .bundle-opts {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.settings-page .bundle-label {
+  font-size: var(--fs-caption);
+  color: var(--label-secondary, #606266);
+}
+
+.settings-page .bundle-capsule-radios {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+.settings-page .meta-empty-tip {
+  margin-left: 10px;
+  color: var(--text-muted);
+  font-size: var(--fs-caption);
+}
+
+
+.settings-page .bundle-switch-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.settings-page .bundle-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: var(--fs-caption);
+  color: var(--el-text-color-regular);
+  line-height: 1.5;
+  cursor: pointer;
+  min-height: 28px;
+}
+
+.settings-page .bundle-check .el-switch {
+  flex: none;
+  margin: 0;
+}
+
+.settings-page .bundle-check span {
+  display: inline-block;
+  line-height: 1.5;
+}
+
+.settings-page .bundle-progress-wrap {
+  width: 100%;
+  max-width: 460px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.settings-page .sep {
+  color: var(--text-muted);
+}
+
+/* WebDAV 卡片：状态信息与操作分行，长地址省略避免挤压按钮 */
+.settings-page .dav-status-row {
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.settings-page .dav-identity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.settings-page .dav-identity-text {
+  display: inline-block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--saas-text-main);
+}
+
+.settings-page .dav-subline,
+.settings-page .dav-last-backup {
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+}
+
+.settings-page .dav-keep-row {
+  gap: 8px;
+}
+
+.settings-page .dav-inline-text {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.settings-page .dav-url-input {
+  flex: 1 1 260px;
+  min-width: 0;
+  max-width: 460px;
+}
+
+.settings-page .dav-cred-row .el-input {
+  flex: 1 1 170px;
+  min-width: 0;
+  width: auto;
+}
+
+.settings-page .dav-dir-input {
+  flex: 0 1 260px;
+  min-width: 0;
+}
+
+.settings-page .dav-tested {
+  flex: 1 0 100%;
+  color: var(--el-color-success);
+  font-size: 13px;
+}
