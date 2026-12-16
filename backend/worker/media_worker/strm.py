@@ -80,6 +80,28 @@ def _is_loopback_host(url: str) -> bool:
         return False
 
 
+def redact_url_host(url: str) -> str:
+    """自检/日志展示脱敏：IP 字面量主机替换为 ***，域名原样保留。"""
+    raw = str(url or "").strip()
+    if not raw:
+        return ""
+    try:
+        parsed = urlparse(raw)
+        host = (parsed.hostname or "").strip()
+        if not host:
+            return raw
+        ipaddress.ip_address(host)  # 域名会抛 ValueError → 原样返回
+    except Exception:
+        return raw
+    netloc = "***"
+    try:
+        if parsed.port:
+            netloc = f"***:{parsed.port}"
+    except ValueError:
+        pass
+    return parsed._replace(netloc=netloc).geturl()
+
+
 def normalize_openlist_url(raw: str) -> str:
     return str(raw or "").strip().rstrip("/")
 
@@ -507,7 +529,7 @@ def check_strm_pipeline(settings: dict) -> dict:
             "key": "local_strm",
             "title": "本地 .strm 文件",
             "ok": bool(sample_url),
-            "detail": f"已检测到 {sample_file.name} -> {sample_url}" if sample_url else f"{sample_file.name} 内容为空",
+            "detail": f"已检测到 {sample_file.name} -> {redact_url_host(sample_url)}" if sample_url else f"{sample_file.name} 内容为空",
         })
     else:
         openlist_url = normalize_openlist_url(settings.get("media_strm_openlist_url") or "")
@@ -517,7 +539,7 @@ def check_strm_pipeline(settings: dict) -> dict:
             "title": "本地 .strm 文件",
             "ok": False,
             "detail": "暂未检测到本地 .strm 文件（请先执行一次刮削或点击「重建 STRM」）",
-            "preview_url": build_strm_url("/示例电影 (2024)/示例电影 (2024).mkv", settings) if (openlist_url and mount) else "",
+            "preview_url": redact_url_host(build_strm_url("/示例电影 (2024)/示例电影 (2024).mkv", settings)) if (openlist_url and mount) else "",
         })
 
     # 第 2 步：内网校验 OpenList 文件与直链（仅在启用 OpenList 服务时执行）

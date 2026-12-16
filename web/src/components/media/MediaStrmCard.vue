@@ -24,6 +24,12 @@
           <div v-if="isLoopbackUrl" class="tip-box is-warn mt6">
             ⚠️ 检测到本机回环地址，手机/电视上的播放器 302 跳转后将无法连接，请改为公网或局域网 IP/域名。
           </div>
+          <div v-else-if="isIpUrl" class="tip-box is-warn mt6">
+            ⚠️ 当前填写的是 IP 直连地址，生成的 .strm 文件会直接暴露服务器 IP；建议改为域名（如 https://ol.example.com）并配合 Cloudflare 小黄云反代隐藏源站。修改地址并保存后，请到「媒体中心 → STRM 生成」点击「立即生成 / 重建 STRM」批量更新已有文件。
+          </div>
+          <div v-else class="tip-box mt6">
+            💡 建议填写域名（如 https://ol.example.com）而不是 IP:端口：播放器会直接读取 .strm 里的地址，用域名配合 Cloudflare 小黄云反代（或 Tunnel）可隐藏服务器 IP。修改地址并保存后，请到「媒体中心 → STRM 生成」点击「立即生成 / 重建 STRM」批量更新已有文件。
+          </div>
         </el-form-item>
 
         <el-form-item :required="!!cfg.media_strm_enabled">
@@ -250,6 +256,17 @@ async function onAutoRefreshChange(val) {
 const isLoopbackUrl = computed(() => {
   const u = String(props.cfg.media_strm_openlist_url || '').trim().toLowerCase()
   return /^https?:\/\/(127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\])(?::|\/|$)/.test(u)
+})
+
+const isIpUrl = computed(() => {
+  const raw = String(props.cfg.media_strm_openlist_url || '').trim()
+  if (!/^https?:\/\//i.test(raw)) return false
+  try {
+    const host = new URL(raw).hostname.replace(/^\[|\]$/g, '')
+    return /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(':')
+  } catch {
+    return false
+  }
 })
 
 const previewUrl = computed(() => {

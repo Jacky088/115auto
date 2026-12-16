@@ -250,6 +250,48 @@ def test_check_strm_pipeline_statuses(isolated_env):
     assert all(s["ok"] for s in res["steps"])
 
 
+def test_redact_url_host_masks_ip_and_keeps_domain():
+    assert strm.redact_url_host("http://203.0.113.9:5244/d/115/%E7%94%B5%E5%BD%B1.mkv") == (
+        "http://***:5244/d/115/%E7%94%B5%E5%BD%B1.mkv"
+    )
+    assert strm.redact_url_host("https://ol.example.com/d/115/MovieA.mkv") == (
+        "https://ol.example.com/d/115/MovieA.mkv"
+    )
+    assert strm.redact_url_host("") == ""
+
+
+def test_check_strm_pipeline_masks_ip_host_in_report(isolated_env):
+    meta_dir = isolated_env / "media_meta" / "MovieIP (2024)"
+    meta_dir.mkdir(parents=True, exist_ok=True)
+    (meta_dir / "MovieIP (2024).strm").write_text(
+        "http://203.0.113.9:5244/d/115/MovieIP.mkv\n", encoding="utf-8"
+    )
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def head(self, url, **kwargs):
+            return SimpleNamespace(status_code=302, headers={"location": "https://cdn.115.com/file.mkv"})
+
+    with patch("backend.worker.media_worker.strm.httpx.Client", FakeClient):
+        res = strm.check_strm_pipeline({
+            "media_strm_openlist_url": "http://203.0.113.9:5244",
+            "media_strm_openlist_mount": "/d/115",
+        })
+    local = next(s for s in res["steps"] if s["key"] == "local_strm")
+    assert "203.0.113.9" not in local["detail"]
+    assert "http://***:5244/d/115/MovieIP.mkv" in local["detail"]
+    # 整个自检响应里都不应回显 IP 主机
+    assert "203.0.113.9" not in str(res)
+
+
 def test_notify_new_media_debounce_and_rule_matching(isolated_env):
     from backend.worker.media_worker import scheduler
     db.execute("DELETE FROM media_rules")
