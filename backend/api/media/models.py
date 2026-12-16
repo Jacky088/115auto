@@ -66,6 +66,8 @@ class MediaSettingsIn(BaseModel):
     media_strm_openlist_url: str | None = None
     media_strm_openlist_mount: str | None = None
     media_strm_pan_root: str | None = None
+    media_openlist_storage_id: str | None = None
+    media_openlist_fs_mount: str | None = None
     media_emby_url: str | None = None
     media_emby_api_key: str | None = None
     media_emby_auto_refresh: bool | None = None

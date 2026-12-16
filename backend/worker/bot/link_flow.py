@@ -25,7 +25,7 @@ def _usage_add() -> str:
     for r in rows:
         lines.append(f"· @{r['name']}（{'仅订阅' if r['sub_only'] else '全盘转存'}）")
     lines.append("")
-    lines.append("发送 /add <频道名或链接> on|off 添加（on=仅订阅，off=全盘转存）")
+    lines.append("发送 /add <公开频道用户名或 t.me 链接> on|off 添加（仅支持公开频道，固定网页轮询接入；on=仅订阅，off=全盘转存）")
     return "\n".join(lines)
 
 
@@ -38,7 +38,7 @@ def _submode_text() -> str:
     acc_tag = f"（{acc['name']}）" if (acc and len(accs) > 1) else ""
     rows = db.query("SELECT name, enabled, sub_only FROM channels WHERE account_id=? ORDER BY id", (aid,))
     if not rows:
-        return "还没有监控频道，发送 /add <频道名或链接> on|off 添加"
+        return "还没有监控频道，发送 /add <公开频道用户名或 t.me 链接> on|off 添加（仅支持公开频道）"
     lines = [f"📺 频道订阅模式{acc_tag}", ""]
     for r in rows:
         state = "🟢 全盘转存" if not r["sub_only"] else "🛎 仅订阅"
@@ -114,7 +114,8 @@ def _link_usage(reason: str = "") -> str:
     lines += [
         "格式：转存|云下载 [分类] <链接>",
         "示例：云下载 动漫 magnet:?xt=urn:btih:xxxxxxxx",
-        f"可选分类：{cats}（省略分类则自动识别）",
+        f"可选分类：{cats}（须为默认工作区「转存整理」已配置且目标目录未设为跳过的分类；省略分类则自动识别）",
+        "链接类型须与指令头一致：转存用于 115 分享链接，云下载用于磁力/电驴/迅雷链接",
     ]
     return "\n".join(lines)
 
@@ -159,7 +160,7 @@ def _bot_enqueue_links(text: str, message_id: int) -> str:
                                        text=body or text, force_category=category)
     except Exception as e:
         logstream.error("transfer", f"TG Bot 链接入队失败: {logstream.exc(e)}")
-        return f"入队失败: {str(e)[:120]}"
+        return "入队失败：系统内部错误，请稍后重试或查看网页日志"
     if not res.get("links"):
         return "未识别到可转存的链接（支持 115 分享 / 磁力 / 电驴 / 迅雷）"
     label = "云下载" if kind == "offline" else "转存"

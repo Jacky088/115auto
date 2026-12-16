@@ -63,6 +63,8 @@ ACCOUNT_SETTING_KEYS = frozenset({
     "media_strm_openlist_url",
     "media_strm_openlist_mount",
     "media_strm_pan_root",
+    "media_openlist_storage_id",
+    "media_openlist_fs_mount",
     "media_local_meta_dir",
     "media_emby_url",
     "media_emby_api_key",

@@ -218,9 +218,12 @@ def _process_one_inner(job: dict, aid: int):
     dedup_reason = "" if incr else _dedup_by_name(cid, title, snap)
     # 追更任务不做同名去重：增量分支已按真实文件名比对过，标题前缀匹配反而可能误拦
     if dedup_reason:
-        db.execute("UPDATE transfers SET status='duplicate', title=?, size=?, error=?"
-                   " WHERE id=?",
-                   (title, snap["total_size"], dedup_reason, job["id"]))
+        changed = db.execute("UPDATE transfers SET status='duplicate', title=?, size=?, error=?"
+                             " WHERE id=? AND status='running'",
+                             (title, snap["total_size"], dedup_reason, job["id"]))
+        if changed == 0:
+            logstream.warn("transfer", f"任务 #{job['id']} 已不在 running 状态，忽略本次迟到重复判定回写")
+            return
         logstream.info("transfer", f"分享 {code} 跳过：{dedup_reason}")
         return
 
@@ -229,12 +232,15 @@ def _process_one_inner(job: dict, aid: int):
         blocked, rule_type, rule_value = filters.check_files(
             [f.get("fn", "") for f in snap["files"]], snap["total_size"])
         if blocked:
+            changed = db.execute("UPDATE transfers SET status='blocked', title=?, size=?, file_count=?, "
+                                 "error=? WHERE id=? AND status='running'",
+                                 (title, snap["total_size"], len(snap["files"]),
+                                  f"{rule_type}:{rule_value}", job["id"]))
+            if changed == 0:
+                logstream.warn("transfer", f"任务 #{job['id']} 已不在 running 状态，忽略本次迟到黑名单拦截回写")
+                return
             filters.record_hit(job["channel"], job["message_id"], title, code,
                                rule_type, rule_value, "share_info")
-            db.execute("UPDATE transfers SET status='blocked', title=?, size=?, file_count=?, "
-                       "error=? WHERE id=?",
-                       (title, snap["total_size"], len(snap["files"]),
-                        f"{rule_type}:{rule_value}", job["id"]))
             logstream.warn("transfer", f"分享 {code} 被内容黑名单拦截（{rule_type}:{rule_value}）")
             return
 
@@ -362,170 +368,16 @@ def _process_one_inner(job: dict, aid: int):
     # 说明：转存后统一通过「整理刮削」队列互斥执行整理重命名，此处不再直接并发调 organize_seasons。
 
 
-def _fail(job: dict, err: str):
-    attempts = job["attempts"] + 1
-    # 空间不足：账号级环境问题，重试必然继续失败。本条标 skipped（可恢复）不重试，
-    # 同时挂起整个队列，等空间恢复后自动继续，避免后续任务被逐条打成 failed。
-    if _is_space_error(err):
-        job_aid = int(job.get("account_id") or 1)
-        db.execute("UPDATE transfers SET status='skipped', attempts=?, error=?"
-                   " WHERE id=? AND status='running'",
-                   (attempts, f"SPACE_FULL: {err}"[:500], job["id"]))
-        db.set_account_setting(job_aid, "space_blocked", True)
-        db.set_account_setting(job_aid, "space_blocked_reason", str(err)[:200])
-        from . import queue_guard
-        queue_guard.invalidate_space_probe(blocked=True, reason=str(err)[:200], account_id=job_aid)
-        logstream.warn("transfer",
-                       f"分享 {job['share_code']} 因 115 空间不足跳过（不重试），"
-                       "转存队列已暂停，等待空间恢复")
-        jobs.notify_failure(
-            job.get("kind", "share"),
-            (classifier.headline(job.get("title", "")) or job.get("title", "")
-             or job["share_code"]), job.get("category", ""), job.get("channel", ""),
-            "115 空间不足",
-            retry_info="💡 本条不重试，已标记「跳过」；转存队列已自动暂停，清理空间后会恢复")
-        jobs.check_space_alert("转存时 115 返回空间不足", account_id=job_aid)
-        return
-    if attempts >= MAX_ATTEMPTS:
-        db.execute("UPDATE transfers SET status='failed', attempts=?, error=? WHERE id=?"
-                   " AND status='running'",
-                   (attempts, err[:500], job["id"]))
-        logstream.error("transfer", f"分享 {job['share_code']} 转存失败（已达最大重试）: {err}")
-        kind = job.get("kind", "share")
-        jobs.notify_failure(
-            kind, (classifier.headline(job.get("title", "")) or job.get("title", "")
-                   or job["share_code"]), job.get("category", ""),
-            job.get("channel", ""), err[:200],
-            retry_info=f"💡 已自动重试 {attempts} 次仍未成功，请检查分享链接是否失效")
-        jobs.check_space_alert("转存失败后（若提示空间不足请及时清理）")
-    else:
-        delay = _backoff(attempts)
-        changed = db.execute("UPDATE transfers SET status='queued', attempts=?, error=?, next_retry_at=?"
-                             " WHERE id=? AND status='running'",
-                             (attempts, err[:500], time.time() + delay, job["id"]))
-        if changed == 0:
-            return  # 已被看门狗重排/人工终止：不再覆盖当前状态
-        logstream.warn("transfer",
-                       f"分享 {job['share_code']} 第 {attempts} 次失败，{delay} 秒后重试：{err}")
-
-
-def _retry_scan():
-    """把到期的重试任务重新置为可执行（由 fetch 领取）。"""
-    db.execute("UPDATE transfers SET next_retry_at=NULL WHERE status='queued' AND next_retry_at<=?",
-               (time.time(),))
-
-
-def _eligible_account_clauses() -> tuple[str, list]:
-    """构建当前可领取任务的账户过滤条件（跳过风控冷却、满额或独占整理中的账户）。"""
-    accs = db.list_accounts(enabled_only=True) if getattr(db, "_conn", None) is not None else []
-    if not accs:
-        accs = [{"id": 1}]
-    clauses: list[str] = []
-    params: list = []
-    for a in accs:
-        aid = int(a["id"])
-        if bool(db.get_account_setting(aid, "space_blocked", False)):
-            continue
-        if pan.risk_cooldown_remaining(account_id=aid) > 0:
-            continue
-        limit = max(1, int(float(db.get_account_setting(aid, "daily_limit", 50) or 50)))
-        if limit > 0 and db.quota_today(aid) >= limit:
-            continue
-        cutoff = transfer_gate.drain_cutoff(account_id=aid)
-        if transfer_gate.is_exclusive_busy(account_id=aid) and not transfer_gate.is_draining(account_id=aid):
-            continue
-        if cutoff:
-            clauses.append("(account_id=? AND id<=?)")
-            params.extend([aid, cutoff])
-        else:
-            clauses.append("account_id=?")
-            params.append(aid)
-    if not clauses:
-        return "1=0", []
-    return "(" + " OR ".join(clauses) + ")", params
-
-
-def _fetch_next():
-    """领取下一个转存任务：优先级高的先跑，跨账户自动跳过冷却/满额/独占中的账户。"""
-    _retry_scan()
-    acc_sql, acc_params = _eligible_account_clauses()
-    return db.query(
-        f"SELECT * FROM transfers WHERE status='queued' AND {acc_sql}"
-        " AND (next_retry_at IS NULL OR next_retry_at<=?)"
-        " ORDER BY priority DESC, id ASC LIMIT 1",
-        (*acc_params, time.time()),
-        one=True,
-    )
-
-
-async def _heartbeat(job_id: int):
-    """长任务心跳：每 60 秒刷新 running_at 与工作器心跳，防大任务被看门狗误判。"""
-    while True:
-        await asyncio.sleep(60)
-        mark_worker_alive()
-        await asyncio.to_thread(
-            db.execute,
-            "UPDATE transfers SET running_at=? WHERE id=? AND status='running'",
-            (time.time(), job_id),
-        )
-
-
-def _in_schedule_window() -> bool:
-    """定时计划：开启后仅允许时段内转存与云下载（由 transfer_gate 统一判定）。"""
-    return transfer_gate.is_in_schedule_window()
-
-
-def _poll_worker_gates():
-    """在线程池中集中读取工作器调度所需的设置与额度状态，避免事件循环争抢 SQLite 锁。"""
-    running = bool(db.get_setting("running", False))
-    paused = bool(db.get_setting("paused", False))
-    sched_on = bool(db.get_setting("schedule_enabled", False))
-    in_win = _in_schedule_window()
-    jitter_min = int(float(db.get_setting("schedule_jitter_min", 5) or 0))
-    accs = db.list_accounts(enabled_only=True) if getattr(db, "_conn", None) is not None else [{"id": 1}]
-    if not accs:
-        accs = [{"id": 1}]
-    all_quota_full = True
-    min_limit = 50
-    max_quota = 0
-    for a in accs:
-        aid = int(a["id"])
-        lim = max(1, int(float(db.get_account_setting(aid, "daily_limit", 50) or 50)))
-        q = db.quota_today(aid) if lim > 0 else 0
-        min_limit = lim
-        max_quota = max(max_quota, q)
-        if lim <= 0 or q < lim:
-            all_quota_full = False
-    limit = min_limit
-    quota = min_limit if all_quota_full else 0
-    waiting = (
-        db.query("SELECT count(*) c FROM transfers WHERE status='queued'", one=True)["c"]
-        if all_quota_full else 0
-    )
-    space_blocked, space_reason = queue_guard.poll_all_space_gates(accs)
-    return (running, paused, sched_on, in_win, jitter_min, limit, quota, waiting,
-            space_blocked, space_reason)
-
-
-def _claim_next_job():
-    """扫描重试并发原子抢占下一个可执行任务；已禁用类型则直接跳过并返回哨兵值。"""
-    _retry_scan()
-    job = _fetch_next()
-    if not job:
-        return None
-    job = dict(job)
-    if skip_if_disabled(job):
-        return "skipped"
-    changed = db.execute(
-        "UPDATE transfers SET status='running', running_at=?, error='', next_retry_at=NULL"
-        " WHERE id=? AND status='queued'",
-        (time.time(), job["id"]),
-    )
-    if changed == 0:
-        return "race"
-    job["status"] = "running"
-    return job
-
+from .queue_claim import (  # noqa: F401
+    _claim_next_job,
+    _eligible_account_clauses,
+    _fail,
+    _fetch_next,
+    _heartbeat,
+    _in_schedule_window,
+    _poll_worker_gates,
+    _retry_scan,
+)
 
 _worker_heartbeat_at: float = 0.0
 _worker_sleeping_until: float = 0.0

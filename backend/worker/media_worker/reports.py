@@ -92,13 +92,13 @@ def _format_media_detail_lines(done_items: list[dict], max_groups: int = 5) -> l
         return []
     if len(group_list) > 30:
         total_cnt = sum(g["count"] for g in group_list)
-        return [f"ℹ️ 本次批量共 {len(group_list)} 部作品（{total_cnt} 项），已自动切换纯战报模式，完整明细请前往网页「记录查询」查看"]
+        return [f"ℹ️ 本次批量共 {len(group_list)} 部作品（{total_cnt} 项），结果较多仅展示汇总统计，完整明细请前往网页「记录查询」查看"]
 
     lines: list[str] = []
     for idx, g in enumerate(group_list[:max_groups], 1):
         icon = "📺" if g["media_type"] == "tv" else "🎬"
         yr_part = f" ({g['year']})" if g["year"] else ""
-        tmdb_part = f" [tmdbid={g['tmdb_id']}]" if g["tmdb_id"] else ""
+        tmdb_part = f" ｜ TMDB ID：{g['tmdb_id']}" if g["tmdb_id"] else ""
         unit = "集" if g["media_type"] == "tv" else ("套" if g["is_bdmv"] else "部")
         sub_part = f"，含 {g['sub_count']} 个字幕" if g["sub_count"] > 0 else ""
         meta_tags = []
@@ -116,7 +116,7 @@ def _format_media_detail_lines(done_items: list[dict], max_groups: int = 5) -> l
     if len(group_list) > max_groups:
         rem_groups = group_list[max_groups:]
         rem_count = sum(g["count"] for g in rem_groups)
-        lines.append(f"… 另有 {len(rem_groups)} 部作品（共 {rem_count} 项）已就位，详情见网页任务记录")
+        lines.append(f"… 其余 {rem_count} 项（{len(rem_groups)} 部作品）请前往网页「记录查询」查看")
 
     return lines
 
@@ -211,11 +211,11 @@ def _build_organize_tg_report(
 
     if fail_items:
         lines.append("")
-        lines.append("失败摘要（仅显示前 3 条）：")
-        for fname, err_txt in fail_items[:3]:
+        lines.append("失败摘要（仅显示前 5 条）：")
+        for fname, err_txt in fail_items[:5]:
             lines.append(f"• {fname}：{str(err_txt or '未知错误')[:120]}")
-        if len(fail_items) > 3:
-            lines.append(f"• … 另有 {len(fail_items) - 3} 项失败，详情见网页任务记录")
+        if len(fail_items) > 5:
+            lines.append(f"• … 其余 {len(fail_items) - 5} 项请前往网页「记录查询」查看")
 
     lines.append("")
     lines.append(resume_line)
@@ -277,7 +277,7 @@ def _build_scrape_tg_report(
         if rule_cnt == 0:
             scope_txt = "暂无已启用的刮削规则"
         elif skip_cnt > 0:
-            scope_txt = f"{rule_cnt} 条规则，共检查 {total_candidates} 项（其中 {skip_cnt} 项已在待确认/排队队列中）"
+            scope_txt = f"{rule_cnt} 条规则，共检查 {total_candidates} 项（其中 {skip_cnt} 项被跳过：含已在待确认/排队队列或目标冲突等）"
         else:
             scope_txt = f"{rule_cnt} 条规则，共检查 {total_candidates} 项（均已处理或无新媒体）"
         return "\n".join([
@@ -293,7 +293,7 @@ def _build_scrape_tg_report(
         lines.append(f"• 执行统计：成功落盘 {auto_cnt} 项｜失败 {fail_cnt} 项{dur_zh}")
     else:
         lines.append(
-            f"• 刮削统计：自动落盘 {auto_cnt} 项｜跳过待确认 {confirm_cnt} 部｜已忽略/跳过 {skip_cnt} 项｜失败 {fail_cnt} 项{dur_zh}"
+            f"• 刮削统计：自动落盘 {auto_cnt} 项｜跳过待确认 {confirm_cnt} 项｜已忽略/跳过 {skip_cnt} 项｜失败 {fail_cnt} 项{dur_zh}"
         )
     if removed_dirs > 0:
         lines.append(f"• 空目录清理：已清理 {removed_dirs} 个搬空目录")
@@ -332,16 +332,16 @@ def _build_scrape_tg_report(
                 hint = "未匹配到高分候选，需网页手动搜片"
             lines.append(f"{idx}. {icon} {disp}{yr_part}{ep_part}｜{hint}")
         if len(pending_items) > 6:
-            lines.append(f"… 另有 {len(pending_items) - 6} 部待确认作品，请打开网页查看")
+            lines.append(f"… 其余 {len(pending_items) - 6} 部待确认作品请前往网页「记录查询」查看")
         lines.append("👉 请到网页「媒体中心 → 媒体刮削 → 待确认」确认并提交")
 
     if fail_items:
         lines.append("")
-        lines.append("失败摘要（仅显示前 3 条）：")
-        for fname, err_txt in fail_items[:3]:
+        lines.append("失败摘要（仅显示前 5 条）：")
+        for fname, err_txt in fail_items[:5]:
             lines.append(f"• {fname}：{str(err_txt or '未知错误')[:120]}")
-        if len(fail_items) > 3:
-            lines.append(f"• … 另有 {len(fail_items) - 3} 项失败，详情见网页任务记录")
+        if len(fail_items) > 5:
+            lines.append(f"• … 其余 {len(fail_items) - 5} 项请前往网页「记录查询」查看")
 
     lines.append("")
     lines.append(resume_line)
@@ -376,7 +376,7 @@ def _build_strm_tg_report(
     lines = [
         head,
         "",
-        f"• 处理影视目录：{int(tasks_ok)} 部｜写入 .strm：{int(files_written)} 个",
+        f"• 成功生成 .strm 的影视目录：{int(tasks_ok)} 个｜写入 .strm：{int(files_written)} 个",
     ]
     if emby_notified:
         lines.append("• Emby 联动：已通知刷新媒体库")
@@ -443,7 +443,7 @@ def _build_dedupe_tg_report(
     if items:
         lines.append("")
         if len(items) > 30:
-            lines.append(f"ℹ️ 本次共清理 {len(items)} 个重复文件（已移入 115 回收站，可随时还原），完整明细见网页「媒体中心 → 重复清理」")
+            lines.append(f"ℹ️ 本次共清理 {len(items)} 个重复文件（已移入 115 回收站，可随时还原），完整明细请前往网页「记录查询 → 清理记录」查看")
         else:
             sorted_items = sorted(items, key=lambda x: int(x.get("size") or 0), reverse=True)
             lines.append("已移入 115 回收站（按体积从大到小，可随时还原）：")
@@ -451,7 +451,7 @@ def _build_dedupe_tg_report(
                 fname = str(it.get("file_name") or "未命名文件").strip()
                 lines.append(f"{idx}. {fname}（{_fmt_bytes_gb(int(it.get('size') or 0))}）")
             if len(sorted_items) > 5:
-                lines.append(f"… 其余 {len(sorted_items) - 5} 个文件已一并移入回收站，详情见网页账本")
+                lines.append(f"… 其余 {len(sorted_items) - 5} 个文件已一并移入回收站，请前往网页「记录查询 → 清理记录」查看")
 
     if fail_items:
         lines.append("")
@@ -459,7 +459,7 @@ def _build_dedupe_tg_report(
         for fname, err_txt in fail_items[:5]:
             lines.append(f"• {fname}：{str(err_txt or '未知错误')[:120]}")
         if len(fail_items) > 5:
-            lines.append(f"• … 另有 {len(fail_items) - 5} 项失败，详情见网页账本")
+            lines.append(f"• … 其余 {len(fail_items) - 5} 项请前往网页「记录查询」查看")
 
     lines.append("")
     lines.append(resume_line)

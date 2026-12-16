@@ -84,7 +84,7 @@ async def _verify_offline_media(aid: int, t: dict, min_bytes: int) -> tuple[bool
                         max_seen_size = fsize
                     ext = os.path.splitext(fname)[1].lower()
                     if ext in pan._MEDIA_EXTENSIONS and not _hits_file_blacklist(fname, aid) and fsize >= min_bytes:
-                        return True, fsize, ""
+                        return True, max(task_size, fsize), ""
 
             min_mb = min_bytes // (1024 * 1024)
             max_desc = f"{max_seen_size / (1024 * 1024):.1f}MB" if max_seen_size >= 1024 * 1024 else f"{max_seen_size // 1024}KB"
@@ -329,9 +329,12 @@ def _finish_offline(job, ok: bool, name: str = "", reason: str = "", size: int =
     aid = pan_mgr.resolve_account_id(job.get("account_id"))
     if ok:
         shown = classifier.headline(job.get("title", "")) or name or job.get("title", "")
-        changed = db.execute("UPDATE transfers SET status='success', title=?, finished_at=?"
-                             " WHERE id=? AND status='submitted'",
-                             (shown[:200], time.time(), job["id"]))
+        changed = db.execute(
+            "UPDATE transfers SET status='success', title=?,"
+            " size=CASE WHEN COALESCE(size, 0) > 0 THEN size ELSE ? END, finished_at=?"
+            " WHERE id=? AND status='submitted'",
+            (shown[:200], int(size or 0), time.time(), job["id"]),
+        )
         if changed == 0:
             return  # 已被其他核对轮次/看门狗处理，避免重复计额与重复通知
         db.quota_incr(aid)

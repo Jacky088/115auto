@@ -1,5 +1,6 @@
 """TG Bot 模块门面重导出。"""
 from .backup_flow import (
+    _backup_allowed,
     _backup_summary,
     _do_restore,
     _restore_allowed,
@@ -8,9 +9,11 @@ from .backup_flow import (
     restore_upload_flow,
     send_backup_flow,
 )
+from .bind_flow import handle_bind_command
 from .dispatch import (
     _archive_status,
     _check_sender,
+    _private_flow_allowed,
     _handle_callback,
     _handle_command,
     _menu_keyboard,
@@ -77,12 +80,15 @@ __all__ = [
     "HELP",
     "USAGE_ADD",
     "USAGE_SUB",
+    "_backup_allowed",
     "_backup_summary",
     "restore_upload_flow",
     "_restore_guide",
     "_verify_restore",
     "_do_restore",
     "_restore_allowed",
+    "handle_bind_command",
+    "_private_flow_allowed",
     "send_backup_flow",
     "_LINK_HEADERS",
     "_LINK_PREFIXES",

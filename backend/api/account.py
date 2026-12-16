@@ -5,6 +5,7 @@ import time
 from fastapi import APIRouter, Depends, HTTPException
 
 from .. import database as db
+from ..core import logstream
 from ..pan115 import client as pan, manager as pan_mgr
 from ..tg import userbot
 from .deps import require_user
@@ -97,7 +98,8 @@ def qrcode_create(_=Depends(require_user)):
     try:
         return pan.qrcode_create()
     except Exception as e:
-        raise HTTPException(500, f"生成二维码失败: {e}")
+        logstream.warn("account", f"生成 115 登录二维码失败: {logstream.exc(e)}")
+        raise HTTPException(500, "生成二维码失败，请稍后重试") from e
 
 
 @router.post("/account/115/qrcode/poll")
@@ -128,7 +130,8 @@ def qrcode_poll(body: dict, _=Depends(require_user)):
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(500, f"轮询失败: {e}")
+        logstream.warn("account", f"轮询 115 扫码状态失败: {logstream.exc(e)}")
+        raise HTTPException(500, "查询扫码状态失败，请稍后重试") from e
 
 
 @router.post("/account/115/cookie")
@@ -156,13 +159,22 @@ async def tg_status(_=Depends(require_user)):
     return await userbot.status()
 
 
+def _tg_user_error(e: Exception, fallback: str) -> str:
+    """将 Userbot 异常转为可读中文提示；原始异常详情只写服务端日志。"""
+    if isinstance(e, (RuntimeError, ValueError)) and str(e):
+        return str(e)
+    logstream.warn("userbot", f"{fallback}: {logstream.exc(e)}")
+    return fallback
+
+
 @router.post("/tg/userbot/test")
 async def tg_userbot_test(_=Depends(require_user)):
-    """一键自检：连接 + 授权 + Userbot 频道可见性，帮助确认配置正确。"""
+    """一键自检：连接 + 授权 + Userbot 频道可访问性，帮助确认配置正确。"""
     try:
         return await userbot.test()
     except Exception as e:
-        raise HTTPException(400, f"测试失败: {type(e).__name__}: {e}")
+        logstream.warn("userbot", f"Userbot 一键自检异常: {logstream.exc(e)}")
+        raise HTTPException(400, "测试失败，请检查网络或 TG 代理后重试") from e
 
 
 @router.post("/tg/userbot/start-login")
@@ -173,15 +185,16 @@ async def tg_start(body: dict, _=Depends(require_user)):
     api_hash = str(body.get("api_hash") or "").strip()
     phone = str(body.get("phone") or "").strip()
     if not api_id.isdigit():
-        raise HTTPException(400, "api_id 必须是数字（在 my.telegram.org 申请）")
+        raise HTTPException(400, "API ID 必须是数字（在 my.telegram.org 申请）")
     if not api_hash:
-        raise HTTPException(400, "请填写 api_hash")
+        raise HTTPException(400, "请填写 API Hash（在 my.telegram.org 申请）")
     if not phone:
         raise HTTPException(400, "请填写手机号（含国际区号，如 +8613800000000）")
     try:
         return await userbot.login_start(int(api_id), api_hash, phone)
     except Exception as e:
-        raise HTTPException(400, f"发送验证码失败: {e}")
+        raise HTTPException(400, _tg_user_error(
+            e, "发送验证码失败，请检查 API ID / API Hash、手机号与网络/TG 代理后重试")) from e
 
 
 @router.post("/tg/userbot/submit-code")
@@ -192,7 +205,8 @@ async def tg_code(body: dict, _=Depends(require_user)):
     try:
         return await userbot.login_submit(code)
     except Exception as e:
-        raise HTTPException(400, f"验证码登录失败: {e}")
+        raise HTTPException(400, _tg_user_error(
+            e, "验证码错误或已失效，请核对后重试或重新发送验证码")) from e
 
 
 @router.post("/tg/userbot/submit-password")
@@ -203,4 +217,5 @@ async def tg_pwd(body: dict, _=Depends(require_user)):
     try:
         return await userbot.login_password(password)
     except Exception as e:
-        raise HTTPException(400, f"两步验证失败: {e}")
+        raise HTTPException(400, _tg_user_error(
+            e, "两步验证密码错误，请重新输入")) from e

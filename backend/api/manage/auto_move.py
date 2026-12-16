@@ -1,4 +1,4 @@
-"""定时文件整理（自动分流）规则、预览任务与整理账本撤销路由。"""
+"""定时自动归档分流规则、预览任务与整理账本撤销路由。"""
 import asyncio
 import json
 import re
@@ -43,7 +43,7 @@ def auto_disable_if_no_rules(aid: int, reason: str) -> bool:
     return True
 
 
-# ---------- auto_move (定时文件整理) ----------
+# ---------- auto_move (定时自动归档分流) ----------
 @router.get("/auto-move/rules")
 def get_auto_move_rules(_=Depends(require_user)):
     aid = pan_mgr.resolve_account_id(None)
@@ -267,7 +267,7 @@ async def run_auto_move_now(body: dict | None = None, _=Depends(require_user)):
         if not include_ids:
             raise HTTPException(400, "请至少选择一个需要执行分流整理的文件")
     if not (str(await asyncio.to_thread(db.get_setting, "running", False)).lower() == "true"):
-        raise HTTPException(400, "系统处于停止状态，请先在顶栏点击「运行」启动系统后再执行！")
+        raise HTTPException(400, "系统处于停止状态，请先在顶栏点击「开始运行」启动系统后再执行！")
 
     aid = pan_mgr.resolve_account_id(None)
     if not bool(await asyncio.to_thread(db.get_account_setting, aid, "auto_move_enabled", False)):
@@ -276,10 +276,10 @@ async def run_auto_move_now(body: dict | None = None, _=Depends(require_user)):
     excl = transfer_gate.get_exclusive_status(account_id=aid)
     active_mode = excl.get("active_mode", "none")
     if excl.get("exclusive_busy") and active_mode in ("organize", "scrape", "strm", "dedupe"):
-        mode_cn = {"organize": "媒体整理", "scrape": "媒体刮削", "strm": "STRM 生成", "dedupe": "重复清理"}.get(active_mode, "独占任务")
+        mode_cn = {"organize": "目录整理", "scrape": "媒体刮削", "strm": "STRM 生成", "dedupe": "重复清理"}.get(active_mode, "独占任务")
         raise HTTPException(
             409,
-            f"当前正在执行「{mode_cn}」，同一时刻仅允许运行一个独占任务，请等待其完成或安全中断后再执行分流归档！",
+            f"当前正在执行「{mode_cn}」，同一时刻仅允许运行一个互斥任务，请等待其完成或安全中断后再执行定时自动归档分流！",
         )
 
     lock = jobs._get_auto_move_lock(aid)
@@ -323,7 +323,7 @@ async def preview_auto_move_start(body: dict | None = None, _=Depends(require_us
     if rule_ids is not None and not isinstance(rule_ids, list):
         raise HTTPException(400, "rule_ids 必须是数组")
     if str(await asyncio.to_thread(db.get_setting, "running", False)).lower() != "true":
-        raise HTTPException(400, "系统处于停止状态，请先在顶栏点击「运行」后再预览")
+        raise HTTPException(400, "系统处于停止状态，请先在顶栏点击「开始运行」后再预览")
     aid = pan_mgr.resolve_account_id(None)
     if not bool(await asyncio.to_thread(db.get_account_setting, aid, "auto_move_enabled", False)):
         raise HTTPException(400, "当前工作区的定时自动归档分流功能未开启，请先打开功能总开关")
@@ -358,7 +358,7 @@ async def preview_auto_move_cancel(body: dict | None = None, _=Depends(require_u
 def list_auto_move_records(rule_id: int = 0, undone: str = "all", batch_id: str = "",
                            keyword: str = "", page: int = 1, size: int = 50,
                            _=Depends(require_user)):
-    """整理账本（定时文件整理的移动记录）：平铺分页 + 批次列表。"""
+    """整理账本（定时自动归档分流的移动记录）：平铺分页 + 批次列表。"""
     aid = pan_mgr.resolve_account_id(None)
     where, params = ["account_id=? AND action='auto_move'"], [aid]
     if rule_id > 0:
@@ -367,6 +367,8 @@ def list_auto_move_records(rule_id: int = 0, undone: str = "all", batch_id: str 
     if undone in ("0", "1"):
         where.append("undone=?")
         params.append(int(undone))
+    elif undone == "note":
+        where.append("undone=0 AND COALESCE(undo_note,'')<>''")
     if batch_id:
         where.append("batch_id=?")
         params.append(batch_id.strip()[:64])

@@ -15,6 +15,12 @@ from .models import BatchApplyTmdbIn, BatchStageIn, CommitIn, RebindTaskIn, Sele
 
 router = APIRouter()
 
+_TASK_STATUS_ZH = {
+    "done": "已完成", "need_confirm": "待确认", "staged": "待提交执行",
+    "replaced": "已淘汰/替换", "failed": "失败", "skipped": "已跳过",
+    "ignored": "已忽略", "queued": "排队中", "running": "执行中",
+}
+
 
 def _resolve_aid() -> int:
     from ...pan115 import manager as _pan_mgr
@@ -81,7 +87,7 @@ async def select_task_candidate(task_id: int, body: SelectTaskIn):
         kind = "tv" if body.kind == "tv" else "movie"
         det = await run_ext_thread(tmdb_scraper.get_tmdb_detail, kind, int(body.tmdb_id), api_key)
         if not det:
-            raise HTTPException(404, f"TMDB 未查询到 {kind}/{body.tmdb_id}")
+            raise HTTPException(404, f"TMDB 未查询到对应的{'电视剧' if kind == 'tv' else '电影'}（ID：{body.tmdb_id}）")
         title = str(det.get("name") or det.get("title") or "").strip()
         dt = str(det.get("first_air_date") or det.get("release_date") or "").strip()
         manual_cand = {
@@ -128,7 +134,8 @@ async def retry_task(task_id: int):
     row = await asyncio.to_thread(_owned_task, task_id)
     r = dict(row)
     if r.get("status") != "failed":
-        raise HTTPException(409, f"当前状态（{r.get('status')}）不支持重试")
+        st_zh = _TASK_STATUS_ZH.get(str(r.get("status") or ""), "未知状态")
+        raise HTTPException(409, f"当前状态为「{st_zh}」，仅失败任务可重试")
     now = time.time()
     if r.get("selected_tmdb_id"):
         changed = await asyncio.to_thread(
@@ -188,7 +195,13 @@ async def batch_stage(body: BatchStageIn):
                 res = await asyncio.to_thread(media_worker.stage_task_selection, int(r["id"]), 0, None, "web")
                 if res["ok"]:
                     cnt += 1
-    return {"ok": True, "count": cnt, "msg": f"已批量操作 {cnt} 条（未动 115，点「提交队列」后统一生效）"}
+    if body.mode == "ignore_all":
+        msg = f"已批量忽略 {cnt} 条待确认任务，无需提交队列"
+    elif cnt:
+        msg = f"已暂存 {cnt} 条待确认任务（未动 115，点「提交队列」后统一生效）"
+    else:
+        msg = "没有符合条件的待确认任务可暂存"
+    return {"ok": True, "count": cnt, "msg": msg}
 
 
 @router.post("/tasks/batch-apply-tmdb")
@@ -205,7 +218,7 @@ async def batch_apply_tmdb(body: BatchApplyTmdbIn):
     kind = "tv" if body.kind == "tv" else "movie"
     det = await run_ext_thread(tmdb_scraper.get_tmdb_detail, kind, int(body.tmdb_id), api_key)
     if not det:
-        raise HTTPException(404, f"TMDB 未查询到 {kind}/{body.tmdb_id}")
+        raise HTTPException(404, f"TMDB 未查询到对应的{'电视剧' if kind == 'tv' else '电影'}（ID：{body.tmdb_id}）")
     title = str(det.get("name") or det.get("title") or "").strip()
     dt = str(det.get("first_air_date") or det.get("release_date") or "").strip()
     manual_cand = {

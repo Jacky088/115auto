@@ -1220,7 +1220,7 @@ check("/sub 删除未存在", "未找到" in bc._handle_command("/sub del 权力
 check("/ls 列出最近记录", "最近转存" in bc._handle_command("/ls", "x"))
 _add_usage_out = bc._usage_add()
 check("/add 用法：有频道则先列频道再接用法，无则仅用法",
-      ("已添加频道" in _add_usage_out and "/add <频道名或链接>" in _add_usage_out)
+      ("已添加频道" in _add_usage_out and "/add <公开频道用户名或 t.me 链接> on|off" in _add_usage_out)
       or _add_usage_out == bc.USAGE_ADD, _add_usage_out[:80])
 _orig_space_info2 = pan.space_info
 _orig_cookie_ok = db.get_setting("cookie_ok", None)

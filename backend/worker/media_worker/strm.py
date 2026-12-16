@@ -96,6 +96,29 @@ def normalize_pan_root(raw: str) -> str:
     return s
 
 
+def check_strm_prerequisites(settings: dict) -> str:
+    """返回阻止 STRM 生成的用户可读原因；空串表示前置条件已满足。"""
+    if not normalize_openlist_url(settings.get("media_strm_openlist_url") or ""):
+        return "尚未配置 OpenList 访问地址，请先在「STRM 直链与 Emby 联动」中填写并保存"
+    if not normalize_mount_prefix(settings.get("media_strm_openlist_mount") or ""):
+        return "尚未配置 OpenList 挂载前缀，请先在「STRM 直链与 Emby 联动」中填写并保存"
+    return ""
+
+
+def strm_mapping_warning(settings: dict, service_enabled: bool) -> str:
+    """OpenList 服务已启用但账户未映射时返回非阻断提示（不阻止 STRM 生成）。"""
+    if not service_enabled:
+        return ""
+    st_id = str(settings.get("media_openlist_storage_id") or "").strip()
+    fs_m = str(settings.get("media_openlist_fs_mount") or "").strip()
+    if st_id or fs_m:
+        return ""
+    return (
+        "当前账户尚未完成 OpenList 挂载映射，建议先到「媒体中心 → 策略与设置」"
+        "执行映射校验；本次仍会按已保存的 STRM 地址生成。"
+    )
+
+
 def build_strm_url(pan_full_path: str, settings: dict) -> str:
     """将 115 网盘完整路径映射为 URL 编码后的 OpenList `/d/` 直链地址。"""
     base = normalize_openlist_url(settings.get("media_strm_openlist_url") or "")
@@ -294,9 +317,9 @@ def rebuild_all_strm(settings: dict, progress_cb=None, cancel_cb=None, account_i
 
     groups_list = list(groups_map.values())
     if cancelled:
-        logstream.warn("strm", f"⏸ STRM 生成已安全中断：已处理 {tasks_ok} 个任务，写入 {files_written} 个 .strm 文件")
+        logstream.warn("strm", f"⏸ STRM 生成已安全中断：中断前共扫描 {min(idx, total)} 个任务，成功生成 {tasks_ok} 个影视目录、写入 {files_written} 个 .strm 文件")
     else:
-        logstream.info("strm", f"🔄 批量重建 .strm 完成：共处理 {tasks_ok} 个任务，写入 {files_written} 个文件")
+        logstream.info("strm", f"🔄 批量重建 .strm 完成：共扫描 {total} 个任务，成功生成 {tasks_ok} 个影视目录、写入 {files_written} 个 .strm 文件")
     return {
         "ok": not cancelled,
         "cancelled": cancelled,
@@ -310,11 +333,20 @@ def rebuild_all_strm(settings: dict, progress_cb=None, cancel_cb=None, account_i
 async def execute_strm_rebuild_queue(trigger: str = "manual", account_id: int | None = None) -> dict:
     """后台独占排队执行 STRM 批量生成/重建，实时上报进度并支持安全中断。"""
     if not is_system_running():
-        return {"ok": False, "msg": "系统处于停止状态，请先点击顶栏「运行」启动系统"}
+        return {"ok": False, "msg": "系统处于停止状态，请先在顶栏点击「开始运行」启动系统"}
     aid = _pan_mgr.resolve_account_id(account_id)
     settings = await asyncio.to_thread(get_media_settings, aid)
     if not bool(settings.get("media_strm_enabled")):
         return {"ok": False, "msg": "「STRM 生成」总开关已关闭，请先在「策略与设置」中开启"}
+    blocked = check_strm_prerequisites(settings)
+    if blocked:
+        return {"ok": False, "msg": blocked}
+    from ... import openlist as ol
+    warnings: list[str] = []
+    warn_text = strm_mapping_warning(settings, bool(ol.get_openlist_settings().get("enabled")))
+    if warn_text:
+        warnings.append(warn_text)
+        logstream.warn("strm", warn_text)
 
     lock = _get_lock("strm", aid)
     if lock.locked():
@@ -407,6 +439,7 @@ async def execute_strm_rebuild_queue(trigger: str = "manual", account_id: int | 
         "emby_status": emby_status,
         "total_groups": int(res.get("total_groups") or 0),
         "groups": list(res.get("groups") or [])[:20],
+        "warnings": warnings,
     }
     await asyncio.to_thread(db.set_account_setting, aid, "media_strm_last_report", latest_report)
 
@@ -422,6 +455,8 @@ async def execute_strm_rebuild_queue(trigger: str = "manual", account_id: int | 
         )
         if tg_text:
             jobs.enqueue_tg_message(tg_text, gap_sec=1.0)
+    if warnings:
+        result_payload = {**result_payload, "warnings": warnings}
     return result_payload
 
 
@@ -459,7 +494,7 @@ def _find_sample_strm(meta_root: Path) -> Path | None:
 
 
 def check_strm_pipeline(settings: dict) -> dict:
-    """三步自检：本地 STRM、OpenList 302 重定向、Emby 302 插件与流接口。"""
+    """四步自检：本地 STRM、OpenList 内网直链、OpenList 302 重定向、Emby 插件与流接口。"""
     steps: list[dict] = []
     meta_root = _resolve_meta_base(str(settings.get("media_local_meta_dir") or "").strip())
     sample_file = _find_sample_strm(meta_root)
@@ -485,7 +520,12 @@ def check_strm_pipeline(settings: dict) -> dict:
             "preview_url": build_strm_url("/示例电影 (2024)/示例电影 (2024).mkv", settings) if (openlist_url and mount) else "",
         })
 
-    # 第 2 步：校验 OpenList /d/ 是否返回 302 到 115 CDN
+    # 第 2 步：内网校验 OpenList 文件与直链（仅在启用 OpenList 服务时执行）
+    from ... import openlist as ol
+    if ol.get_openlist_settings().get("enabled"):
+        steps.append(ol.probe_strm_internal(sample_url))
+
+    # 第 3 步：校验 OpenList /d/ 是否返回 302 到 115 CDN
     if not sample_url:
         steps.append({
             "key": "openlist_302",
@@ -544,7 +584,7 @@ def check_strm_pipeline(settings: dict) -> dict:
                 "detail": f"请求 OpenList 失败：{e}",
             })
 
-    # 第 3 步：校验 Emby 插件与 302 播放响应（若已配置）
+    # 第 4 步：校验 Emby 插件与 302 播放响应（若已配置）
     emby_url = str(settings.get("media_emby_url") or "").strip().rstrip("/")
     emby_key = str(settings.get("media_emby_api_key") or "").strip()
     if not emby_url or not emby_key:

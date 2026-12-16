@@ -85,6 +85,7 @@ async def _finalize_scraped_task(
     replaced_file_ids: list[str] = []
     subtitles_moved = 0
     ok_cnt = 0
+    ep_skip_cnt = 0
     ep_fail_cnt = 0
     consec_ep_risk = 0
     ep_write_ops = 0
@@ -150,11 +151,14 @@ async def _finalize_scraped_task(
             if dp and dp not in placed_paths:
                 placed_paths.append(dp)
         subtitles_moved += int(placement.get("subtitles_moved") or 0)
-        ok_cnt += 1
         if placement.get("status") == "done":
+            ok_cnt += 1
             ep_write_ops += 1
         elif placement.get("in_place"):
+            ok_cnt += 1
             in_place_cnt += 1
+        else:
+            ep_skip_cnt += 1
 
         if kind == "tv":
             season_num = 0 if g_pm.is_special else (g_pm.season if g_pm.season is not None else 1)
@@ -234,9 +238,15 @@ async def _finalize_scraped_task(
     dest_name_disp = rep_place["dest_name"]
     reason_disp = rep_place.get("reason", "")
     if len(work_items) > 1:
-        dest_name_disp = f"{rep_place['dest_name']} 等{ok_cnt}集"
-        if ep_fail_cnt > 0:
-            reason_disp = f"共 {len(work_items)} 集：成功 {ok_cnt}，失败 {ep_fail_cnt}"
+        if ok_cnt > 0:
+            dest_name_disp = f"{rep_place['dest_name']} 等{ok_cnt}集"
+        if ep_fail_cnt > 0 or ep_skip_cnt > 0:
+            parts = [f"落盘成功 {ok_cnt} 集"]
+            if ep_skip_cnt > 0:
+                parts.append(f"跳过 {ep_skip_cnt} 集")
+            if ep_fail_cnt > 0:
+                parts.append(f"失败 {ep_fail_cnt} 集")
+            reason_disp = f"共 {len(work_items)} 集：" + "，".join(parts)
         elif not reason_disp:
             reason_disp = f"同剧合并落盘共 {ok_cnt} 集"
 
@@ -259,7 +269,7 @@ async def _finalize_scraped_task(
         "year": year,
         "tmdb_id": tmdb_id,
         "kind": kind,
-        "ok_count": max(1, ok_cnt),
+        "ok_count": max(1, ok_cnt) if ok_cnt else 0,
         "subtitles_moved": subtitles_moved,
         "has_nfo": has_nfo,
         "has_poster": has_poster,

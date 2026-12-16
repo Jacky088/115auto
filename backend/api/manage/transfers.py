@@ -138,7 +138,7 @@ def clear_stale_transfers(body: dict | None = None, _=Depends(require_user)):
     else:
         targets = ["skipped", "duplicate"]
     if not targets:
-        raise HTTPException(400, "未指定可清理的状态（仅支持 skipped / duplicate / failed / blocked）")
+        raise HTTPException(400, "未指定可清理的状态（仅支持：已跳过、重复、失败、已拦截）")
     n = db.execute(
         f"DELETE FROM transfers WHERE account_id=? AND status IN ({','.join('?' * len(targets))})",
         (aid, *targets),
@@ -158,7 +158,9 @@ def manual_transfer(body: dict, _=Depends(require_user)):
     raw_target = str(body.get("target_dir") or "").strip()
     force_target = ""
     if raw_target:
-        if not raw_target.startswith("/") or not raw_target.strip("/"):
+        if not raw_target.startswith("/"):
+            raise HTTPException(400, "目标目录需为以 / 开头的 115 网盘路径（如 /影视库/电影）")
+        if not raw_target.strip("/"):
             raise HTTPException(400, "目标目录不能为网盘根目录 /，请选择具体子目录")
         if any(seg == ".." for seg in raw_target.split("/")):
             raise HTTPException(400, "目标目录格式无效")

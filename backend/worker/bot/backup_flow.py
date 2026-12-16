@@ -50,11 +50,12 @@ async def restore_upload_flow(client: httpx.AsyncClient, token: str, chat_id: st
             return "不是本程序的备份文件（缺少备份标记），已忽略"
         return f"文件解析失败（{msg}），确认发送的是自动备份/网页导出的 .json、.json.gz 或 .zip 文件"
     except Exception as e:
-        return f"文件解析失败（{e}），确认发送的是自动备份/网页导出的 .json、.json.gz 或 .zip 文件"
+        logstream.error("system", f"TG 备份文件解析异常: {logstream.exc(e)}")
+        return "文件解析失败，请确认发送的是自动备份/网页导出的 .json、.json.gz 或 .zip 文件"
     _RESTORE_PENDING[chat_id] = (data, time.time())
     return ("⚠️ 检测到备份文件\n" + _backup_summary(data) +
             "\n\n恢复将【覆盖】当前全部配置与业务数据（登录密码、各类密钥凭据与本机登录状态除外）。\n"
-            "确认恢复请回复：/restore confirm（10 分钟内有效，忽略即取消）")
+            "确认恢复请回复：/restore confirm（自收到文件起 10 分钟内有效，超时作废；忽略则不会执行恢复）")
 
 
 def _restore_guide() -> str:
@@ -62,7 +63,7 @@ def _restore_guide() -> str:
     return ("♻️ 从备份恢复（三步）：\n"
             "① 发送备份文件（.json / .json.gz / .zip）给本 Bot\n"
             "② 确认我回显的备份摘要\n"
-            "③ 回复 /restore confirm 确认恢复（10 分钟内有效）\n\n"
+            "③ 回复 /restore confirm 确认恢复（自收到文件起 10 分钟内有效，忽略则不会执行恢复）\n\n"
             "恢复将覆盖当前全部配置与业务数据（登录密码、各类密钥凭据与本机登录状态除外）。")
 
 
@@ -131,6 +132,14 @@ def _do_restore(chat_id: str) -> str:
             "\n\n系统已回到停止状态，确认无误后到网页顶栏点「开始运行」。")
 
 
+def _backup_allowed(msg: dict) -> tuple[bool, str]:
+    """备份导出仅限与 Bot 的私聊：群聊里发送完整业务数据会泄露配置与记录。"""
+    if str(msg.get("chat", {}).get("type") or "") == "private":
+        return True, ""
+    return False, ("出于安全考虑，备份导出仅支持在与 Bot 的私聊中进行：\n"
+                   "请私聊本 Bot 发送 /backup")
+
+
 def _restore_allowed(msg: dict) -> tuple[bool, str]:
     """备份恢复仅限与 Bot 的私聊：群聊里转发/伪造备份文件的风险面太大。"""
     if str(msg.get("chat", {}).get("type") or "") == "private":
@@ -179,7 +188,7 @@ async def send_backup_flow(client: httpx.AsyncClient, token: str, chat_id: str):
         try:
             await client.post(
                 f"https://api.telegram.org/bot{token}/sendMessage",
-                json={"chat_id": chat_id, "text": f"❌ 发送备份异常: {e}"},
+                json={"chat_id": chat_id, "text": "❌ 发送备份异常，请稍后重试或查看网页日志"},
                 timeout=15,
             )
         except Exception:

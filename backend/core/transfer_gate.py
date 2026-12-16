@@ -16,7 +16,7 @@ from ..pan115 import manager as _pan_mgr
 
 _MODE_LABELS = {
     "none": "空闲",
-    "auto_move": "自动分流归档",
+    "auto_move": "自动归档分流",
     "organize": "目录整理",
     "scrape": "媒体刮削",
     "strm": "STRM 生成",
@@ -83,11 +83,11 @@ class AccountGate:
         if mode not in ("auto_move", "organize", "scrape", "strm", "dedupe"):
             return False, f"无效的独占模式: {mode}"
         if require_running and str(db.get_setting("running", False)).lower() != "true":
-            return False, "系统处于停止状态，请先点击顶栏「运行」启动系统"
+            return False, "系统处于停止状态，请先在顶栏点击「开始运行」启动系统"
         with self.mode_lock:
             if self.active_mode != "none" or self._effective_state() != "idle":
                 cur = _MODE_LABELS.get(self.active_mode, self.active_mode)
-                return False, f"当前「{cur}」正在排队或执行中，同一时刻仅允许运行一个整理/刮削模块"
+                return False, f"当前「{cur}」正在排队或执行中，同一时刻仅允许运行一个互斥任务"
             self.active_mode = mode
             self.state = "draining"
             self.cancel_requested = False

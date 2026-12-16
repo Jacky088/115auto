@@ -459,6 +459,16 @@ DEFAULT_SETTINGS = {
     "media_organize_last_run": 0,             # 上次目录整理时间戳
     "media_scrape_last_run": 0,               # 上次媒体刮削时间戳
     "media_strm_last_run": 0,                 # 上次 STRM 生成/重建时间戳
+    # ── OpenList 只读/播放联动（全局连接配置 + 账户级映射默认值）──
+    "media_openlist_enabled": False,          # 总开关：关闭时不发任何 OpenList 请求
+    "media_openlist_internal_url": "http://openlist:5244",  # 内网后端通信地址
+    "media_openlist_username": "admin",       # OpenList 管理员用户名
+    "media_openlist_timeout_seconds": 8,      # 请求超时（秒，3-30）
+    "media_openlist_verify_tls": True,        # 内网 HTTPS 是否校验证书
+    "media_openlist_health_interval": 300,    # 后台巡检周期（秒，60-3600）
+    "media_openlist_notify": False,           # 状态翻转时是否发送 TG 提醒
+    "media_openlist_storage_id": "",          # 账户级：绑定的 OpenList storage id
+    "media_openlist_fs_mount": "",            # 账户级：storage 挂载路径（如 /115-acc1）
 }
 
 DEFAULT_RULES = [

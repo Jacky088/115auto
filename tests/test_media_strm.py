@@ -482,7 +482,7 @@ def test_notify_reports_and_large_batch_clamping():
     # 3. 媒体明细 > 30 部自动切换纯战报 + clamp_notify_text 长度兜底
     many_media = [{"media_type": "movie", "title": f"Movie_{i}", "year": "2024", "dest_path": "/m"} for i in range(32)]
     lines = _format_media_detail_lines(many_media)
-    assert len(lines) == 1 and "纯战报模式" in lines[0]
+    assert len(lines) == 1 and "仅展示汇总统计" in lines[0]
     clamped = clamp_notify_text("A" * 5000, max_len=3200)
     assert len(clamped) <= 3200 and "已截断" in clamped
 
@@ -535,3 +535,27 @@ def test_organize_latest_report_api(isolated_env):
         assert client.get("/api/media/organize/latest-report").json()["active_count"] == 1
     finally:
         app.dependency_overrides.clear()
+
+
+def test_strm_prerequisites_require_openlist_config():
+    """STRM 生成前置条件只依赖真正的 OpenList 地址与挂载前缀。"""
+    assert "OpenList 访问地址" in strm.check_strm_prerequisites({})
+    assert "挂载前缀" in strm.check_strm_prerequisites({
+        "media_strm_openlist_url": "https://ol.example.com",
+    })
+    assert strm.check_strm_prerequisites({
+        "media_strm_openlist_url": "https://ol.example.com",
+        "media_strm_openlist_mount": "/d/115-acc1",
+    }) == ""
+
+
+def test_strm_mapping_warning_is_soft():
+    """服务启用但账户未映射时仅给出提示，不阻止 STRM 生成。"""
+    settings = {
+        "media_strm_openlist_url": "https://ol.example.com",
+        "media_strm_openlist_mount": "/d/115-acc1",
+    }
+    assert strm.strm_mapping_warning(settings, service_enabled=False) == ""
+    assert "尚未完成 OpenList 挂载映射" in strm.strm_mapping_warning(settings, service_enabled=True)
+    mapped = {**settings, "media_openlist_storage_id": "st-1"}
+    assert strm.strm_mapping_warning(mapped, service_enabled=True) == ""

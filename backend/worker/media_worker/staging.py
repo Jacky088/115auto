@@ -122,7 +122,7 @@ def commit_staged_tasks(
     from ...pan115 import manager as _pan_mgr
     aid = _pan_mgr.resolve_account_id(account_id)
     if not is_system_running():
-        return {"ok": False, "code": "system_stopped", "msg": "系统顶部运行开关处于「已停止」，禁止提交执行！已为您保留已选条目。"}
+        return {"ok": False, "code": "system_stopped", "msg": "系统处于停止状态，请先在顶栏点击「开始运行」后再提交执行！已为您保留已选条目。"}
 
     active_mode = transfer_gate.get_active_mode(account_id=aid)
     if active_mode in ("organize", "auto_move", "strm", "dedupe") or (
@@ -130,7 +130,7 @@ def commit_staged_tasks(
     ):
         mode_zh = {
             "organize": "目录整理",
-            "auto_move": "定时文件整理",
+            "auto_move": "自动归档分流",
             "strm": "STRM 生成",
             "dedupe": "重复清理",
         }.get(active_mode, active_mode or "独占任务")

@@ -55,7 +55,7 @@ async def ws_logs(ws: WebSocket):
             await ws.send_json(entry)
     except WebSocketDisconnect:
         pass
-    except Exception:
-        pass
+    except Exception as e:
+        logstream.warn("system", f"WebSocket 日志流异常断开: {logstream.exc(e)}")
     finally:
         logstream.unsubscribe(queue)

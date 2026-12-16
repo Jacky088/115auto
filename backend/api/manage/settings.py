@@ -14,6 +14,26 @@ from ._common import SECRET_MASK, _clamp_page, _clean_dir_action, _like_escape
 
 router = APIRouter()
 
+_SETTING_LABELS = {
+    "poll_interval_min": "页面轮询最短间隔（秒）",
+    "poll_interval_max": "页面轮询最长间隔（秒）",
+    "transfer_interval_min": "转存间隔下限（秒）",
+    "transfer_interval_max": "转存间隔上限（秒）",
+    "running_timeout_min": "卡死任务回收超时（分钟）",
+    "daily_limit": "每日转存上限",
+    "offline_min_valid_mb": "云下载正片最小体积（MB）",
+    "tg_api_id": "Telegram API ID",
+    "auto_backup_days": "自动备份间隔（天）",
+    "schedule_start": "定时计划开始时间",
+    "schedule_end": "定时计划结束时间",
+    "digest_time": "每日摘要推送时间",
+    "auto_backup_time": "自动备份时间",
+}
+
+
+def _setting_label(k: str) -> str:
+    return _SETTING_LABELS.get(k, "该项设置")
+
 
 # ---------- settings ----------
 _INT_SETTINGS = {
@@ -59,14 +79,14 @@ def _norm_setting(k: str, v):
         try:
             n = int(v)
         except (TypeError, ValueError):
-            raise HTTPException(400, f"{k} 必须是整数")
+            raise HTTPException(400, f"{_setting_label(k)}必须是整数")
         if not (lo <= n <= hi):
             if k == "daily_limit":
                 raise HTTPException(400, f"每日转存上限必须在 {lo} ~ {hi} 之间（整数）")
             elif k == "auto_backup_days":
                 raise HTTPException(400, f"自动备份间隔必须在 {lo} ~ {hi} 天之间（整数）")
             else:
-                raise HTTPException(400, f"{k} 必须在 {lo} ~ {hi} 之间（整数）")
+                raise HTTPException(400, f"{_setting_label(k)}必须在 {lo} ~ {hi} 之间（整数）")
         return n
     if k == "min_size_gb":
         try:
@@ -93,7 +113,7 @@ def _norm_setting(k: str, v):
     if k in ("schedule_start", "schedule_end", "digest_time", "auto_backup_time"):
         s = str(v).strip()
         if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", s):
-            raise HTTPException(400, f"{k} 需为 HH:MM 格式（如 08:30）")
+            raise HTTPException(400, f"{_setting_label(k)}需为 HH:MM 格式（如 08:30）")
         return s
     if k == "auto_backup_channels":
         if isinstance(v, (list, tuple)):
@@ -104,12 +124,12 @@ def _norm_setting(k: str, v):
     if k == "bundle_meta_mode":
         s = str(v or "nfo").strip()
         if s not in ("nfo", "all", "none"):
-            raise HTTPException(400, "bundle_meta_mode 仅支持 nfo / all / none")
+            raise HTTPException(400, "迁移包元数据模式无效（仅支持：仅 .nfo / 全部 / 不含元数据）")
         return s
     if k in ("bundle_export_dest", "bundle_restore_source"):
         s = str(v or "local").strip()
         if s not in ("local", "webdav"):
-            raise HTTPException(400, f"{k} 仅支持 local 或 webdav")
+            raise HTTPException(400, "迁移包导出/恢复位置无效（仅支持本地或 WebDAV）")
         return s
     if k == "notify_token":
         s = str(v or "").strip()
@@ -119,7 +139,7 @@ def _norm_setting(k: str, v):
     if k == "webhook_preset":
         s = str(v or "wecom").strip().lower()
         if s not in ("wecom", "feishu", "dingtalk", "custom"):
-            raise HTTPException(400, "webhook_preset 仅支持 wecom / feishu / dingtalk / custom")
+            raise HTTPException(400, "Webhook 类型无效（仅支持企业微信 / 飞书 / 钉钉 / 自定义 JSON）")
         return s
     if k == "webhook_template":
         s = str(v or "").strip()
@@ -128,17 +148,17 @@ def _norm_setting(k: str, v):
         if s:
             import json
             sample = s
-            for ph in ("{{title}}", "{{message}}", "{{text}}", "{{event}}", "{{time}}"):
+            for ph in ("{{title}}", "{{message}}"):
                 sample = sample.replace(ph, "test")
             try:
                 json.loads(sample)
             except Exception as e:
-                raise HTTPException(400, f"Webhook 自定义模板不是合法 JSON：{e}") from e
+                raise HTTPException(400, "Webhook 自定义模板不是合法 JSON，请检查括号与引号（占位符 {{title}} / {{message}} 需放在引号内）") from e
         return s
     if k == "tg_mode":
         s = str(v).strip()
         if s not in ("polling", "userbot", "both"):
-            raise HTTPException(400, "tg_mode 仅支持 polling / userbot / both")
+            raise HTTPException(400, "Telegram 接入方式无效（仅支持网页轮询 / Userbot / 两者都启用）")
         return s
     if k == "unclassified_action":
         return _clean_dir_action(v)
@@ -147,28 +167,32 @@ def _norm_setting(k: str, v):
         # 且本设置仅管理员登录后可改，不构成未认证攻击面
         s = str(v or "").strip()
         if s and not re.match(r"^(https?|socks5h?|socks4)://[^\s]+$", s, re.IGNORECASE):
-            raise HTTPException(400, "代理地址需以 http(s):// 或 socks5:// 开头")
+            raise HTTPException(400, "代理地址需以 http://、https://、socks5://、socks5h:// 或 socks4:// 开头且不能包含空白字符")
         return s
-    if k in ("bark_url", "ntfy_url", "webhook_url"):  # 推送地址必须是 http(s)：拦截回环与云元数据 SSRF
+    if k in ("bark_url", "ntfy_url", "webhook_url"):  # 推送地址必须是 http(s)：拦截回环/链路本地元数据 SSRF
         s = str(v or "").strip()
         if s:
-            from urllib.parse import urlparse
-            import ipaddress
-            p = urlparse(s)
-            if p.scheme.lower() not in ("http", "https") or not p.hostname:
-                raise HTTPException(400, f"{k} 需为有效的 http(s):// 完整 URL")
-            host = p.hostname.strip().lower()
-            if host in ("localhost", "0.0.0.0"):
-                raise HTTPException(400, f"{k} 不允许指向本机回环地址")
+            from ...core.url_safety import validate_outbound_http_url
             try:
-                ip = ipaddress.ip_address(host)
-                if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
-                    ip = ip.ipv4_mapped
-                if ip.is_loopback or ip.is_link_local or ip.is_unspecified:
-                    raise HTTPException(400, f"{k} 不允许指向回环或链路本地元数据地址")
-            except ValueError:
-                pass
+                validate_outbound_http_url(s, k)
+            except ValueError as e:
+                raise HTTPException(400, str(e)) from e
         return s.rstrip("/")
+    if k == "verify_receive_delays":
+        if not isinstance(v, (list, tuple)) or not v or len(v) > 5:
+            raise HTTPException(400, "转存反查轮询间隔需为 1 ~ 5 个 0 ~ 60 秒的数字")
+        vals = []
+        for item in v:
+            if isinstance(item, bool):
+                raise HTTPException(400, "转存反查轮询间隔只能包含数字（秒）")
+            try:
+                f = float(item)
+            except (TypeError, ValueError):
+                raise HTTPException(400, "转存反查轮询间隔只能包含数字（秒）")
+            if not (0 <= f <= 60):
+                raise HTTPException(400, "转存反查轮询间隔必须在 0 ~ 60 秒之间")
+            vals.append(int(f) if f.is_integer() else round(f, 2))
+        return vals
     if k == "schedule_jitter_min":
         try:
             n = int(v)
@@ -213,17 +237,17 @@ def _norm_setting(k: str, v):
         try:
             n = int(v)
         except (TypeError, ValueError):
-            raise HTTPException(400, "自动整理间隔必须是整数（小时）")
+            raise HTTPException(400, "自动归档分流间隔必须是整数（小时）")
         if not (1 <= n <= 168):
-            raise HTTPException(400, "自动整理间隔必须在 1 ~ 168 小时之间")
+            raise HTTPException(400, "自动归档分流间隔必须在 1 ~ 168 小时之间")
         return n
     if k == "dedup_cache_ttl_sec":
         try:
             n = int(v)
         except (TypeError, ValueError):
-            raise HTTPException(400, "去重缓存 TTL 必须是整数（秒）")
+            raise HTTPException(400, "查重缓存时间必须是整数（秒）")
         if not (0 <= n <= 600):
-            raise HTTPException(400, "去重缓存 TTL 必须在 0 ~ 600 秒之间")
+            raise HTTPException(400, "查重缓存时间必须在 0 ~ 600 秒之间")
         return n
     if k == "quality_min_resolution":
         s = str(v or "").strip().lower()
@@ -243,7 +267,11 @@ def _norm_setting(k: str, v):
         return s.rstrip("/") if s.strip("/") else ""
     if v is None:
         return ""
-    return v if isinstance(v, str) else str(v)
+    if isinstance(v, str):
+        return v
+    if isinstance(v, (int, float, bool)):
+        return str(v)
+    raise HTTPException(400, f"{_setting_label(k)}的值类型不支持")
 
 
 @router.get("/settings")
@@ -258,7 +286,7 @@ def get_settings(_=Depends(require_user)):
             "schedule_enabled", "schedule_start", "schedule_end",
             "schedule_jitter_min", "batch_rest_enabled", "batch_rest_count",
             "batch_rest_min_min", "batch_rest_max_min", "health_check_interval_min",
-            "dedup_cache_ttl_sec",
+            "dedup_cache_ttl_sec", "verify_receive_delays",
             "tg_api_id", "tg_api_hash", "tg_phone",
             "subscription_only", "dedup_by_name", "organize_enabled",
             "share_update_enabled",
@@ -284,6 +312,7 @@ def get_settings(_=Depends(require_user)):
                 "schedule_jitter_min": 5, "batch_rest_enabled": True,
                 "batch_rest_count": 3, "batch_rest_min_min": 2, "batch_rest_max_min": 5,
                 "health_check_interval_min": 10, "dedup_cache_ttl_sec": 90,
+                "verify_receive_delays": [2, 5, 8],
                 "subscription_only": False, "dedup_by_name": True,
                 "organize_enabled": False, "share_update_enabled": True,
                 "quality_policy_enabled": False, "quality_min_resolution": "",
@@ -313,7 +342,18 @@ def get_settings(_=Depends(require_user)):
     }
     for k in _SECRET_KEYS:
         out[k] = SECRET_MASK if str(out.get(k) or "").strip() else ""
+    out["tg_admin_bound"] = bool(str(db.get_setting("tg_admin_id", "") or "").strip())
     return out
+
+
+@router.post("/settings/tg_bind_code")
+def create_tg_bind_code(_=Depends(require_user)):
+    """生成一次性 TG Bot 管理员绑定码（10 分钟内有效，私聊 Bot 发送 /bind <绑定码>）。"""
+    from ...worker.bot.bind_flow import create_bind_code
+
+    code, ttl = create_bind_code()
+    logstream.info("system", "已生成 TG Bot 管理员绑定码（10 分钟内有效，仅可使用一次）")
+    return {"ok": True, "code": code, "expires_in": ttl}
 
 
 @router.put("/settings")
@@ -328,7 +368,7 @@ def put_settings(body: dict, _=Depends(require_user)):
                "schedule_enabled", "schedule_start", "schedule_end",
                "schedule_jitter_min", "batch_rest_enabled", "batch_rest_count",
                "batch_rest_min_min", "batch_rest_max_min", "health_check_interval_min",
-               "dedup_cache_ttl_sec",
+               "dedup_cache_ttl_sec", "verify_receive_delays",
                "tg_api_id", "tg_api_hash", "tg_phone",
                "subscription_only", "dedup_by_name", "organize_enabled",
                "share_update_enabled",
@@ -392,7 +432,7 @@ def put_settings(body: dict, _=Depends(require_user)):
         if "webdav" in channels:
             from ...core import webdav
             if not webdav.is_configured():
-                raise HTTPException(400, "定时自动备份已勾选 WebDAV 云端途径，请先配置 WebDAV 云端备份并测试通过")
+                raise HTTPException(400, "定时自动备份已勾选 WebDAV 云端途径，请先完成 WebDAV 云端备份配置")
 
     # 3. 洗版升级依赖质量策略总开关，且必须指定旧版归档目录
     qual_on = updates.get("quality_policy_enabled")
@@ -423,7 +463,7 @@ def put_settings(body: dict, _=Depends(require_user)):
     if "wash_archive_dir" in updates and not str(updates["wash_archive_dir"] or "").strip("/"):
         if str(db.get_setting("media_conflict_policy", "skip") or "skip") == "replace_if_better":
             db.set_setting("media_conflict_policy", "skip")
-            logstream.warn("system", "旧版归档目录已清空，媒体整理冲突策略已自动回退为「安全跳过」")
+            logstream.warn("system", "旧版归档目录已清空，高画质替换冲突策略已自动回退为「安全跳过」")
     logstream.info("system", f"系统设置已更新（共 {len(updates)} 项）" if updates else "系统设置已保存（无变更）")
     return {"ok": True}
 

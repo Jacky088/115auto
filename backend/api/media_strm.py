@@ -36,26 +36,14 @@ def _valid_http_url(url: str) -> bool:
 
 def _validate_safe_http_url(url: str, label: str, *, allow_loopback: bool = True) -> None:
     """拦截非法协议、链路本地云元数据 IP 及未指定地址，防止 SSRF。"""
-    import ipaddress
-    from urllib.parse import urlparse
+    from ..core.url_safety import validate_outbound_http_url
 
-    if not _valid_http_url(url):
-        raise HTTPException(400, f"{label} 须为有效的 http:// 或 https:// URL")
-    host = (urlparse(str(url or "").strip()).hostname or "").strip().lower()
     if not allow_loopback and media_strm._is_loopback_host(url):
         raise HTTPException(400, f"{label} 不允许指向本机回环地址")
-    if host == "0.0.0.0":
-        raise HTTPException(400, f"{label} 不允许指向未指定地址")
     try:
-        ip = ipaddress.ip_address(host)
-        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
-            ip = ip.ipv4_mapped
-        if ip.is_link_local or ip.is_unspecified:
-            raise HTTPException(400, f"{label} 不允许指向链路本地或元数据地址")
-        if not allow_loopback and ip.is_loopback:
-            raise HTTPException(400, f"{label} 不允许指向本机回环地址")
-    except ValueError:
-        pass
+        validate_outbound_http_url(url, label=label, allow_loopback=allow_loopback)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 class EmbyKeyIn(BaseModel):
@@ -83,6 +71,12 @@ def validate_and_normalize_strm_settings(data: dict, account_id: int | None = No
     if "media_strm_pan_root" in data:
         _validate_rel_pan_path(data["media_strm_pan_root"] or "", "115 根路径剥离")
         data["media_strm_pan_root"] = media_strm.normalize_pan_root(data["media_strm_pan_root"] or "")
+    if "media_openlist_fs_mount" in data:
+        from .. import openlist as ol
+        try:
+            data["media_openlist_fs_mount"] = ol.normalize_fs_mount(data["media_openlist_fs_mount"] or "")
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
     if "media_emby_url" in data:
         data["media_emby_url"] = str(data["media_emby_url"] or "").strip().rstrip("/")
     if "media_emby_api_key" in data:
@@ -182,7 +176,7 @@ def clear_emby_key():
 @router.post("/strm/rebuild")
 async def rebuild_strm_files():
     if not await asyncio.to_thread(media_worker.is_system_running):
-        raise HTTPException(400, "系统顶部运行开关已停止，请先启动系统后再执行 STRM 生成")
+        raise HTTPException(400, "系统处于停止状态，请先在顶栏点击「开始运行」后再执行 STRM 生成")
     aid = pan_mgr.resolve_account_id(None)
     settings = await asyncio.to_thread(media_worker.get_media_settings, account_id=aid)
     if not bool(settings.get("media_strm_enabled")):

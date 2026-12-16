@@ -90,7 +90,7 @@ async def digest_loop():
                                          for k, v in detail.items())
                         logstream.warn("system",
                                        f"每日摘要推送失败（{stat}）。"
-                                       "请检查「通知」区渠道配置，或在设置页点「立即推送一次」验证"
+                                       "请检查「系统设置 → 消息通知」的渠道配置，或在设置页点「立即推送一次」验证"
                                        "（10 分钟后自动重试）")
         except Exception as e:
             logstream.error("system", f"每日摘要推送失败: {logstream.exc(e)}")
@@ -216,10 +216,10 @@ async def auto_backup_loop():
                                     await asyncio.to_thread(db.set_setting, "webdav_last_backup_status", f"成功 ({fname})")
                                     any_succeeded = True
                                     prune_msg = f"，已自动轮转清理 {pruned} 份旧备份" if pruned > 0 else ""
-                                    logstream.info("system", f"定时整机迁移包已成功上传至 WebDAV（{fname}，{size_b // 1024} KB{prune_msg}）")
+                                    logstream.info("system", f"定时自动备份包已成功上传至 WebDAV（{fname}，{size_b // 1024} KB{prune_msg}）")
                                 except Exception as e:
                                     any_failed = True
-                                    logstream.error("system", f"定时整机备份上传 WebDAV 失败: {logstream.exc(e)}")
+                                    logstream.error("system", f"定时自动备份包上传 WebDAV 失败: {logstream.exc(e)}")
                                     await asyncio.to_thread(db.set_setting, "webdav_last_backup_status", f"失败: {str(e)[:100]}")
                         else:
                             logstream.warn("system", "定时自动备份已跳过 WebDAV：未配置或未通过测试连接")
@@ -231,10 +231,13 @@ async def auto_backup_loop():
                             import gzip
                             local_dir = config.DATA_DIR / "backups"
                             local_dir.mkdir(parents=True, exist_ok=True)
+                            config.secure_dir(local_dir)
                             raw = _backup_json()
                             content = gzip.compress(raw, compresslevel=9)
                             fname = f"autosave_backup_{time.strftime('%Y%m%d_%H%M%S')}.json.gz"
-                            (local_dir / fname).write_bytes(content)
+                            local_path = local_dir / fname
+                            local_path.write_bytes(content)
+                            config.secure_file(local_path)
                             # 自动轮转保留最新 10 份
                             existing = sorted(local_dir.glob("autosave_backup_*.json.gz"), key=lambda p: p.stat().st_mtime, reverse=True)
                             if len(existing) > 10:

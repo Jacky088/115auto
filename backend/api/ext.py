@@ -11,6 +11,8 @@ import time
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 
+_STATUS_ZH = {"queued": "排队中", "running": "执行中", "submitted": "已提交", "success": "成功"}
+
 from .. import database as db
 from ..core import logstream
 from ..worker.queue_worker import validate_link
@@ -174,7 +176,7 @@ def enqueue_transfer(body: dict):
                    (aid, code), one=True)
     if row:
         return {"queued": False, "duplicate": True, "id": row["id"],
-                "reason": f"已存在记录 #{row['id']}（{row['status']}）"}
+                "reason": f"已存在记录 #{row['id']}（状态：{_STATUS_ZH.get(row['status'], '处理中')}）"}
     # 并发兜底：两个请求可能同时通过上方查重，随后触发部分唯一索引冲突；
     # 捕获后按 duplicate 返回，而不是把 IntegrityError 抛成 500。
     import sqlite3
@@ -189,7 +191,7 @@ def enqueue_transfer(body: dict):
                        " ORDER BY id LIMIT 1", (aid, code), one=True)
         return {"queued": False, "duplicate": True,
                 "id": row["id"] if row else None,
-                "reason": f"已存在记录 #{row['id']}（{row['status']}）" if row else "该分享已在队列中"}
+                "reason": f"已存在记录 #{row['id']}（状态：{_STATUS_ZH.get(row['status'], '处理中')}）" if row else "该分享已在队列中"}
     with pan_mgr.account_scope(aid):
         logstream.info("transfer", f"对外 API 入队分享转存: {code}" + (f"（{title[:40]}）" if title else ""))
     return {"queued": True, "duplicate": False, "id": new_id, "account_id": aid}

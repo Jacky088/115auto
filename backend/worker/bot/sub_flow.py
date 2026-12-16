@@ -13,14 +13,17 @@ from .state import USAGE_SUB, _SUB_NUMS, _SUB_SEARCH_CACHE, _SUB_SEARCH_TTL, _tg
 
 
 async def add_channel_flow(raw: str) -> str:
-    """/add 指令完整流程：语法 /add <频道名或链接> on|off（on=开启仅订阅，off=全盘转存）。
+    """/add 指令完整流程：语法 /add <公开频道用户名或 t.me 链接> on|off（on=开启仅订阅，off=全盘转存）。
 
-    语法必须完整：缺 on/off 或写别的值都添加失败，并返回正确用法。
+    语法必须完整：缺 on/off 或写别的值都添加失败，并返回正确用法；仅支持公开频道并固定网页轮询接入。
     """
     tokens = str(raw or "").split()
     if len(tokens) != 2 or tokens[1].lower() not in ("on", "off"):
         return _usage_add()
     name, mode = tokens[0], tokens[1].lower()
+    if re.search(r"t\.me/c/", name, re.IGNORECASE) or re.fullmatch(r"-?\d+", name.lstrip("@")):
+        return ("Bot 仅支持公开频道（固定网页轮询接入）。\n"
+                "私密频道 / 数字 ID 频道请到网页「账号管理」添加，并选择 Userbot 接入方式。")
     m = re.search(r"t\.me/(?:s/)?@?([0-9A-Za-z_]+)", name)
     name = (m.group(1) if m else name).lstrip("@").strip()
     if not name:
@@ -28,7 +31,7 @@ async def add_channel_flow(raw: str) -> str:
     if len(name) > 64:
         return "频道名过长（最多 64 字符）"
     if not re.fullmatch(r"[0-9A-Za-z_]{1,64}", name):
-        return "频道名仅支持字母、数字与下划线（1-64 位）"
+        return "频道名仅支持字母、数字与下划线（1-64 位）；仅支持公开频道，私密频道请到网页「账号管理」用 Userbot 方式添加"
     from ...pan115 import manager as pan_mgr
     aid = pan_mgr.default_account_id()
     if db.query("SELECT 1 FROM channels WHERE account_id=? AND name=? COLLATE NOCASE", (aid, name), one=True):
@@ -74,9 +77,14 @@ def _handle_sub(args: list[str]) -> str:
             db.execute("DELETE FROM subscriptions WHERE id=?", (row["id"],))
         if matched:
             _sub.invalidate_cache()
-            names = "、".join(f"「{r['keyword']}」" for r in matched[:3])
-            logstream.info("subscribe", f"已通过 TG 指令删除订阅: {names}")
-            return f"🗑 已删除订阅{names}"
+            shown = "、".join(f"「{r['keyword']}」" for r in matched[:3])
+            if len(matched) > 3:
+                reply = f"🗑 已删除 {len(matched)} 条订阅：{shown} 等"
+            else:
+                reply = f"🗑 已删除订阅{shown}"
+            all_names = "、".join(f"「{r['keyword']}」" for r in matched)
+            logstream.info("subscribe", f"已通过 TG 指令删除 {len(matched)} 条订阅: {all_names}")
+            return reply
         return f"未找到订阅「{kw}」"
     if args:
         return "添加订阅请发送 /sub <片名>，我会搜索 TMDB 返回海报供你点选订阅"
@@ -223,15 +231,17 @@ def _backfill_candidates(arg: str) -> tuple[str, dict | None]:
     支持「/backfill <剧名> <集数>」：末尾数字作为当前集数（标题识别不出集数时兜底）。
     """
     arg = arg.strip()[:100]
+    from ...pan115 import manager as pan_mgr
+    aid = pan_mgr.default_account_id()
     ep_hint = 0
     tokens = arg.rsplit(" ", 1)
     if len(tokens) == 2 and tokens[1].isdigit():
         arg, ep_hint = tokens[0].strip(), int(tokens[1])
     if arg:
         rows = db.query(
-            "SELECT id, title FROM transfers WHERE status IN ('success','failed')"
+            "SELECT id, title FROM transfers WHERE account_id=? AND status IN ('success','failed')"
             " AND kind='share' AND message_id>0 AND title LIKE ? ESCAPE '\\'"
-            " ORDER BY id DESC LIMIT 5", (f"%{_like_escape(arg)}%",))
+            " ORDER BY id DESC LIMIT 5", (aid, f"%{_like_escape(arg)}%"))
         if not rows:
             return f"没有找到标题包含「{arg}」的成功转存记录", None
         kb = {"inline_keyboard": [
@@ -239,10 +249,10 @@ def _backfill_candidates(arg: str) -> tuple[str, dict | None]:
             for r in rows
         ] + [[{"text": "❌ 取消", "callback_data": "bfcancel:x"}]]}
         hint = f"（当前集数按 {ep_hint} 计）" if ep_hint else ""
-        return "选择要向前补全的记录（将查找其早期分集）" + hint + "：", kb
+        return "选择要向前补全的记录（将查找其早期分集；仅支持网页轮询频道）" + hint + "：", kb
     rows = db.query(
-        "SELECT id, title FROM transfers WHERE status IN ('success','failed') AND kind='share'"
-        " AND message_id>0 ORDER BY id DESC LIMIT 20")
+        "SELECT id, title FROM transfers WHERE account_id=? AND status IN ('success','failed') AND kind='share'"
+        " AND message_id>0 ORDER BY id DESC LIMIT 20", (aid,))
     from ...tg.episode_backfill import should_backfill
     cands, seen = [], set()
     for r in rows:
@@ -260,7 +270,7 @@ def _backfill_candidates(arg: str) -> tuple[str, dict | None]:
         [{"text": (r["title"] or "-")[:32], "callback_data": f"bfpick:{r['id']}:0"}]
         for r in cands
     ] + [[{"text": "❌ 取消", "callback_data": "bfcancel:x"}]]}
-    return "选择要向前补全的成功转存（将查找其早期分集）：", kb
+    return "选择要向前补全的默认工作区转存记录（将查找其早期分集；仅支持网页轮询频道）：", kb
 
 
 def _backfill_confirm(tid: int, ep_hint: int = 0) -> tuple[str, dict | None]:
@@ -269,6 +279,12 @@ def _backfill_confirm(tid: int, ep_hint: int = 0) -> tuple[str, dict | None]:
                    (tid,), one=True)
     if not row or row["status"] not in ("success", "failed") or row["kind"] != "share" or not row["message_id"]:
         return "该记录不可作为补全锚点（需为已转存的分享，含已失效的）", None
+    from ...pan115 import manager as pan_mgr
+    aid = pan_mgr.default_account_id()
+    ch = db.query("SELECT type FROM channels WHERE account_id=? AND name=? COLLATE NOCASE",
+                  (aid, row["channel"]), one=True)
+    if ch and ch["type"] == "userbot":
+        return "该频道为 Userbot 接入，暂不支持向前补全（仅网页轮询频道可翻页查找）", None
     from ...tg.episode_backfill import base_title, parse_episode
     base = base_title(row["title"] or "")
     season, ep = parse_episode(row["title"] or "")
@@ -281,7 +297,7 @@ def _backfill_confirm(tid: int, ep_hint: int = 0) -> tuple[str, dict | None]:
     kb = {"inline_keyboard": [[{"text": "✅ 确认补全", "callback_data": f"bfgo:{tid}:{ep}"}]]}
     rng = (f"S{season:02d} " if season is not None else "") + f"E01~E{ep - 1:02d}"
     return (f"向前补全：《{base}》\n"
-            f"频道：@{row['channel']}\n"
+            f"频道：@{row['channel']}（仅网页轮询频道支持补全）\n"
             f"当前已存：E{ep:02d}\n"
             f"将向前查找：{rng}（最多翻 50 页历史）\n"
             f"将优先消耗每日额度，完成后推送汇总。"), kb

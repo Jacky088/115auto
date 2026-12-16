@@ -1,12 +1,13 @@
 """向导、系统启停/自检、仪表盘与版本信息路由。"""
 import time
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 
 from ... import config, database as db
 from ...core import logstream
 from ...pan115 import client as pan, manager as pan_mgr
 from ..deps import require_user
+from ._common import _is_trusted_proxy
 
 router = APIRouter()
 
@@ -148,7 +149,7 @@ def system_state(_=Depends(require_user)):
 
 # ---------- dashboard ----------
 @router.get("/system/doctor")
-def system_doctor(_=Depends(require_user)):
+def system_doctor(request: Request = None, _=Depends(require_user)):
     """一键自检：只读诊断，输出可复制报告。
 
     安全约束：不返回 Cookie/Token/代理密码等任何凭据原文（只回布尔/掩码/计数），
@@ -189,6 +190,24 @@ def system_doctor(_=Depends(require_user)):
         probe.unlink()
         return "ok", f"数据目录可读写：{config.DATA_DIR}"
     run("data_dir", "数据目录读写", _data_dir)
+
+    # 2.5 反代 / Cloudflare 可信代理检查
+    def _proxy_trust():
+        if request is None:
+            return "ok", "当前请求未经过外部反代"
+        remote = request.client.host if request.client else ""
+        has_cf = bool(request.headers.get("cf-connecting-ip", "").strip())
+        has_xff = bool(request.headers.get("x-forwarded-for", "").strip())
+        if (has_cf or has_xff) and not _is_trusted_proxy(remote):
+            return (
+                "warn",
+                f"检测到请求经{'Cloudflare/' if has_cf else ''}反代转发（直连来源 {remote or '未知'} 未命中可信白名单），"
+                "若经本机 Nginx/Caddy 转发请在 .env 填写 TRUSTED_PROXIES=127.0.0.1,172.16.0.0/12",
+            )
+        if config.TRUST_CLOUDFLARE or config.TRUSTED_PROXIES:
+            return "ok", "可信代理白名单已配置（反代真实 IP 与 HTTPS Cookie 识别正常）"
+        return "ok", "直连访问模式（未配置反代白名单）"
+    run("proxy_trust", "反代与真实 IP", _proxy_trust)
 
     # 3. 磁盘空间
     def _disk():
@@ -237,7 +256,7 @@ def system_doctor(_=Depends(require_user)):
         if token and chat:
             return "ok", "Bot Token 与 Chat ID 均已配置"
         if token or chat:
-            return "warn", "Bot Token 与 Chat ID 只配置了其中一项，通知可能发送失败"
+            return "warn", "Bot Token 与 Chat ID 只配置了其中一项，Telegram 通知当前无法发送，请到「系统设置 → 消息通知」补全另一项"
         return "warn", "未配置 Telegram 通知（不影响转存，仅影响消息推送）"
     run("tg", "Telegram 通知", _tg)
 

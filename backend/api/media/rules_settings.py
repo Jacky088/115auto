@@ -295,6 +295,7 @@ def save_settings(body: MediaSettingsIn):
             "media_strm_openlist_url",
             "media_strm_openlist_mount",
             "media_strm_pan_root",
+            "media_openlist_fs_mount",
             "media_emby_url",
         )
         if k in data

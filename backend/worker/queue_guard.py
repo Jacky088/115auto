@@ -307,7 +307,7 @@ def _assert_still_running(job: dict):
 
 
 def _dedup_by_name(cid: int, title: str, snap: dict = None) -> str:
-    """同名去重：目标目录已存在同名内容时返回原因，否则空串。
+    """按文件名去重：目标目录已存在同名内容时返回原因，否则空串。
 
     不仅比对任务标题，还深层比对分享内的真实文件/文件夹名，
     彻底避免散装单文件（如 1.mp4）直接入库触发 115 自动重命名 (1) 冲突。
@@ -328,11 +328,11 @@ def _dedup_by_name(cid: int, title: str, snap: dict = None) -> str:
     title_raw = _norm_filename(title)
     if title_raw in names_raw:
         matched = names_raw[title_raw]
-        return f"目标目录已存在「{matched}」（同名去重），如需强制转存请在「系统设置」关闭「同名去重」后重试"
+        return f"目标目录已存在「{matched}」（文件名重复，触发同名去重），如需强制转存请在「系统设置 → 转存控制」关闭「按文件名去重」后重试"
     title_base = _norm_entry_name(title)
     if title_base and title_base in names_base:
         matched = names_base[title_base]
-        return f"目标目录已存在「{matched}」（同名去重），如需强制转存请在「系统设置」关闭「同名去重」后重试"
+        return f"目标目录已存在「{matched}」（文件名重复，触发同名去重），如需强制转存请在「系统设置 → 转存控制」关闭「按文件名去重」后重试"
 
     # 2. 分享内容深层条目与单文件名比对
     if snap and isinstance(snap, dict):
@@ -342,38 +342,47 @@ def _dedup_by_name(cid: int, title: str, snap: dict = None) -> str:
                 continue
             top_raw = _norm_filename(top)
             if top_raw in names_raw:
-                return f"目标目录已存在「{names_raw[top_raw]}」（同名去重），如需强制转存请在「系统设置」关闭「同名去重」后重试"
+                return f"目标目录已存在「{names_raw[top_raw]}」（文件名重复，触发同名去重），如需强制转存请在「系统设置 → 转存控制」关闭「按文件名去重」后重试"
             top_base = _norm_entry_name(top)
             if top_base and top_base in names_base:
-                return f"目标目录已存在「{names_base[top_base]}」（同名去重），如需强制转存请在「系统设置」关闭「同名去重」后重试"
+                return f"目标目录已存在「{names_base[top_base]}」（文件名重复，触发同名去重），如需强制转存请在「系统设置 → 转存控制」关闭「按文件名去重」后重试"
 
         # 2.2 散装文件真实文件名比对（对齐 1.mp4 等具体单文件）
         files = [f for f in (snap.get("files") or []) if f.get("fn")]
         if files:
+            ledger: dict[str, str] | None = None
+            ledger_loaded = False
             for f in files[:20]:
                 fn = f.get("fn")
                 if not fn:
                     continue
                 fn_raw = _norm_filename(fn)
                 if fn_raw in names_raw:
-                    return f"目标目录已存在「{names_raw[fn_raw]}」（同名去重），如需强制转存请在「系统设置」关闭「同名去重」后重试"
+                    return f"目标目录已存在「{names_raw[fn_raw]}」（文件名重复，触发同名去重），如需强制转存请在「系统设置 → 转存控制」关闭「按文件名去重」后重试"
                 fn_base = _norm_entry_name(fn)
                 if fn_base and fn_base in names_base:
                     if len(fn_base) > 3 or not fn_base.isdigit():
-                        return f"目标目录已存在「{names_base[fn_base]}」（同名去重），如需强制转存请在「系统设置」关闭「同名去重」后重试"
+                        return f"目标目录已存在「{names_base[fn_base]}」（文件名重复，触发同名去重），如需强制转存请在「系统设置 → 转存控制」关闭「按文件名去重」后重试"
                 if fn_base and len(fn_base) >= 5 and not re.fullmatch(r"(?:s?\d+)?(?:e|ep)?\d+", fn_base, re.I):
-                    try:
-                        from ..pan115 import manager as _pan_mgr
-                        _aid = _pan_mgr.resolve_account_id(None)
-                        rec_rows = db.query(
-                            "SELECT orig_name, dest_name FROM organized_records WHERE account_id=? AND undone=0 ORDER BY id DESC LIMIT 800",
-                            (_aid,),
-                        )
-                        for rr in rec_rows:
-                            if _norm_entry_name(rr["orig_name"]) == fn_base:
-                                return f"曾转存并整理为「{rr['dest_name']}」（账本去重），如需强制转存请关闭「同名去重」后重试"
-                    except Exception as e:
-                        logstream.warn("transfer", f"同名去重账本查询失败（本次跳过账本去重）: {e}")
+                    if not ledger_loaded:
+                        ledger_loaded = True
+                        try:
+                            from ..pan115 import manager as _pan_mgr
+                            _aid = _pan_mgr.resolve_account_id(None)
+                            rec_rows = db.query(
+                                "SELECT orig_name, dest_name FROM organized_records WHERE account_id=? AND undone=0 ORDER BY id DESC LIMIT 800",
+                                (_aid,),
+                            )
+                            ledger = {}
+                            for rr in rec_rows:
+                                orig_n = _norm_entry_name(rr["orig_name"])
+                                if orig_n and orig_n not in ledger:
+                                    ledger[orig_n] = rr["dest_name"]
+                        except Exception as e:
+                            ledger = None
+                            logstream.warn("transfer", f"同名去重账本查询失败（本次跳过账本去重）: {e}")
+                    if ledger and fn_base in ledger:
+                        return f"该文件此前已转存并整理为「{ledger[fn_base]}」（命中整理账本去重），如需重复转存请在「系统设置 → 转存控制」关闭「按文件名去重」后重试"
 
     return ""
 
@@ -422,6 +431,27 @@ def _archive_washed_version(job: dict):
         logstream.warn("transfer", f"洗版收尾失败（新版已成功，不影响任务状态）: {e}")
 
 
+def _verify_receive_delays() -> tuple[float, ...]:
+    """读取转存反查轮询间隔（秒），非法配置回退默认阶梯 (2, 5, 8)。"""
+    default = (2.0, 5.0, 8.0)
+    raw = db.get_setting("verify_receive_delays", list(default))
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        raw = [raw]
+    if not isinstance(raw, (list, tuple)) or not raw or len(raw) > 5:
+        return default
+    out: list[float] = []
+    for v in raw:
+        if isinstance(v, bool):
+            continue
+        try:
+            f = float(v)
+        except (TypeError, ValueError):
+            continue
+        if 0 <= f <= 60:
+            out.append(f)
+    return tuple(out) if out else default
+
+
 def _verify_receive(cid: int, snap: dict, found: dict | None = None) -> bool:
     """反查目标目录：抽查分享条目是否真实到达。
 
@@ -435,7 +465,7 @@ def _verify_receive(cid: int, snap: dict, found: dict | None = None) -> bool:
     names = list(dict.fromkeys(names))  # 去重：同一文件可能同时出现在文件列表与顶层条目里
     if not names:
         return True
-    delays = (2, 5, 8)
+    delays = _verify_receive_delays()
     wanted = {_norm_filename(n) for n in names if _norm_filename(n)}
     try:
         for i, delay in enumerate(delays):

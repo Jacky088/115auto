@@ -16,7 +16,7 @@ router = APIRouter()
 @router.post("/organize/preview")
 async def organize_preview(body: RuleIdsIn | None = None):
     if not await asyncio.to_thread(media_worker.is_system_running):
-        raise HTTPException(400, "系统处于停止状态，请先在顶栏点击「运行」后再预览")
+        raise HTTPException(400, "系统处于停止状态，请先在顶栏点击「开始运行」后再预览")
     if not await asyncio.to_thread(lambda: bool(db.get_setting("media_organize_enabled", False))):
         raise HTTPException(400, "「目录整理」功能总开关已关闭，请先在「策略与设置」中开启")
     from ...pan115 import manager as _pan_mgr
@@ -39,7 +39,7 @@ async def organize_preview(body: RuleIdsIn | None = None):
 async def organize_preview_start(body: RuleIdsIn | None = None):
     """异步预览：立即返回 job_id，轮询 /organize/preview/status 显示进度。"""
     if not await asyncio.to_thread(media_worker.is_system_running):
-        raise HTTPException(400, "系统处于停止状态，请先在顶栏点击「运行」后再预览")
+        raise HTTPException(400, "系统处于停止状态，请先在顶栏点击「开始运行」后再预览")
     if not await asyncio.to_thread(lambda: bool(db.get_setting("media_organize_enabled", False))):
         raise HTTPException(400, "「目录整理」功能总开关已关闭，请先在「策略与设置」中开启")
     from ...pan115 import manager as _pan_mgr
@@ -75,7 +75,7 @@ async def organize_preview_cancel(body: dict | None = None):
 @router.post("/organize/run")
 async def organize_run(body: RuleIdsIn | None = None):
     if not await asyncio.to_thread(media_worker.is_system_running):
-        raise HTTPException(400, "系统顶部运行开关已停止，请先启动系统后再运行目录整理")
+        raise HTTPException(400, "系统处于停止状态，请先在顶栏点击「开始运行」后再运行目录整理")
     if not await asyncio.to_thread(lambda: bool(db.get_setting("media_organize_enabled", False))):
         raise HTTPException(400, "「目录整理」功能总开关已关闭，请先在「策略与设置」中开启")
     from ...pan115 import manager as _pan_mgr
@@ -83,7 +83,7 @@ async def organize_run(body: RuleIdsIn | None = None):
     rules_cnt = (await asyncio.to_thread(
         db.query, "SELECT count(*) c FROM media_rules WHERE account_id=? AND enabled=1 AND organize_enabled=1", (aid,), one=True))["c"]
     if not rules_cnt:
-        raise HTTPException(400, "请先在「目录规则」中新增并启用至少一条整理规则")
+        raise HTTPException(400, "请先在「媒体中心 → 目录整理」中添加并启用至少一条整理规则")
 
     rids = body.rule_ids if body else None
     include_ids: list[str] | None = None
@@ -107,7 +107,7 @@ async def organize_run(body: RuleIdsIn | None = None):
 @router.post("/scrape/run")
 async def scrape_run(body: RuleIdsIn | None = None):
     if not await asyncio.to_thread(media_worker.is_system_running):
-        raise HTTPException(400, "系统顶部运行开关已停止，请先启动系统后再运行媒体刮削")
+        raise HTTPException(400, "系统处于停止状态，请先在顶栏点击「开始运行」后再运行媒体刮削")
     if not await asyncio.to_thread(lambda: bool(db.get_setting("media_scrape_enabled", False))):
         raise HTTPException(400, "「媒体刮削」功能总开关已关闭，请先在「策略与设置」中开启")
     if not str(await asyncio.to_thread(db.get_setting, "tmdb_api_key", "") or "").strip():
@@ -117,7 +117,7 @@ async def scrape_run(body: RuleIdsIn | None = None):
     rules_cnt = (await asyncio.to_thread(
         db.query, "SELECT count(*) c FROM media_rules WHERE account_id=? AND enabled=1 AND scrape_enabled=1", (aid,), one=True))["c"]
     if not rules_cnt:
-        raise HTTPException(400, "请先在「目录规则」中新增并启用至少一条刮削规则")
+        raise HTTPException(400, "请先在「媒体中心 → 媒体刮削」中添加并启用至少一条刮削规则")
 
     rids = body.rule_ids if body else None
     if transfer_gate.is_exclusive_busy(account_id=aid):
@@ -138,6 +138,6 @@ def stop_active_media():
     from ...pan115 import manager as _pan_mgr
     aid = _pan_mgr.resolve_account_id(None)
     if not transfer_gate.is_exclusive_busy(account_id=aid):
-        return {"ok": True, "msg": "当前无正在执行的整理或刮削任务"}
+        return {"ok": True, "msg": "当前无正在执行的目录整理任务"}
     transfer_gate.request_cancel(account_id=aid)
     return {"ok": True, "msg": "已发送安全中断信号：将在当前单个文件处理完成后立即停下并恢复主程序"}

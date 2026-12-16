@@ -149,7 +149,7 @@ def delete_rule(rule_id: int):
 async def preview(body: DedupePreviewIn | None = None):
     aid = pan_mgr.resolve_account_id(None)
     if not await asyncio.to_thread(dedupe_worker.is_system_running):
-        raise HTTPException(400, "系统处于停止状态，请先在顶栏点击「运行」后再预览")
+        raise HTTPException(400, "系统处于停止状态，请先在顶栏点击「开始运行」后再预览")
     if not await asyncio.to_thread(lambda: bool(db.get_setting("media_dedupe_enabled", False))):
         raise HTTPException(400, "「重复清理」功能总开关已关闭，请先在「策略与设置」中开启")
     rids = body.rule_ids if body else None
@@ -171,7 +171,7 @@ async def preview_start(body: DedupePreviewIn | None = None):
     """异步扫描预览：立即返回 job_id，前端轮询 /preview/status 显示进度。"""
     aid = pan_mgr.resolve_account_id(None)
     if not await asyncio.to_thread(dedupe_worker.is_system_running):
-        raise HTTPException(400, "系统处于停止状态，请先在顶栏点击「运行」后再预览")
+        raise HTTPException(400, "系统处于停止状态，请先在顶栏点击「开始运行」后再预览")
     if not await asyncio.to_thread(lambda: bool(db.get_setting("media_dedupe_enabled", False))):
         raise HTTPException(400, "「重复清理」功能总开关已关闭，请先在「策略与设置」中开启")
     rids = body.rule_ids if body else None
@@ -206,7 +206,7 @@ async def preview_cancel(body: dict | None = None):
 async def run(body: DedupeRunIn):
     aid = pan_mgr.resolve_account_id(None)
     if not await asyncio.to_thread(dedupe_worker.is_system_running):
-        raise HTTPException(400, "系统顶部运行开关已停止，请先启动系统后再执行重复清理")
+        raise HTTPException(400, "系统处于停止状态，请先在顶栏点击「开始运行」后再执行重复清理")
     if not await asyncio.to_thread(lambda: bool(db.get_setting("media_dedupe_enabled", False))):
         raise HTTPException(400, "「重复清理」功能总开关已关闭，请先在「策略与设置」中开启")
     gate = transfer_gate.for_account(aid)

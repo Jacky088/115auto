@@ -126,7 +126,7 @@ async def _execute_organize_inner(
     include_ids: list[str] | None = None,
 ) -> dict:
     if not is_system_running():
-        return {"ok": False, "msg": "系统处于停止状态，请先点击顶栏「运行」启动系统"}
+        return {"ok": False, "msg": "系统处于停止状态，请先在顶栏点击「开始运行」启动系统"}
     if not await asyncio.to_thread(lambda: bool(db.get_setting("media_organize_enabled", False))):
         return {"ok": False, "msg": "「目录整理」总开关已关闭，请先在「策略与设置」中开启"}
     cd = _mw().client.risk_cooldown_remaining(account_id=aid)
@@ -463,7 +463,8 @@ async def undo_organized(batch_id: str = "", record_id: int = 0, account_id: int
     from ...pan115 import manager as _pan_mgr
     aid = _pan_mgr.resolve_account_id(account_id)
     if transfer_gate.is_exclusive_busy(account_id=aid):
-        return {"ok": False, "msg": "当前正在执行整理或刮削，请待结束后再执行撤销"}
+        label = transfer_gate.get_active_mode_label(account_id=aid)
+        return {"ok": False, "msg": f"当前正在执行「{label}」，请待结束后再执行撤销"}
     if not record_id and not batch_id:
         return {"ok": False, "msg": "请指定需要撤销的记录 ID 或批次 ID"}
 

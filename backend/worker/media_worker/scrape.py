@@ -90,7 +90,7 @@ async def _execute_scrape_inner(
     trigger: str | None = None,
 ) -> dict:
     if not is_system_running():
-        return {"ok": False, "msg": "系统处于停止状态，请先点击顶栏「运行」启动系统"}
+        return {"ok": False, "msg": "系统处于停止状态，请先在顶栏点击「开始运行」启动系统"}
     if not await asyncio.to_thread(lambda: bool(db.get_setting("media_scrape_enabled", False))):
         return {"ok": False, "msg": "「媒体刮削」总开关已关闭，请先在「策略与设置」中开启"}
     cd = _mw().client.risk_cooldown_remaining(account_id=aid)

@@ -110,7 +110,7 @@ async def status() -> dict:
 
 
 async def test() -> dict:
-    """一键自检：连接 + 授权 + 逐个验证 Userbot 频道可见性（能否真正收到消息）。
+    """一键自检：连接 + 授权 + 逐个验证 Userbot 频道是否可访问（能解析到频道实体）。
 
     返回 {ok, me, channels: [{name, ok, title, err}], latency_ms, tested_at, err}；未连接时 ok=False。
     """
@@ -122,11 +122,13 @@ async def test() -> dict:
         if not (client.is_connected() and await client.is_user_authorized()):
             return {"ok": False, "err": "Userbot 已断开或登录失效，请重新登录", "tested_at": now_ts}
     except Exception as e:
-        return {"ok": False, "err": f"连接检查失败: {type(e).__name__}: {e}", "tested_at": now_ts}
+        logstream.warn("userbot", f"Userbot 连接检查异常: {logstream.exc(e)}")
+        return {"ok": False, "err": "连接 Telegram 失败，请检查网络或 TG 代理后重试", "tested_at": now_ts}
     try:
         me = await client.get_me()
     except Exception as e:
-        return {"ok": False, "err": f"获取账号信息失败: {type(e).__name__}: {e}", "tested_at": now_ts}
+        logstream.warn("userbot", f"获取 Userbot 账号信息异常: {logstream.exc(e)}")
+        return {"ok": False, "err": "获取 Telegram 账号信息失败，请检查网络或 TG 代理后重试", "tested_at": now_ts}
     who = getattr(me, "username", None) or getattr(me, "first_name", "") or ""
 
     rows = [dict(r) for r in await asyncio.to_thread(
@@ -147,8 +149,8 @@ async def test() -> dict:
             title = getattr(entity, "title", "") or name
         except Exception as e:
             ok_all = False
-            err = (f"无法访问（账号未加入该频道，或用户名/ID 填错？）"
-                   f"{type(e).__name__}: {str(e)[:120]}")
+            logstream.warn("userbot", f"Userbot 频道不可访问 @{name}: {logstream.exc(e)}")
+            err = "无法访问该频道（账号未加入该频道，或用户名/ID 填错？）"
         channels.append({"name": name, "ok": not err, "title": title, "err": err})
     latency = round((time.monotonic() - t0) * 1000)
     return {"ok": ok_all, "me": who, "channels": channels, "latency_ms": latency, "tested_at": now_ts}
@@ -165,13 +167,14 @@ async def check_channel(name: str) -> dict:
         if not (client.is_connected() and await client.is_user_authorized()):
             return {"ok": False, "title": "", "err": "Userbot 已断开或登录失效，请重新登录"}
     except Exception as e:
-        return {"ok": False, "title": "", "err": f"连接检查失败: {type(e).__name__}: {e}"}
+        logstream.warn("userbot", f"Userbot 连接检查异常: {logstream.exc(e)}")
+        return {"ok": False, "title": "", "err": "连接 Telegram 失败，请检查网络或 TG 代理后重试"}
     try:
         entity = await client.get_entity(_entity_ref(name))
     except Exception as e:
+        logstream.warn("userbot", f"Userbot 频道不可访问 @{name}: {logstream.exc(e)}")
         return {"ok": False, "title": "",
-                "err": (f"无法访问该频道（账号未加入该频道，或用户名/ID 填错？）"
-                        f"{type(e).__name__}: {str(e)[:120]}")}
+                "err": "无法访问该频道（账号未加入该频道，或用户名/ID 填错？）"}
     return {"ok": True, "title": getattr(entity, "title", "") or name, "err": ""}
 
 
@@ -253,9 +256,9 @@ async def login_submit(code: str) -> dict:
         except SessionPasswordNeededError:
             flow["needs_password"] = True
             return {"needs_password": True}
-        except (PhoneCodeExpiredError, SessionExpiredError) as e:
+        except (PhoneCodeExpiredError, SessionExpiredError):
             await _cleanup_flow()
-            raise RuntimeError(f"验证码已失效，请重新发送验证码（{type(e).__name__}）")
+            raise RuntimeError("验证码已失效，请重新发送验证码")
         except Exception:
             flow["code_tries"] = tries + 1
             raise

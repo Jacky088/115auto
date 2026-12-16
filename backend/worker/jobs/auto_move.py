@@ -1,4 +1,4 @@
-"""定时文件整理调度、只读预览、独占串行执行、台账撤销与后台循环。"""
+"""定时自动归档分流调度、只读预览、独占串行执行、台账撤销与后台循环。"""
 import asyncio
 import datetime
 import json
@@ -177,6 +177,7 @@ async def _execute_auto_move_inner(
     include_ids: list[str] | None = None,
 ) -> dict:
     global _last_auto_move_result
+    _t_start = time.monotonic()
 
     def _preflight_cfg():
         return (
@@ -186,7 +187,7 @@ async def _execute_auto_move_inner(
 
     is_running, am_enabled = await asyncio.to_thread(_preflight_cfg)
     if not is_running:
-        msg = "系统处于停止状态，自动整理取消执行"
+        msg = "系统处于停止状态，定时自动归档分流取消执行"
         logstream.warn("auto_move", msg)
         return {"ok": False, "msg": msg}
     if not am_enabled:
@@ -194,7 +195,7 @@ async def _execute_auto_move_inner(
         logstream.warn("auto_move", msg)
         return {"ok": False, "msg": msg}
     if trigger == "scheduled" and not await asyncio.to_thread(transfer_gate.is_in_schedule_window):
-        msg = "当前处于防风控静默时段外，定时自动归档分流暂停执行"
+        msg = "当前不在允许执行时段（防风控静默时段内），定时自动归档分流暂停执行"
         logstream.warn("auto_move", msg)
         return {"ok": False, "msg": msg}
 
@@ -364,7 +365,7 @@ async def _execute_auto_move_inner(
                         logstream.error("auto_move", f"⚠️ 检测到 115 风控限制信号，自动熔断停止后续移动操作: {err_str}")
                         await pan.run_pan_thread(
                             _jobs().notify,
-                            f"⚠️ 【115 风控拦截】自动整理文件时检测到 115 限制信号（{err_str[:100]}），已紧急熔断停止后续移动操作，请检查账号状态！"
+                            f"⚠️ 【115 风控拦截】定时自动归档分流时检测到 115 限制信号（{err_str[:100]}），已紧急熔断停止后续移动操作，请检查账号状态！"
                         )
                         break
 
@@ -382,11 +383,19 @@ async def _execute_auto_move_inner(
                     total_moved > 0 or trigger == "manual" or risk_aborted or amb_total > 0):
                 trig_desc = "手动排队执行" if trigger == "manual" else "定时计划执行"
                 now_str = time.strftime("%Y-%m-%d %H:%M:%S")
+                elapsed_sec = max(0, int(time.monotonic() - _t_start))
+                done_errors = [d for d in details if d.get("error")]
+                if risk_aborted:
+                    title = f"🛑 115 自动归档分流触发风控熔断（耗时 {elapsed_sec}s）"
+                elif done_errors or len(details) < len(rules):
+                    title = f"⚠️ 115 自动归档分流部分完成（耗时 {elapsed_sec}s）"
+                else:
+                    title = f"📁 115 自动归档分流完成（耗时 {elapsed_sec}s）"
                 lines = [
-                    "📁 115 自动归档分流完成",
+                    title,
                     f"• 触发方式：{trig_desc}",
                     f"• 完成时间：{now_str}",
-                    f"• 规则统计：共处理 {len(rules)} 条规则，成功移动 {total_moved} 个文件",
+                    f"• 规则统计：启用 {len(rules)} 条，实际执行 {len(details)} 条，成功移动 {total_moved} 个文件",
                 ]
                 if amb_total > 0:
                     lines.append(f"⚠️ 有 {amb_total} 个文件因两库同名且无集数标识未自动处理"
@@ -464,7 +473,7 @@ from .auto_move_ops import (  # noqa: E402, F401
 
 
 async def auto_move_loop():
-    """定时文件整理异步循环：按配置的间隔或固定时间点定期检查并排队执行移动规则。"""
+    """定时自动归档分流异步循环：按配置的间隔或固定时间点定期检查并排队执行移动规则。"""
     last_fixed_trigger_minute = ""
     pending_fixed_trigger = False
     window_warned = False
@@ -522,7 +531,7 @@ async def auto_move_loop():
                     continue
                 if not in_win:
                     if not window_warned:
-                        logstream.info("auto_move", "⏰ 当前处于防风控时段外，自动文件整理暂停触发，将在进入允许时段后自动执行")
+                        logstream.info("auto_move", "⏰ 当前不在允许执行时段（防风控静默时段内），定时自动归档分流暂停触发，将在进入允许时段后自动执行")
                         window_warned = True
                     continue
                 window_warned = False

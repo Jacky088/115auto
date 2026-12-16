@@ -311,7 +311,7 @@ CHANNEL_FNS = {
 
 # 渠道未配置时的提示文案（前端测试按钮直接展示，帮助用户补配置）
 CHANNEL_EMPTY_HINT = {
-    "tg": "未配置 TG Bot Token / Chat ID（「通知」区）",
+    "tg": "未配置 TG Bot Token / Chat ID（请到「系统设置 → 消息通知」配置）",
     "bark": "未填写 Bark 推送 URL（形如 https://api.day.app/你的key）",
     "pushplus": "未填写 PushPlus Token",
     "ntfy": "未填写 ntfy 主题 URL（形如 https://ntfy.sh/你的主题）",
@@ -375,7 +375,7 @@ def test_proxy(proxy: str) -> tuple[bool, str]:
         return False, f"代理可连通，但返回异常状态 {resp.status_code}"
     except Exception as e:
         return False, (f"无法通过该代理访问 Telegram（{type(e).__name__}）。"
-                       "请确认代理服务正在运行、地址端口正确、协议为 socks5:// 或 http://")
+                       "请确认代理服务正在运行、地址端口正确、协议为 http://、https://、socks5://、socks5h:// 或 socks4://")
 
 
 def send_test(token: str, chat_id: str) -> tuple[bool, str]:

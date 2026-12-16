@@ -34,11 +34,21 @@ def _is_trusted_proxy(host: str) -> bool:
 
 
 def _client_ip(request: Request) -> str:
-    """来源 IP：仅当直连来源是可信代理时才解析 X-Forwarded-For，
-    并从右往左取第一个非可信地址；否则用 socket 地址，防止伪造 XFF 绕过限速。"""
+    """来源 IP：仅当直连来源是可信代理时才解析 CF-Connecting-IP / X-Forwarded-For，
+    并从右往左取第一个非可信地址；否则用 socket 地址，防止伪造请求头绕过限速。"""
     remote = request.client.host if request.client else ""
+    if not _is_trusted_proxy(remote):
+        return remote
+    cf_ip = request.headers.get("cf-connecting-ip", "").strip()
+    if cf_ip:
+        try:
+            ip_address(cf_ip)
+            if not _is_trusted_proxy(cf_ip):
+                return cf_ip
+        except ValueError:
+            pass
     fwd = request.headers.get("x-forwarded-for", "")
-    if not fwd or not _is_trusted_proxy(remote):
+    if not fwd:
         return remote
     parts = [x.strip() for x in fwd.split(",") if x.strip()]
     for item in reversed(parts):
@@ -84,6 +94,34 @@ def _set_auth_cookie(response: Response, request: Request, token: str) -> None:
         httponly=True, samesite="strict", path="/",
         secure=secure_flag,
     )
+
+
+def _restore_password_from_request(request: Request) -> str:
+    """读取恢复凭据请求携带的当前登录密码（URL 编码头，避免密码进入 URL 查询串或日志）。"""
+    from urllib.parse import unquote
+
+    return unquote(str(request.headers.get("x-restore-password", "") or ""))
+
+
+def _check_restore_password(request: Request, password: str) -> None:
+    """恢复含凭据迁移包前校验当前登录密码并按来源 IP 限速（与导出凭据口径一致）。"""
+    ip = _client_ip(request)
+    if auth.login_throttled(ip):
+        raise HTTPException(429, "密码错误次数过多，请 1 分钟后再试", headers={"Retry-After": "60"})
+    stored_hash = str(db.get_setting("web_password_hash", "") or "")
+    if not password or not auth.verify_password(password, stored_hash):
+        auth.record_login_fail(ip)
+        raise HTTPException(400, "恢复含凭据与会话的迁移包前，必须输入正确的当前登录密码")
+
+
+def _issue_session_after_restore(response: Response, request: Request) -> str:
+    """恢复凭据后轮换 JWT 签名密钥并吊销旧 token，再为当前会话签发新 token。"""
+    auth.rotate_secret()
+    auth.revoke_all_tokens()
+    new_token = auth.make_token(_web_username())
+    _set_poster_cookie(response, request, new_token)
+    _set_auth_cookie(response, request, new_token)
+    return new_token
 
 
 def _like_escape(s: str) -> str:

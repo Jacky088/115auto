@@ -1,4 +1,4 @@
-"""定时文件整理只读预览与台账撤销子模块。"""
+"""定时自动归档分流只读预览与台账撤销子模块。"""
 from __future__ import annotations
 
 import asyncio
