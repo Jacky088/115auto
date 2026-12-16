@@ -139,10 +139,90 @@ docker compose --profile openlist up -d   # 启动内置 OpenList（数据目录
    - **Full (strict)**（推荐）：给 OpenList 配置 Cloudflare Origin Certificate 并开启 HTTPS 监听，回源全程加密；
    - 无论哪种模式都请开启 **Always Use HTTPS**，确保浏览器侧始终走 HTTPS。
 5. **缓存规则**：建议新增 Cache Rule，对 `ol.example.com` 的 `/api/*`、`/d/*` 设为 Bypass（`/d/` 返回的 302 默认不会被缓存，此规则用于避免以后误缓存）。
-6. **防火墙（重要）**：5244 对外暴露后，他人可直接访问 `http://VPS_IP:5244` 绕过 Cloudflare，务必在云厂商安全组中只放行 Cloudflare 回源 IP 段（官方公布的 IPv4/IPv6 列表）访问 5244。注意 **Docker 的端口映射会绕过 ufw 的 INPUT 规则**，需通过云安全组或 iptables 的 `DOCKER-USER` 链限制来源。
+6. **防火墙（重要）**：5244 对外暴露后，他人可直接访问 `http://VPS_IP:5244` 绕过 Cloudflare，必须只放行 Cloudflare 回源 IP 段访问 5244（**云安全组**或宿主机 **`DOCKER-USER` 链**，注意 Docker 端口映射会绕过 ufw 的 INPUT 规则）。完整规则与「自动拉取最新 Cloudflare 段」脚本见下方[防火墙配置](#防火墙只放行-cloudflare-回源-ip含自动更新脚本)。
 7. **面板填写**：在「媒体中心 → 策略与设置 → STRM 直链与 Emby 联动」中，将「OpenList 公网地址」填为 `https://ol.example.com`（不要带端口、`/d/` 或末尾斜杠），保存后到「媒体中心 → STRM 生成」点击「立即生成 / 重建 STRM」批量重写已有 `.strm`，再用「一键链路自检」确认 302 正常。
 8. **播放链路**：播放器请求 `https://ol.example.com/d/...`（443）→ Cloudflare 按 Origin Rule 回源 `VPS:5244` → OpenList 返回 302 到 115 CDN → 播放器直连 115 CDN 拉流；视频流量不经过 Cloudflare，也不暴露服务器 IP。自检第 2 步仍走容器内网 `http://openlist:5244` 探测，不受影响。
 9. **加固建议**：OpenList 管理员使用强密码并开启两步验证；可用 Cloudflare Access 保护整个子域并对 `/d/*` 设 Bypass 放行播放器；`/d/` 为免签直链，拿到 URL 即可播放，挂载前缀避免使用易猜名称，也不要外传 `.strm` 直链。
+
+#### 防火墙：只放行 Cloudflare 回源 IP（含自动更新脚本）
+
+> 说明：项目 `backend/config.py` 内置的 `_CLOUDFLARE_PROXIES` 只用于**应用层**判断可信代理（采信 `CF-Connecting-IP` / `X-Forwarded-Proto`，决定真实 IP、登录限速与 Secure Cookie），**不是防火墙名单**，也不会自动跟随 Cloudflare 官方更新；防火墙白名单请以官方实时列表为准。
+
+**Cloudflare 官方回源段（实时拉取，勿写死）**
+
+- IPv4：<https://www.cloudflare.com/ips-v4>（当前 15 个段）
+- IPv6：<https://www.cloudflare.com/ips-v6>（当前 7 个段）
+
+**方式一：云厂商安全组（推荐，最省心，不受 Docker 绕过 ufw 影响）**
+
+- 入站规则：协议 `TCP`、端口 `5244`、来源 = 上面两个 URL 中的全部 IPv4 与 IPv6 段，其余来源拒绝；
+- 若云平台支持「托管前缀列表 / Cloudflare 托管 IP 组」请直接引用，Cloudflare 调整段时会自动同步；否则手动更新（或定时用云厂商 CLI 同步）；
+- 注意别漏 IPv6 段（VPS 启用 IPv6 时 Cloudflare 可能走 v6 回源）。
+
+**方式二：宿主机 `ipset` + `DOCKER-USER`（没有安全组时使用）**
+
+Docker 映射端口走的是转发链，`ufw` 的 INPUT 规则拦不住；需在 `DOCKER-USER` 链按「先放行 Cloudflare 段、再拒绝其它来源」匹配。先安装依赖（Debian/Ubuntu）：
+
+```bash
+sudo apt-get install -y ipset curl
+```
+
+把下面脚本保存为 `/usr/local/sbin/cf-allow-5244.sh` 并 `chmod +x`，每次运行都会从官方端点拉取最新段并幂等重建规则（拉取失败或内容异常时保留旧规则，不影响现有访问）：
+
+```sh
+#!/bin/sh
+# /usr/local/sbin/cf-allow-5244.sh
+# 作用：5244 端口只允许 Cloudflare 官方回源段访问（Docker 端口映射需在 DOCKER-USER 链生效）
+set -eu
+
+TMP4=$(mktemp); TMP6=$(mktemp)
+trap 'rm -f "$TMP4" "$TMP6"' EXIT
+
+# 1) 从 Cloudflare 官方端点拉取最新 IPv4 / IPv6 回源段
+curl -fsSL --max-time 20 https://www.cloudflare.com/ips-v4 | tr -d '\r' > "$TMP4"
+curl -fsSL --max-time 20 https://www.cloudflare.com/ips-v6 | tr -d '\r' > "$TMP6"
+grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$' "$TMP4" || { echo "ips-v4 内容异常，放弃更新"; exit 1; }
+grep -Eq '^[0-9a-fA-F:]+/[0-9]+$' "$TMP6" || { echo "ips-v6 内容异常，放弃更新"; exit 1; }
+
+# 2) 刷新 ipset 集合（v4 / v6）
+ipset create cf4 hash:net -exist
+ipset create cf6 hash:net family inet6 -exist
+ipset flush cf4; ipset flush cf6
+while read -r net || [ -n "$net" ]; do [ -n "$net" ] && ipset add cf4 "$net" -exist; done < "$TMP4"
+while read -r net || [ -n "$net" ]; do [ -n "$net" ] && ipset add cf6 "$net" -exist; done < "$TMP6"
+
+# 3) 幂等重建 DOCKER-USER 规则：先放行 Cloudflare 段，再拒绝其它来源
+iptables -L DOCKER-USER -n >/dev/null 2>&1 || { echo "未找到 DOCKER-USER 链，请确认 Docker 已启动"; exit 1; }
+while iptables -C DOCKER-USER -p tcp --dport 5244 -j DROP 2>/dev/null; do iptables -D DOCKER-USER -p tcp --dport 5244 -j DROP; done
+while ip6tables -C DOCKER-USER -p tcp --dport 5244 -j DROP 2>/dev/null; do ip6tables -D DOCKER-USER -p tcp --dport 5244 -j DROP; done
+while iptables -C DOCKER-USER -p tcp --dport 5244 -m set --match-set cf4 src -j ACCEPT 2>/dev/null; do iptables -D DOCKER-USER -p tcp --dport 5244 -m set --match-set cf4 src -j ACCEPT; done
+while ip6tables -C DOCKER-USER -p tcp --dport 5244 -m set --match-set cf6 src -j ACCEPT 2>/dev/null; do ip6tables -D DOCKER-USER -p tcp --dport 5244 -m set --match-set cf6 src -j ACCEPT; done
+iptables  -I DOCKER-USER -p tcp --dport 5244 -j DROP
+iptables  -I DOCKER-USER -p tcp --dport 5244 -m set --match-set cf4 src -j ACCEPT
+ip6tables -I DOCKER-USER -p tcp --dport 5244 -j DROP
+ip6tables -I DOCKER-USER -p tcp --dport 5244 -m set --match-set cf6 src -j ACCEPT
+echo "[cf-allow-5244] 已更新：$(grep -c . "$TMP4") 个 IPv4 段 / $(grep -c . "$TMP6") 个 IPv6 段"
+```
+
+首次执行并设置每日自动刷新（iptables/ipset 规则重启后会丢失，需 `@reboot` 重放）：
+
+```bash
+sudo /usr/local/sbin/cf-allow-5244.sh
+sudo crontab -e
+# 写入以下两行：
+17 4 * * * /usr/local/sbin/cf-allow-5244.sh >> /var/log/cf-allow-5244.log 2>&1
+@reboot sleep 30 && /usr/local/sbin/cf-allow-5244.sh >> /var/log/cf-allow-5244.log 2>&1
+```
+
+验证（`ACCEPT` 必须排在 `DROP` 之前；规则只影响转发流量，不影响本机访问 `127.0.0.1:5244`）：
+
+```bash
+sudo iptables -L DOCKER-USER -n --line-numbers
+curl -m 5 http://VPS_IP:5244/ping       # 从外部机器执行：应超时/被拒
+curl -m 5 https://ol.example.com/ping   # 经 Cloudflare 访问：应正常返回
+```
+
+> 若 VPS 未启用 IPv6，可删去脚本中 `ip6tables` / `cf6` 相关行；使用 firewalld 或 nftables 原生后端的机器，`iptables-nft` 命令同样作用于 Docker 转发链，规则思路一致。
 
 ## 风险提示
 
