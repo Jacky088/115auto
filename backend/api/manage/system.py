@@ -204,6 +204,14 @@ def system_doctor(request: Request = None, _=Depends(require_user)):
                 f"检测到请求经{'Cloudflare/' if has_cf else ''}反代转发（直连来源 {remote or '未知'} 未命中可信白名单），"
                 "若经本机 Nginx/Caddy 转发请在 .env 填写 TRUSTED_PROXIES=127.0.0.1,172.16.0.0/12",
             )
+        # 默认放开直连便于首次测试；远程走明文 HTTP 时提醒尽快切换 HTTPS 反代并收紧监听范围
+        scheme = getattr(getattr(request, "url", None), "scheme", "") or ""
+        if scheme == "http" and remote not in ("127.0.0.1", "::1", "localhost"):
+            return (
+                "warn",
+                f"当前通过明文 HTTP 直连访问（来源 {remote or '未知'}）；测试完成后请配置 HTTPS 反向代理，"
+                "并在 .env 写入 PAN_BIND_IP=127.0.0.1 收紧暴露范围",
+            )
         if config.TRUST_CLOUDFLARE or config.TRUSTED_PROXIES:
             return "ok", "可信代理白名单已配置（反代真实 IP 与 HTTPS Cookie 识别正常）"
         return "ok", "直连访问模式（未配置反代白名单）"

@@ -9,9 +9,16 @@ set -e
 export HOME="/app/data/home"
 mkdir -p "$HOME" 2>/dev/null || true
 
-# 端口映射由 compose 的 PAN_BIND_IP 决定（默认仅绑定本机 127.0.0.1）：
-# 容器内始终监听 0.0.0.0 以兼容 bridge 映射，局域网直连或公网部署请通过 .env 的 PAN_BIND_IP 控制暴露范围
-echo "[entrypoint] 提示：容器内监听 0.0.0.0，实际暴露范围由 docker-compose 的 PAN_BIND_IP 决定（默认仅本机 127.0.0.1）；局域网直连请设 PAN_BIND_IP=0.0.0.0，公网部署请保持 127.0.0.1 并使用反向代理 + HTTPS"
+# 端口映射由 compose 的 PAN_BIND_IP 决定（默认 0.0.0.0，可直接用服务器IP:38080 访问）：
+# 容器内始终监听 0.0.0.0 以兼容 bridge 映射；配置 HTTPS 反代后请在 .env 设 PAN_BIND_IP=127.0.0.1。
+case "${PAN_BIND_IP:-0.0.0.0}" in
+    127.0.0.1|localhost|::1)
+        echo "[entrypoint] 当前仅监听本机回环（PAN_BIND_IP=${PAN_BIND_IP}），请通过本机反向代理或 SSH 隧道访问"
+        ;;
+    *)
+        echo "[entrypoint] 当前监听 ${PAN_BIND_IP:-0.0.0.0}，可直接通过 http://<服务器IP>:38080 访问（明文 HTTP）；公网使用请在测试完成后配置 HTTPS 反向代理，并在 .env 写入 PAN_BIND_IP=127.0.0.1 后执行 docker compose up -d 收紧暴露范围"
+        ;;
+esac
 
 if [ "$(id -u)" = "0" ]; then
     chown -R app:app /app/data 2>/dev/null || true

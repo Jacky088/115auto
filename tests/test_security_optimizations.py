@@ -151,3 +151,30 @@ def test_cloudflare_trusted_proxy_and_spoof_rejection(monkeypatch):
     assert _common._is_https(cf_req) is True
     # 非 CF 源仍不可伪造
     assert _common._client_ip(spoof) == "8.8.8.8"
+
+
+def test_doctor_warns_on_plain_http_direct_access(monkeypatch):
+    """默认放开直连便于测试：远程明文 HTTP 访问时自检提醒切换 HTTPS 反代并收紧监听。"""
+    from types import SimpleNamespace
+
+    from backend.api import manage
+    from backend.pan115 import client as pan
+
+    monkeypatch.setattr(pan, "check_login", lambda force=False: {"ok": True, "name": "tester"})
+    monkeypatch.setattr(pan, "space_info", lambda force=False: {"total": 100, "use": 10, "free": 90})
+
+    def _proxy_check(remote_ip: str, scheme: str):
+        req = SimpleNamespace(
+            client=SimpleNamespace(host=remote_ip),
+            headers={},
+            url=SimpleNamespace(scheme=scheme),
+        )
+        res = manage.system_doctor(req)
+        return next(c for c in res["checks"] if c["id"] == "proxy_trust")
+
+    remote_http = _proxy_check("203.0.113.9", "http")
+    assert remote_http["status"] == "warn"
+    assert "PAN_BIND_IP=127.0.0.1" in remote_http["detail"]
+    # 本机回环访问或已启用 HTTPS 时不告警
+    assert _proxy_check("127.0.0.1", "http")["status"] == "ok"
+    assert _proxy_check("203.0.113.9", "https")["status"] == "ok"

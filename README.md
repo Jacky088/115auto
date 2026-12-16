@@ -56,10 +56,10 @@ docker compose up -d --build
 cat data/initial_password.txt   # 登录后在右上角修改密码，文件会自动删除
 ```
 
-访问 `http://127.0.0.1:38080`（本机，compose 默认已仅监听 `127.0.0.1`）或你配置的反向代理域名，默认账号 `admin`。仅当需要局域网设备直连时，才在 `.env` 显式设置 `PAN_BIND_IP=0.0.0.0`（建议配合 HTTPS 反代）。修改前端源码后需先在 `web/` 重新构建再重建镜像（见文末开发命令）。
+访问 `http://服务器IP:38080`（compose 默认监听所有网卡，装好即可直连访问，方便首次测试与局域网使用）或你配置的反向代理域名，默认账号 `admin`。配置好 HTTPS 反代后，建议在 `.env` 写入 `PAN_BIND_IP=127.0.0.1`，把 38080 收紧为仅本机反代/SSH 隧道访问。修改前端源码后需先在 `web/` 重新构建再重建镜像（见文末开发命令）。
 
 > **公网安全建议**：
-> - 默认仅监听 `127.0.0.1`（反代或 SSH 隧道访问）；确需局域网直连时在 `.env` 显式写入 `PAN_BIND_IP=0.0.0.0`，避免无感知暴露到公网；
+> - compose 默认监听所有网卡（`0.0.0.0:38080`，方便首次安装直连测试）；**测试通过后请尽快配置 HTTPS 反向代理，并在 `.env` 写入 `PAN_BIND_IP=127.0.0.1` 收紧为本机回环**，或用云防火墙把 38080 的来源 IP 限制为可信地址；
 > - 公网务必套 Caddy/Nginx 自动 HTTPS，并在 `.env` 配置 `TRUSTED_PROXIES=127.0.0.1,172.16.0.0/12` 以保证登录限速（单 IP 5 次/分钟）准确；系统默认开启 `TRUST_CLOUDFLARE=1`（自动信任 Cloudflare 小黄云回源 IP 段，可设为 `0` 关闭）；
 > - 登录态为 HttpOnly Cookie，右上角「退出登录」会吊销全部已签发会话；
 > - 海外 VPS 扫码若遇 115 IP 风控，可在「账号管理」手动导入本机浏览器 Cookie。
@@ -74,6 +74,8 @@ cp -r data ../data.bak-$(date +%F)          # 建议先备份数据卷
 unzip -o 115autosave.zip -d . -x "data/*"   # 如手动改过 docker-compose.yml 请一并排除
 docker compose up -d --build
 ```
+
+> 升级不会改动你的 `.env` 与 `data/`。`PAN_BIND_IP` 未显式配置时默认监听所有网卡，升级后可直接用 `http://服务器IP:38080` 访问；配置反代后再改为 `PAN_BIND_IP=127.0.0.1` 即可。
 
 ## 移动端支持（PWA & Android）
 
