@@ -127,6 +127,23 @@ docker compose --profile openlist up -d   # 启动内置 OpenList（数据目录
 5. **迁移提示**：整机迁移包在勾选「包含凭据与 Session」时会包含 `credentials/openlist_admin.txt`，但不包含 OpenList 自身的存储配置目录 `openlist_data/`；迁移后如需沿用原 OpenList 服务，请同时迁移 `openlist_data/`，或在 OpenList 面板重新添加存储（重新添加后需回媒体中心重新选择映射并同步 STRM 前缀）。若未迁移 `openlist_data/`，OpenList 容器会重新生成随机管理员密码，请从容器日志读取新密码，并在 OpenList 服务卡片点击「更换」重填。
 6. **回滚**：关闭 OpenList 服务开关即可停止巡检与映射联动；如需彻底停止 OpenList 直链，请先在「媒体中心 → 策略与设置」的 STRM 卡片中关闭「STRM 生成」总开关并保存（或清空「OpenList 外网地址」与「OpenList 挂载路径」），此后不再生成新的 OpenList 直链。已生成的 `.strm` 文件不会自动删除，可手动清理；以上操作均无数据库结构变更。
 
+### 用 Cloudflare 小黄云隐藏源站 IP（Origin Rules 自定义回源端口）
+
+`.strm` 文件里写的是「OpenList 公网地址」，如果直接填 `http://服务器IP:5244`，任何能读到 `.strm` 的人都会拿到服务器 IP。推荐给 OpenList 单独配一个子域名（如 `ol.example.com`）走 Cloudflare 小黄云，并用 **Origin Rules 自定义回源端口** 直接回源 VPS:5244——VPS 本机无需再装 Nginx/Caddy 反代：
+
+1. **开放回源端口**：`.env` 设 `OPENLIST_BIND_IP=0.0.0.0`（或 VPS 公网 IP）、`OPENLIST_PORT=5244`，执行 `docker compose --profile openlist up -d`。
+2. **DNS**：为 `ol.example.com` 添加橙云（Proxied）A 记录指向 VPS IP。
+3. **Origin Rules**（Rules → Origin Rules → Create rule）：匹配 `Hostname equals ol.example.com`（或 `http.host eq "ol.example.com"`），**Destination Port** 填 `5244`。客户端仍访问 443，由 Cloudflare 回源到 `VPS:5244`（目标端口可填 1–65535 任意端口）；Host Header / DNS Record 保持默认即可（OpenList 不校验 Host）。
+4. **SSL/TLS 模式**（按源站 OpenList 是否启用 HTTPS 选择）：
+   - **Flexible**：OpenList 默认只有 HTTP，可直接连通；建议在 Configuration Rules 中仅给 `ol.example.com` 单独设 `SSL = Flexible`，主域保持 Full (strict)。⚠️ 此模式下 Cloudflare → VPS 段为明文，OpenList 后台密码与登录态在公网明文传输，仅建议测试期临时使用；
+   - **Full (strict)**（推荐）：给 OpenList 配置 Cloudflare Origin Certificate 并开启 HTTPS 监听，回源全程加密；
+   - 无论哪种模式都请开启 **Always Use HTTPS**，确保浏览器侧始终走 HTTPS。
+5. **缓存规则**：建议新增 Cache Rule，对 `ol.example.com` 的 `/api/*`、`/d/*` 设为 Bypass（`/d/` 返回的 302 默认不会被缓存，此规则用于避免以后误缓存）。
+6. **防火墙（重要）**：5244 对外暴露后，他人可直接访问 `http://VPS_IP:5244` 绕过 Cloudflare，务必在云厂商安全组中只放行 Cloudflare 回源 IP 段（官方公布的 IPv4/IPv6 列表）访问 5244。注意 **Docker 的端口映射会绕过 ufw 的 INPUT 规则**，需通过云安全组或 iptables 的 `DOCKER-USER` 链限制来源。
+7. **面板填写**：在「媒体中心 → 策略与设置 → STRM 直链与 Emby 联动」中，将「OpenList 公网地址」填为 `https://ol.example.com`（不要带端口、`/d/` 或末尾斜杠），保存后到「媒体中心 → STRM 生成」点击「立即生成 / 重建 STRM」批量重写已有 `.strm`，再用「一键链路自检」确认 302 正常。
+8. **播放链路**：播放器请求 `https://ol.example.com/d/...`（443）→ Cloudflare 按 Origin Rule 回源 `VPS:5244` → OpenList 返回 302 到 115 CDN → 播放器直连 115 CDN 拉流；视频流量不经过 Cloudflare，也不暴露服务器 IP。自检第 2 步仍走容器内网 `http://openlist:5244` 探测，不受影响。
+9. **加固建议**：OpenList 管理员使用强密码并开启两步验证；可用 Cloudflare Access 保护整个子域并对 `/d/*` 设 Bypass 放行播放器；`/d/` 为免签直链，拿到 URL 即可播放，挂载前缀避免使用易猜名称，也不要外传 `.strm` 直链。
+
 ## 风险提示
 
 - 115 转存基于 Cookie 与官方自用接口，虽已内置串行门闸、风控退避与每日限额，仍建议先用测试账号试跑。
