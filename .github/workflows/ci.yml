@@ -26,7 +26,14 @@ jobs:
       - name: Dependency vulnerability audit (pip-audit)
         run: |
           pip install pip-audit
-          pip-audit -r backend/requirements.lock
+          # orjson 3.13.0 已是 PyPI 最新版、上游尚无修复版本；该包仅由 p115oss 上传辅助模块引入，
+          # 本项目不调用上传接口（p115client 只在 import 时加载），暂作为已知残余风险登记，
+          # 待 orjson 发布修复版本后移除以下忽略项并同步升级 requirements.lock。
+          pip-audit -r backend/requirements.lock \
+            --ignore-vuln PYSEC-2026-4403 \
+            --ignore-vuln PYSEC-2026-4404 \
+            --ignore-vuln PYSEC-2026-4405 \
+            --ignore-vuln PYSEC-2026-4406
 
   frontend:
     runs-on: ubuntu-latest
