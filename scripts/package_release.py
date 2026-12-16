@@ -3,7 +3,7 @@
 严格排除：
 - data/ (运行时数据库，绝不能打入包中覆盖生产环境)
 - .git/ / .github/ / .venv/ / web/node_modules/ / web/dist/
-- __pycache__/ / .pytest_cache/ / .screenshots/ / scratch/ / htmlcov/
+- __pycache__/ / .pytest_cache/ / .screenshots/ / scratch/ / htmlcov/ / .workbuddy-ai/
 - *.pyc, *.log, *.bak, *.db, *.sqlite*, *.session*, *.key, *.zip, .env*
 - .coverage / .coverage.* （本地测试覆盖率产物，不随包分发）
 
@@ -41,6 +41,7 @@ EXCLUDE_DIRS = {
     "htmlcov",  # coverage html 报告（测试产物）
     "test-results",  # Playwright 运行痕迹（如 .last-run.json）
     "playwright-report",  # Playwright HTML 报告
+    ".workbuddy-ai",  # 本地助手会话工作记忆，不属于发行内容
 }
 
 EXCLUDE_EXTS = {
@@ -150,6 +151,7 @@ def build_zip(output_zip: Path = DEFAULT_OUTPUT_ZIP):
             n for n in names
             if (
                 n.startswith("data/")
+                or n.startswith(".workbuddy-ai/")
                 or n.startswith(".screenshots/")
                 or n.startswith(".git/")
                 or n.startswith(".venv/")

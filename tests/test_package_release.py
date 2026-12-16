@@ -39,6 +39,9 @@ def _make_fake_repo(tmp_path: Path) -> Path:
     (root / "web" / "test-results" / ".last-run.json").write_text('{"status":"passed"}\n', encoding="utf-8")
     (root / "web" / "playwright-report").mkdir(parents=True)
     (root / "web" / "playwright-report" / "index.html").write_text("<html></html>\n", encoding="utf-8")
+    # 本地助手会话工作记忆不得随发行包分发
+    (root / ".workbuddy-ai" / "memory").mkdir(parents=True)
+    (root / ".workbuddy-ai" / "memory" / "2026-12-16.md").write_text("local notes\n", encoding="utf-8")
     return root
 
 
@@ -64,3 +67,5 @@ def test_build_zip_writes_to_requested_path(tmp_path: Path, monkeypatch):
     assert "backend/static/index.html" in names
     # 测试产物不得入包
     assert not any("test-results" in n or "playwright-report" in n for n in names)
+    # 本地会话记忆不得入包
+    assert not any(n.startswith(".workbuddy-ai/") for n in names)
