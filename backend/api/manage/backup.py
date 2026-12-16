@@ -5,10 +5,15 @@ import time
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
-from ... import auth, database as db
+from ... import auth, config, database as db
 from ...core import logstream
 from ..deps import require_user
-from ._common import _client_ip, _set_auth_cookie, _set_poster_cookie, _web_username
+from ._common import (
+    _check_restore_password,
+    _client_ip,
+    _issue_session_after_restore,
+    _restore_password_from_request,
+)
 
 router = APIRouter()
 
@@ -26,18 +31,21 @@ def _format_backup_stats_text(stats: dict) -> str:
 
 
 _MAX_BACKUP_UPLOAD_BYTES = 64 * 1024 * 1024
+# JSON/GZ/ZIP 轻量备份整包入内存解析，限制并发上传数避免多请求同时占满内存
+_BACKUP_UPLOAD_SEM = asyncio.Semaphore(2)
 
 
 async def _read_backup_request(request: Request) -> dict:
     """从请求体解析备份（同时兼容 JSON 与 .json.gz / .zip 原始字节上传）。"""
     from urllib.parse import unquote
 
-    buf = bytearray()
-    async for chunk in request.stream():
-        buf.extend(chunk)
-        if len(buf) > _MAX_BACKUP_UPLOAD_BYTES:
-            raise HTTPException(413, "备份文件体积过大（上限 64 MB），整机迁移包请使用 .zip 迁移包通道")
-    raw = bytes(buf)
+    async with _BACKUP_UPLOAD_SEM:
+        buf = bytearray()
+        async for chunk in request.stream():
+            buf.extend(chunk)
+            if len(buf) > _MAX_BACKUP_UPLOAD_BYTES:
+                raise HTTPException(413, "备份文件体积过大（上限 64 MB），整机迁移包请使用 .zip 迁移包通道")
+        raw = bytes(buf)
     fname = unquote(request.headers.get("x-backup-filename", "") or "")
     try:
         return db.parse_backup_bytes(raw, filename=fname)
@@ -94,10 +102,9 @@ async def backup_import(_=Depends(require_user)):
 
 # ---------- 本地备份管理 (data/backups/) ----------
 def _local_backup_dir():
-    from pathlib import Path
-    from ... import config
     d = Path(config.DATA_DIR) / "backups"
     d.mkdir(parents=True, exist_ok=True)
+    config.secure_dir(d)
     return d.resolve()
 
 
@@ -375,6 +382,9 @@ async def backup_bundle_restore(
     import shutil
     from ...core import migration_bundle
 
+    if restore_credentials:
+        _check_restore_password(request, _restore_password_from_request(request))
+
     try:
         db.ensure_restore_idle_guard()
     except ValueError as e:
@@ -390,9 +400,7 @@ async def backup_bundle_restore(
         )
         out = {"ok": True, **res}
         if res.get("restored_credentials"):
-            new_token = auth.make_token(_web_username())
-            _set_poster_cookie(response, request, new_token)
-            _set_auth_cookie(response, request, new_token)
+            new_token = _issue_session_after_restore(response, request)
             out["token"] = new_token
         logstream.info(
             "system",

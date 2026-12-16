@@ -77,6 +77,8 @@ BACKUP_TABLES = (
 ACCOUNT_KEEP_SETTINGS = BACKUP_KEEP_SETTINGS | frozenset({
     "media_emby_api_key",
     "media_local_meta_dir",
+    "media_openlist_storage_id",
+    "media_openlist_fs_mount",
     "pan_name",
     "space_blocked",
     "space_blocked_reason",
@@ -206,7 +208,7 @@ def _restore_idle_checks_locked():
     media_running = _db()._conn.execute(
         "SELECT count(*) c FROM media_tasks WHERE status='running'").fetchone()["c"]
     if media_running:
-        raise ValueError("有正在执行的整理或刮削任务，请等待其结束后再恢复备份")
+        raise ValueError("有正在执行的互斥任务，请等待其结束后再恢复备份")
 
 
 def ensure_restore_idle_guard():

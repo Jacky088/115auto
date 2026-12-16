@@ -439,13 +439,32 @@ def test_webdav_export_credentials_requires_password_and_restore_rotates_token()
         )
         assert r_ok.status_code == 200
 
-    # 恢复含凭据的远端迁移包时签发新 Token
+    # 恢复含凭据的远端迁移包时：必须验证当前密码，成功后签发新 Token 并吊销旧 token
+    old_token = auth.make_token("admin")
     with patch("backend.core.webdav.WebDAVClient.download_file", return_value=1024), \
             patch("backend.core.migration_bundle.apply_migration_bundle", return_value={"restored_credentials": True, "summary": {}, "warnings": []}):
-        r_apply = tc.post("/api/backup/webdav/restore_apply", params={"filename": "autosave_migration_20261125_010000.zip"})
+        r_no_pw = tc.post(
+            "/api/backup/webdav/restore_apply",
+            params={"filename": "autosave_migration_20261125_010000.zip", "restore_credentials": "true"},
+        )
+        assert r_no_pw.status_code == 400
+        r_bad_pw = tc.post(
+            "/api/backup/webdav/restore_apply",
+            params={"filename": "autosave_migration_20261125_010000.zip", "restore_credentials": "true"},
+            headers={"X-Restore-Password": "WrongPassword!"},
+        )
+        assert r_bad_pw.status_code == 400
+        auth._fail_records.clear()
+        r_apply = tc.post(
+            "/api/backup/webdav/restore_apply",
+            params={"filename": "autosave_migration_20261125_010000.zip", "restore_credentials": "true"},
+            headers={"X-Restore-Password": "WebPass123!"},
+        )
         assert r_apply.status_code == 200
         body = r_apply.json()
         assert body["ok"] is True
         assert body.get("token")
+        assert auth.check_token(old_token) is None
+        assert auth.check_token(body["token"])
 
 

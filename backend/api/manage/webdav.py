@@ -11,10 +11,15 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
 from ... import auth, database as db
-from ...core import migration_bundle, webdav
+from ...core import logstream, migration_bundle, webdav
 from ...core.executors import run_ext_thread
 from ..deps import require_user
-from ._common import _client_ip, _set_auth_cookie, _set_poster_cookie, _web_username
+from ._common import (
+    _check_restore_password,
+    _client_ip,
+    _issue_session_after_restore,
+    _restore_password_from_request,
+)
 
 router = APIRouter(prefix="/backup/webdav")
 
@@ -30,37 +35,11 @@ def _safe_backup_filename(filename: str) -> str:
 
 def _validate_webdav_url(url: str) -> None:
     """校验 WebDAV 地址协议并拦截回环与链路本地元数据地址（含 DNS 解析校验，允许局域网 NAS）。"""
-    import ipaddress
-    import socket
-    from urllib.parse import urlparse
-
-    p = urlparse(str(url or "").strip())
-    if p.scheme.lower() not in ("http", "https") or not p.hostname:
-        raise HTTPException(400, "WebDAV 服务地址须为有效的 http:// 或 https:// URL")
-    host = p.hostname.strip().lower()
-    if host in ("localhost", "0.0.0.0") or host.endswith(".localhost"):
-        raise HTTPException(400, "WebDAV 服务地址不允许指向本机回环地址")
-
-    def _check_ip(ip_str: str) -> None:
-        ip = ipaddress.ip_address(ip_str)
-        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
-            ip = ip.ipv4_mapped
-        if ip.is_loopback or ip.is_link_local or ip.is_unspecified:
-            raise HTTPException(400, "WebDAV 服务地址不允许指向回环或链路本地元数据地址")
-
+    from ...core.url_safety import validate_outbound_http_url
     try:
-        _check_ip(host)
-    except ValueError:
-        try:
-            infos = socket.getaddrinfo(host, None)
-        except OSError:
-            return
-        for info in infos:
-            addr = info[4][0].split("%", 1)[0]
-            try:
-                _check_ip(addr)
-            except ValueError:
-                continue
+        validate_outbound_http_url(url, "WebDAV 服务地址")
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
 
 
 @router.get("/config")
@@ -234,9 +213,13 @@ async def export_to_webdav(request: Request, body: dict | None = None, _=Depends
         await asyncio.to_thread(db.set_setting, "webdav_last_backup_at", time.time())
         await asyncio.to_thread(db.set_setting, "webdav_last_backup_status", f"成功 ({res['filename']})")
         return res
+    except ValueError as e:
+        logstream.warn("system", f"整机备份上传 WebDAV 参数无效: {logstream.exc(e)}")
+        raise HTTPException(400, f"整机备份导出参数无效：{e}") from e
     except Exception as e:
-        await asyncio.to_thread(db.set_setting, "webdav_last_backup_status", f"失败: {str(e)[:100]}")
-        raise HTTPException(500, f"整机备份上传 WebDAV 失败: {str(e)[:200]}")
+        await asyncio.to_thread(db.set_setting, "webdav_last_backup_status", "失败: 上传过程异常（详情见网页日志）")
+        logstream.error("system", f"整机备份上传 WebDAV 失败: {logstream.exc(e)}")
+        raise HTTPException(500, "整机备份上传 WebDAV 失败，请检查 WebDAV 连接与配置（详情见网页日志）") from e
 
 
 @router.get("/list")
@@ -248,7 +231,8 @@ async def list_webdav_backups(_=Depends(require_user)):
     try:
         return await run_ext_thread(client.list_backups)
     except Exception as e:
-        raise HTTPException(502, f"读取 WebDAV 备份列表失败：{str(e)[:200]}") from e
+        logstream.error("system", f"读取 WebDAV 备份列表失败: {logstream.exc(e)}")
+        raise HTTPException(502, "读取 WebDAV 备份列表失败，请检查 WebDAV 连接与配置（详情见网页日志）") from e
 
 
 @router.post("/restore_preview")
@@ -277,6 +261,9 @@ async def restore_preview_from_webdav(
         return {"ok": True, "filename": fn, "preview": info}
     except ValueError as e:
         raise HTTPException(400, f"解析迁移包失败：{e}") from e
+    except Exception as e:
+        logstream.error("system", f"从 WebDAV 下载备份失败: {logstream.exc(e)}")
+        raise HTTPException(502, "从 WebDAV 下载备份失败，请检查网络连接与配置（详情见网页日志）") from e
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
 
@@ -292,6 +279,8 @@ async def restore_apply_from_webdav(
 ):
     """从 WebDAV 下载指定的备份文件并原子恢复到本地系统。"""
     fn = _safe_backup_filename(filename)
+    if restore_credentials:
+        _check_restore_password(request, _restore_password_from_request(request))
     client = webdav.create_configured_client()
     if not client:
         raise HTTPException(400, "尚未配置有效的 WebDAV 服务器")
@@ -313,13 +302,14 @@ async def restore_apply_from_webdav(
         )
         out = {"ok": True, **res}
         if res.get("restored_credentials"):
-            new_token = auth.make_token(_web_username())
-            _set_poster_cookie(response, request, new_token)
-            _set_auth_cookie(response, request, new_token)
+            new_token = _issue_session_after_restore(response, request)
             out["token"] = new_token
         return out
     except ValueError as e:
         raise HTTPException(400, f"恢复迁移包失败：{e}") from e
+    except Exception as e:
+        logstream.error("system", f"从 WebDAV 下载或恢复迁移包失败: {logstream.exc(e)}")
+        raise HTTPException(502, "从 WebDAV 下载或恢复迁移包失败，请检查网络连接与备份完整性（详情见网页日志）") from e
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
 
@@ -340,4 +330,5 @@ async def delete_backup_file(
         await run_ext_thread(client.delete_file, fn)
         return {"ok": True, "message": f"备份文件 {fn} 已成功删除"}
     except Exception as e:
-        raise HTTPException(500, f"删除 WebDAV 备份文件失败: {str(e)[:100]}")
+        logstream.error("system", f"删除 WebDAV 备份文件失败: {logstream.exc(e)}")
+        raise HTTPException(500, "删除 WebDAV 备份文件失败，请检查 WebDAV 连接与配置（详情见网页日志）") from e

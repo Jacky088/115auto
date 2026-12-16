@@ -538,11 +538,31 @@ def test_plan_b_migration_bundle_export_preview_and_restore(tmp_path):
         task_row = db.query("SELECT local_meta_dir FROM media_tasks WHERE file_id='bundle_f1'", one=True)
         assert Path(task_row["local_meta_dir"]).resolve() == remapped_dir
 
-        # 6b. restore_credentials=true：完整替换凭据与 secret.key，并返回可用新 JWT Token
-        r_with_cred = client.post(
+        # 6b. restore_credentials=true：必须验证当前登录密码（缺失/错误均 400）
+        r_no_pw = client.post(
             "/api/backup/bundle/restore?restore_credentials=true&restore_meta=true",
             content=full_zip,
             headers={**tgt_headers, "Content-Type": "application/octet-stream"},
+        )
+        assert r_no_pw.status_code == 400
+        r_bad_pw = client.post(
+            "/api/backup/bundle/restore?restore_credentials=true&restore_meta=true",
+            content=full_zip,
+            headers={**tgt_headers, "Content-Type": "application/octet-stream", "X-Restore-Password": "WrongPassword!"},
+        )
+        assert r_bad_pw.status_code == 400
+        auth._fail_records.clear()
+
+        # 6c. restore_credentials=true：校验通过后替换凭据与密码，并轮换密钥/吊销旧会话
+        old_token = tgt_headers["Authorization"].split(" ", 1)[1]
+        r_with_cred = client.post(
+            "/api/backup/bundle/restore?restore_credentials=true&restore_meta=true",
+            content=full_zip,
+            headers={
+                **tgt_headers,
+                "Content-Type": "application/octet-stream",
+                "X-Restore-Password": "TgtPass999!",
+            },
         )
         assert r_with_cred.status_code == 200, r_with_cred.text
         res_wc = r_with_cred.json()
@@ -551,6 +571,10 @@ def test_plan_b_migration_bundle_export_preview_and_restore(tmp_path):
         assert cred_files["115_cookie.txt"].read_text(encoding="utf-8") == "UID=src_115;CID=c1"
         assert cred_files["tg_session.session"].read_bytes() == b"SRC_TG_SESSION_BIN"
         assert auth.verify_password("SrcPass123!", db.get_setting("web_password_hash"))
+        # 恢复凭据后必须轮换签名密钥并吊销恢复前的旧 token
+        rotated_secret = cred_files["secret.key"].read_text(encoding="utf-8")
+        assert rotated_secret not in ("src_secret_key_00001111222233334455", "tgt_secret_key_99998888777766665544")
+        assert auth.check_token(old_token) is None
         # 使用响应签发的新 token 可立即访问受保护接口
         r_auth_check = client.get("/api/settings", headers={"Authorization": f"Bearer {res_wc['token']}"})
         assert r_auth_check.status_code == 200
@@ -594,6 +618,55 @@ def test_plan_b_migration_bundle_export_preview_and_restore(tmp_path):
         db.set_setting("running", False)
         db.execute("DELETE FROM media_tasks")
         db.execute("DELETE FROM logs WHERE message='noise'")
+
+
+def test_tg_bot_bind_code_and_private_only_backup():
+    """管理员绑定码显式绑定、/backup 仅限私聊，以及群通知配置下的私聊入口规则。"""
+    token = auth.make_token("admin")
+    headers = {"Authorization": f"Bearer {token}"}
+    saved_admin = db.get_setting("tg_admin_id", "")
+    from backend.worker.bot import bind_flow
+
+    bind_flow.clear_bind_code()
+    try:
+        db.set_setting("tg_admin_id", "")
+        r = client.post("/api/settings/tg_bind_code", headers=headers)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        code = body["code"]
+        assert code and body["expires_in"] == 600
+
+        # /bind 仅私聊可用；错误码不绑定；正确码一次性消费并绑定管理员
+        group_msg = {"chat": {"id": -1001, "type": "group"}, "from": {"id": 42}}
+        assert "仅支持" in bot_commands.handle_bind_command(f"/bind {code}", group_msg)
+        priv_msg = {"chat": {"id": 777, "type": "private"}, "from": {"id": 42}}
+        assert "不正确" in bot_commands.handle_bind_command("/bind wrong-code", priv_msg)
+        assert not db.get_setting("tg_admin_id", "")
+        reply = bot_commands.handle_bind_command(f"/bind {code}", priv_msg)
+        assert "绑定成功" in reply
+        assert db.get_setting("tg_admin_id") == "777:42"
+        assert "不存在或已过期" in bot_commands.handle_bind_command(f"/bind {code}", priv_msg)
+
+        settings = client.get("/api/settings", headers=headers).json()
+        assert settings["tg_admin_bound"] is True
+        assert code not in json.dumps(settings, ensure_ascii=False)
+
+        # /backup 仅限私聊，群聊拒绝
+        allowed_group, hint_group = bot_commands._backup_allowed({"chat": {"type": "group"}})
+        assert allowed_group is False and "私聊" in hint_group
+        assert bot_commands._backup_allowed({"chat": {"type": "supergroup"}})[0] is False
+        assert bot_commands._backup_allowed({"chat": {"type": "private"}})[0] is True
+
+        # 通知目标为群聊时，管理员私聊仅放行备份/恢复流程
+        dm = {"chat": {"id": 777, "type": "private"}, "from": {"id": 42}}
+        assert bot_commands._private_flow_allowed(dm, "/backup") is True
+        assert bot_commands._private_flow_allowed(dm, "/restore confirm") is True
+        assert bot_commands._private_flow_allowed({**dm, "document": {"file_id": "x"}}, "") is True
+        assert bot_commands._private_flow_allowed(dm, "/status") is False
+        assert bot_commands._private_flow_allowed({**dm, "chat": {"id": -1001, "type": "group"}}, "/backup") is False
+    finally:
+        bind_flow.clear_bind_code()
+        db.set_setting("tg_admin_id", saved_admin)
 
 
 def test_auto_backup_channels_loop_dispatch(tmp_path):

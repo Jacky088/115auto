@@ -249,13 +249,15 @@ class WebDAVClient:
             except httpx.TimeoutException:
                 return {"ok": False, "message": "连接超时（>30s）：请检查网络连通性或代理配置"}
             except Exception as e:
-                return {"ok": False, "message": f"连接错误: {str(e)[:150]}"}
+                logger.warning("WebDAV 连接探测异常: %s", e)
+                return {"ok": False, "message": "连接失败：请检查 WebDAV 地址、网络或证书配置"}
 
             # 2. 检查或自动创建备份子目录
             try:
                 self.ensure_dir(self.root_dir)
             except Exception as e:
-                return {"ok": False, "message": f"备份目录创建失败: {str(e)[:150]}"}
+                logger.warning("WebDAV 备份目录创建失败: %s", e)
+                return {"ok": False, "message": "备份目录创建失败，请检查账号写入权限或远端路径配置"}
 
             # 3. 探针文件写入测试（PUT）
             probe_path = f"{self.root_dir}/{_PROBE_FILE}"
@@ -266,7 +268,8 @@ class WebDAVClient:
                 if put_res.status_code not in (200, 201, 204):
                     return {"ok": False, "message": f"写入测试失败（HTTP {put_res.status_code}）：目录可能为只读或权限不足"}
             except Exception as e:
-                return {"ok": False, "message": f"写入测试异常: {str(e)[:150]}"}
+                logger.warning("WebDAV 探针文件写入异常: %s", e)
+                return {"ok": False, "message": "写入测试异常：请检查远端目录写入权限与网络连接"}
 
             # 4. 探针文件清理（DELETE）
             try:
@@ -323,7 +326,7 @@ class WebDAVClient:
                     },
                 )
             if resp.status_code not in (200, 201, 204):
-                raise RuntimeError(f"WebDAV 上传失败（HTTP {resp.status_code}）: {resp.text[:200]}")
+                raise RuntimeError(f"WebDAV 上传失败（HTTP {resp.status_code}）")
         elapsed = round(time.monotonic() - t0, 2)
         return {
             "ok": True,
@@ -420,7 +423,7 @@ class WebDAVClient:
             raise
         except Exception as e:
             logger.error("WebDAV 列取目录失败: %s", e)
-            raise RuntimeError(f"连接 WebDAV 失败：{str(e)[:150]}") from e
+            raise RuntimeError("连接 WebDAV 失败：请检查服务地址、网络或证书配置（详情见日志）") from e
 
         items: list[dict[str, Any]] = []
         seen_paths: set[str] = set()

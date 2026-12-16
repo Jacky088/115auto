@@ -5,6 +5,7 @@ import asyncio
 import json
 import os
 import re
+import secrets
 import shutil
 import sqlite3
 import tempfile
@@ -13,6 +14,18 @@ import zipfile
 from pathlib import Path, PurePosixPath
 
 from .. import auth, config, database as db
+from . import logstream
+from .migration_restore import (
+    backup_live_db,
+    cleanup_temp_files,
+    commit_staged_files,
+    discard_backups,
+    move_stale_files,
+    rollback_file_records,
+    rollback_live_db,
+    stage_cred_files,
+    stage_meta_files,
+)
 
 BUNDLE_FORMAT = "autosave115-migration-bundle"
 BUNDLE_VERSION = 1
@@ -72,6 +85,7 @@ def _credential_file_map() -> dict[str, Path]:
     cmap: dict[str, Path] = {
         "115_cookie.txt": config.COOKIE_FILE,
         "secret.key": config.SECRET_FILE,
+        "openlist_admin.txt": config.OPENLIST_ADMIN_FILE,
         "initial_password.txt": auth.INITIAL_PASSWORD_FILE,
         "tg_session.session": config.TG_SESSION_FILE.with_name(config.TG_SESSION_FILE.name + ".session"),
         "tg_session.session-journal": config.TG_SESSION_FILE.with_name(config.TG_SESSION_FILE.name + ".session-journal"),
@@ -487,9 +501,15 @@ async def apply_migration_bundle(
     restore_credentials: bool = True,
     restore_meta: bool = True,
 ) -> dict:
-    """校验证件与包结构 → 可选断开旧会话 → 提取本地元数据 → 原子替换库并刷新内存状态。"""
+    """校验证件与包结构 → 预暂存文件并生成回滚快照 → 原子提交库与文件并刷新内存状态。"""
     db.ensure_restore_idle_guard()
     stage_dir = Path(tempfile.mkdtemp(prefix="stage_", dir=str(zip_path.parent)))
+    token = secrets.token_hex(6)
+    cred_staged: list[tuple[Path, Path]] = []
+    meta_staged: list[tuple[Path, Path]] = []
+    file_records: list[tuple[Path, Path | None]] = []
+    restored_cred_files: list[str] = []
+    rollback_db_path = stage_dir / "rollback.db"
     try:
         info = await asyncio.to_thread(inspect_migration_bundle, zip_path, stage_dir)
 
@@ -505,102 +525,63 @@ async def apply_migration_bundle(
 
         target_meta_root = resolve_active_meta_root()
         meta_files_restored = 0
+
+        # 先把包内文件完整解压暂存，失败时不触碰现有文件与数据库
         if will_restore_meta:
-            def _extract_meta() -> int:
-                target_meta_root.mkdir(parents=True, exist_ok=True)
-                resolved_root = target_meta_root.resolve()
-                cnt = 0
-                total_meta_written = 0
-                with zipfile.ZipFile(zip_path, "r") as zf:
-                    for zinfo in zf.infolist():
-                        if zinfo.is_dir():
-                            continue
-                        p = _validate_zip_member_path(zinfo.filename)
-                        if len(p.parts) < 2 or p.parts[0] != "media_meta":
-                            continue
-                        rel_parts = p.parts[1:]
-                        dest = (resolved_root / Path(*rel_parts)).resolve()
-                        if dest == resolved_root or not dest.is_relative_to(resolved_root):
-                            raise ValueError(f"元数据目标路径越界：{zinfo.filename}")
-                        tmp_dest = dest.with_name(f".restore_tmp_{dest.name}")
-                        written = _copy_zip_entry_limited(zf, zinfo, tmp_dest, 128 * 1024 * 1024)
-                        total_meta_written += written
-                        if total_meta_written > MAX_BUNDLE_UNCOMPRESSED_BYTES:
-                            tmp_dest.unlink(missing_ok=True)
-                            raise ValueError("解压本地元数据总体积超出安全上限")
-                        tmp_dest.replace(dest)
-                        cnt += 1
-                return cnt
+            meta_files_restored, meta_staged = await asyncio.to_thread(
+                stage_meta_files, zip_path, target_meta_root, token
+            )
+        if will_restore_creds:
+            cred_staged, stale_paths, restored_cred_files = await asyncio.to_thread(
+                stage_cred_files, zip_path, token
+            )
 
-            meta_files_restored = await asyncio.to_thread(_extract_meta)
+        # 生成当前运行库快照，供后续任一步失败时回滚
+        await asyncio.to_thread(backup_live_db, rollback_db_path)
 
-        counts = await asyncio.to_thread(
-            db.restore_db_snapshot,
-            info["staged_db"],
-            will_restore_creds,
-            info["source_meta_root"],
-            target_meta_root if will_restore_meta else None,
-            remap_meta_path,
-        )
+        db_touched = False
+        try:
+            if will_restore_creds:
+                move_stale_files(stale_paths, token, file_records)
+                commit_staged_files(cred_staged, token, file_records, secure=True)
+            if will_restore_meta:
+                commit_staged_files(meta_staged, token, file_records, secure=False)
+
+            db_touched = True
+            counts = await asyncio.to_thread(
+                db.restore_db_snapshot,
+                info["staged_db"],
+                will_restore_creds,
+                info["source_meta_root"],
+                target_meta_root if will_restore_meta else None,
+                remap_meta_path,
+            )
+
+            if will_restore_creds:
+                auth.clear_secret_cache()
+                for acc_row in (await asyncio.to_thread(db.list_accounts, False)):
+                    aid_r = int(acc_row["id"])
+                    expected_path = str(pan_mgr.get_cookie_path(aid_r))
+                    if str(acc_row.get("cookie_file") or "") != expected_path:
+                        await asyncio.to_thread(
+                            db.execute,
+                            "UPDATE accounts SET cookie_file=? WHERE id=?",
+                            (expected_path, aid_r),
+                        )
+        except Exception as e:
+            logstream.error("system", f"迁移包恢复失败，正在自动回滚: {logstream.exc(e)}")
+            if db_touched:
+                try:
+                    rollback_live_db(rollback_db_path)
+                except Exception as re:
+                    logstream.error("system", f"迁移包恢复数据库回滚失败: {logstream.exc(re)}")
+            rollback_file_records(file_records)
+            raise
+        discard_backups(file_records)
+        file_records.clear()
     finally:
+        cleanup_temp_files([tmp for tmp, _ in cred_staged] + [tmp for tmp, _ in meta_staged])
         shutil.rmtree(stage_dir, ignore_errors=True)
-
-    restored_cred_files: list[str] = []
-    if will_restore_creds:
-        def _extract_creds() -> list[str]:
-            cmap = _credential_file_map()
-            written_names: list[str] = []
-            with zipfile.ZipFile(zip_path, "r") as zf:
-                in_zip = {
-                    PurePosixPath(zinfo.filename).parts[1]: zinfo
-                    for zinfo in zf.infolist()
-                    if not zinfo.is_dir()
-                    and len(_validate_zip_member_path(zinfo.filename).parts) == 2
-                    and PurePosixPath(zinfo.filename).parts[0] == "credentials"
-                }
-                for cname, dest in cmap.items():
-                    if cname in in_zip:
-                        tmp_dest = dest.with_name(f".restore_tmp_{dest.name}")
-                        _copy_zip_entry_limited(zf, in_zip[cname], tmp_dest, 64 * 1024 * 1024)
-                        config.secure_file(tmp_dest)
-                        tmp_dest.replace(dest)
-                        config.secure_file(dest)
-                        written_names.append(cname)
-                    elif cname in ("115_cookie.txt", "tg_session.session", "tg_session.session-journal", "initial_password.txt"):
-                        # 同步清理旧实例残余会话/日志/初始密码文件，防止新旧状态混用
-                        try:
-                            dest.unlink(missing_ok=True)
-                        except OSError:
-                            pass
-                cookies_dir = config.DATA_DIR / "cookies"
-                if cookies_dir.exists() and cookies_dir.is_dir():
-                    for stale in cookies_dir.glob("account_*.txt"):
-                        if f"cookie_{stale.name}" not in in_zip:
-                            try:
-                                stale.unlink(missing_ok=True)
-                            except OSError:
-                                pass
-                for cname, zinfo in in_zip.items():
-                    if not re.fullmatch(r"cookie_account_\d+\.txt", cname):
-                        continue
-                    fname = cname[len("cookie_"):]
-                    cookies_dir.mkdir(parents=True, exist_ok=True)
-                    dest = cookies_dir / fname
-                    tmp_dest = dest.with_name(f".restore_tmp_{fname}")
-                    _copy_zip_entry_limited(zf, zinfo, tmp_dest, 64 * 1024 * 1024)
-                    config.secure_file(tmp_dest)
-                    tmp_dest.replace(dest)
-                    config.secure_file(dest)
-                    written_names.append(cname)
-            return written_names
-
-        restored_cred_files = await asyncio.to_thread(_extract_creds)
-        auth.clear_secret_cache()
-        for acc_row in (await asyncio.to_thread(db.list_accounts, False)):
-            aid_r = int(acc_row["id"])
-            expected_path = str(pan_mgr.get_cookie_path(aid_r))
-            if str(acc_row.get("cookie_file") or "") != expected_path:
-                await asyncio.to_thread(db.execute, "UPDATE accounts SET cookie_file=? WHERE id=?", (expected_path, aid_r))
 
     classifier._cache = ([], 0.0)
     filters.invalidate()
