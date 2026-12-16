@@ -29,7 +29,7 @@
             <b class="bm-value">{{ bundleEst.credentials_count }} 项</b>
           </div>
         </div>
-        <div v-else class="tip">点击刷新获取当前数据与本地海报体积估算</div>
+        <div v-else class="tip">进入页面自动估算，可点击「刷新估算」更新</div>
         <div v-if="bundleEst?.meta_root" class="tip bundle-meta-root">
           当前本地元数据目录：<code>{{ bundleEst.meta_root }}</code>
         </div>
@@ -43,7 +43,7 @@
             <el-radio-button value="local">本地下载（.zip）</el-radio-button>
             <el-tooltip
               :disabled="davReady"
-              content="WebDAV 尚未配置或测试未通过，请先在右侧配置"
+              content="WebDAV 尚未配置或测试未通过，请先配置 WebDAV 并测试通过"
               placement="top"
             >
               <el-radio-button value="webdav" :disabled="!davReady">WebDAV 云端</el-radio-button>
@@ -71,7 +71,7 @@
           </label>
           <label class="bundle-check">
             <el-switch v-model="f.bundle_include_credentials" @change="emit('dirty')" />
-            <span>包含凭据与 Session（115 Cookie / TG Session / 密钥 / 登录密码，导出需验证密码）</span>
+            <span>包含凭据与 Session（115 Cookie / TG Session / 加密密钥 / 登录密码 / OpenList 管理员凭据，导出需验证密码）</span>
           </label>
         </div>
         <div class="range-row" style="margin-top: 2px">
@@ -102,7 +102,6 @@
             <template v-if="f.bundle_slim_db && bundleEst.slim_db_bytes && bundleEst.slim_db_bytes < bundleEst.db_bytes">
               （已瘦身节省约 {{ fmtSize(bundleEst.db_bytes - bundleEst.slim_db_bytes) }}）
             </template>
-            （ZIP 下载时流式生成，不占额外内存）
           </span>
         </div>
         <div v-if="f.bundle_include_credentials" class="tip warn-text">
@@ -118,7 +117,7 @@
             <el-radio-button value="local">本地迁移包</el-radio-button>
             <el-tooltip
               :disabled="davReady"
-              content="WebDAV 尚未配置或测试未通过，请先在右侧配置"
+              content="WebDAV 尚未配置或测试未通过，请先配置 WebDAV 并测试通过"
               placement="top"
             >
               <el-radio-button value="webdav" :disabled="!davReady">WebDAV 云端</el-radio-button>
@@ -163,7 +162,7 @@
         <div class="bundle-switch-group">
           <label class="bundle-check">
             <el-switch v-model="f.bundle_restore_credentials" @change="emit('dirty')" />
-            <span>覆盖恢复凭据与 Session（仅在压缩包内含凭据时生效；关闭则保留本机密码与登录态）</span>
+            <span>覆盖恢复凭据与 Session（开启后恢复前需输入当前登录密码，不判断包内是否含凭据；关闭则保留本机密码与登录态）</span>
           </label>
           <label class="bundle-check">
             <el-switch v-model="f.bundle_restore_meta" @change="emit('dirty')" />
@@ -175,7 +174,7 @@
           <el-progress :percentage="bundleProgress" :stroke-width="14" />
         </div>
         <div class="tip">
-          支持最大 <b>2 GB</b> 迁移包（导入前请先在顶栏点「停止运行」）；恢复后系统保持停止，若还原了密钥将自动刷新登录态。
+          支持最大 <b>2 GB</b> 迁移包（导入前请先在顶栏点「停止运行」）；恢复后系统保持停止，当前页面会自动续签保持登录，恢复前签发的其他登录会话将失效，其他设备需重新登录。
         </div>
       </div>
     </el-form-item>
@@ -247,7 +246,7 @@ const exportBundle = async () => {
   try {
     if (props.f.bundle_include_credentials) {
       const res = await ElMessageBox.prompt(
-        '迁移包将包含 115 Cookie、TG Session、加密密钥与 Web 登录密码哈希。请输入当前登录密码确认导出：',
+        '迁移包将包含 115 Cookie、TG Session、应用签名密钥、Web 登录密码哈希与 OpenList 管理员凭据。请输入当前登录密码确认导出：',
         '安全验证',
         {
           inputType: 'password',
@@ -293,7 +292,7 @@ const onBundleFile = (ev) => {
   ev.target.value = ''
   if (!file) return
   if (file.size > MAX_BUNDLE_BYTES) {
-    alertWarning({ title: '迁移包体积超限', message: `迁移包体积超过 2 GB 上限（当前 ${fmtSize(file.size)}），请导出「仅 .nfo」版本后再迁移` })
+    alertWarning({ title: '迁移包体积超限', message: `迁移包体积超过 2 GB 上限（当前 ${fmtSize(file.size)}），请导出「数据库 + .nfo」版本后再迁移` })
     return
   }
   if (!(file.name || '').toLowerCase().endsWith('.zip')) {
@@ -350,12 +349,33 @@ const doBundleRestore = async () => {
     })
     if (!ok) return
 
+    let restorePassword = ''
+    if (restoreCreds) {
+      const pwRes = await ElMessageBox.prompt(
+        '恢复将覆盖本机凭据与登录密码，并轮换登录密钥。请输入当前登录密码确认：',
+        '安全验证',
+        {
+          inputType: 'password',
+          confirmButtonText: '验证并恢复',
+          cancelButtonText: '取消',
+          inputPlaceholder: '请输入当前 Web 登录密码',
+        },
+      )
+      restorePassword = String(pwRes?.value || '')
+      if (!restorePassword) {
+        alertWarning({ title: '需要登录密码', message: '请输入当前登录密码后再恢复含凭据迁移包' })
+        return
+      }
+    }
+
     bundleProgress.value = 0
     bundlePhase.value = '正在上传并写入整机数据（2/2）'
     const qs = `restore_credentials=${restoreCreds ? 'true' : 'false'}&restore_meta=${restoreMeta ? 'true' : 'false'}`
+    const restoreHeaders = { 'Content-Type': 'application/octet-stream' }
+    if (restoreCreds) restoreHeaders['X-Restore-Password'] = encodeURIComponent(restorePassword)
     const { data: res } = await api.post(`/api/backup/bundle/restore?${qs}`, file, {
       timeout: 600000,
-      headers: { 'Content-Type': 'application/octet-stream' },
+      headers: restoreHeaders,
       onUploadProgress: (ev) => {
         if (ev.total) bundleProgress.value = Math.min(99, Math.round((ev.loaded / ev.total) * 100))
       },

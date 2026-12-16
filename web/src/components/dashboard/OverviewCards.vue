@@ -250,7 +250,7 @@ const renderPie = () => {
     })
   }
   const total = currentBucket.value.total
-  const totalText = total >= 10000 ? `${(total / 10000).toFixed(1)}w` : String(total)
+  const totalText = total >= 10000 ? `${(total / 10000).toFixed(1)}万` : String(total)
   const activeItem = hoveredIdx.value >= 0 ? items[hoveredIdx.value] : null
   const centerText = activeItem ? `${activeItem.pctText}%` : totalText
   const centerSub = activeItem ? `${activeItem.category} · ${activeItem.count}条` : currentRangeMeta.value.subtext
@@ -318,7 +318,7 @@ const updatePieCenter = () => {
   if (!pieChart) return
   const items = rankedItems.value
   const total = currentBucket.value.total
-  const totalText = total >= 10000 ? `${(total / 10000).toFixed(1)}w` : String(total)
+  const totalText = total >= 10000 ? `${(total / 10000).toFixed(1)}万` : String(total)
   const activeItem = hoveredIdx.value >= 0 ? items[hoveredIdx.value] : null
   const centerText = activeItem ? `${activeItem.pctText}%` : totalText
   const centerSub = activeItem ? `${activeItem.category} · ${activeItem.count}条` : currentRangeMeta.value.subtext

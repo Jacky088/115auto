@@ -138,7 +138,7 @@
                            :disabled="!row.enabled"
                            @change="(v) => changeType(row, v)">
                   <el-option label="网页轮询" value="polling" />
-                  <el-option :label="ubConnected ? 'Userbot' : 'Userbot（未登录）'" value="userbot"
+                  <el-option :label="ubConnected ? 'Userbot' : 'Userbot（未连接）'" value="userbot"
                              :disabled="!ubConnected" />
                 </el-select>
               </span>

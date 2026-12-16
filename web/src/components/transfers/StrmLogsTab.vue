@@ -4,8 +4,7 @@
       <el-select v-model="action" clearable placeholder="全部动作" style="width: 130px" @change="loadFromFirst">
         <el-option label="生成" value="generate" />
         <el-option label="批量重建" value="rebuild" />
-        <el-option label="清理/替换" value="clean" />
-        <el-option label="替换" value="replace" />
+        <el-option label="清理（洗版 / 对账）" value="clean" />
       </el-select>
       <el-input
         v-model="search"
@@ -65,8 +64,8 @@ const action = ref('')
 const search = ref('')
 const loading = ref(false)
 
-const actionLabel = (a) => ({ generate: '生成', rebuild: '批量重建', clean: '清理/替换', replace: '替换' }[a] || a)
-const actionType = (a) => ({ generate: 'success', rebuild: 'primary', clean: 'warning', replace: 'warning' }[a] || 'info')
+const actionLabel = (a) => ({ generate: '生成', rebuild: '批量重建', clean: '清理（洗版 / 对账）' }[a] || a)
+const actionType = (a) => ({ generate: 'success', rebuild: 'primary', clean: 'warning' }[a] || 'info')
 
 let loadSeq = 0
 async function load() {

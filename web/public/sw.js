@@ -7,7 +7,7 @@
  * 4. API 接口 (/api/*) 与 WebSocket (/ws)：绝不拦截缓存，保持 100% 实时直连。
  */
 
-const CACHE_NAME = 'autosave115-pwa-v5'
+const CACHE_NAME = 'autosave115-pwa-v6'
 const PRECACHE_ASSETS = [
   '/manifest.webmanifest',
   '/favicon.svg?v=2',

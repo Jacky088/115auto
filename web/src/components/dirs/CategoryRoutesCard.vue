@@ -65,7 +65,7 @@
       </el-table-column>
     </el-table>
     <div class="tip-box" style="margin-top: 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap">
-      <span>如需配置「分享追更」或「按文件名去重」策略，请前往全局转存控制设置。</span>
+      <span>如需配置「分享追更」或「按文件名去重」策略，请前往「系统设置 → 转存控制」。</span>
       <el-button link type="primary" size="small" @click="$router.push('/settings?tab=transfer')">前往「系统设置 → 转存控制」→</el-button>
     </div>
     <div class="btn-row end" style="margin-top: 14px">
@@ -175,7 +175,7 @@ const onPickDir = (val) => {
 const removeRoute = async (idx) => {
   if (!await confirmAction({
     title: '删除这条分类映射？',
-    message: '删除后需点「保存目录映射」才生效；该分类资源之后将按「未分类动作」或其他规则处理。',
+    message: '删除后需点「保存目录映射」才生效；该分类资源之后将按「未分类动作」处理。',
     confirmText: '删除',
     danger: true,
   })) return

@@ -6,8 +6,8 @@
           <el-button
             text
             class="nav-btn"
-            title="返回根目录"
-            aria-label="返回根目录"
+            :title="isSearching ? '退出搜索' : '返回根目录'"
+            :aria-label="isSearching ? '退出搜索' : '返回根目录'"
             :disabled="!isSearching && cid === '0'"
             @click="$emit('go-home')"
           >

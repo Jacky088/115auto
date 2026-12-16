@@ -34,7 +34,7 @@
         <div class="toolbar">
           <el-select v-model="filter.status" placeholder="状态" clearable style="width: 120px" @change="loadFromFirstPage">
             <el-option v-for="(v, k) in statusLabel" :key="k" :label="v" :value="k" />
-            <el-option label="失败/拦截" value="failed,blocked" />
+            <el-option label="失败 / 已拦截" value="failed,blocked" />
           </el-select>
           <el-select v-model="filter.category" placeholder="分类" clearable style="width: 115px" @change="loadFromFirstPage">
             <el-option v-for="r in routeOptions" :key="r.category" :label="r.category" :value="r.category" />
@@ -94,7 +94,7 @@
             <template #default="{ row }">{{ row.size ? fmtSize(row.size) : '-' }}</template>
           </el-table-column>
           <el-table-column prop="file_count" label="文件数" width="75" />
-          <el-table-column prop="attempts" label="重试" width="60" />
+          <el-table-column prop="attempts" label="尝试次数" width="80" />
           <el-table-column prop="status" label="状态" width="90">
             <template #default="{ row }">
               <el-tooltip :content="row.error" :disabled="!row.error">
@@ -218,6 +218,7 @@
           <el-select v-model="ledgerFilter.undone" placeholder="状态" clearable style="width: 130px"
                      @change="loadLedgerFromFirstPage">
             <el-option label="已归档" value="0" />
+            <el-option label="需人工核对" value="note" />
             <el-option label="已撤销" value="1" />
           </el-select>
           <el-select v-model="ledgerFilter.rule_id" placeholder="分流规则" clearable style="width: 200px"
@@ -306,7 +307,7 @@
         <ScrapeRecordsTab ref="scrapeTabRef" />
       </el-tab-pane>
 
-      <!-- ============ Tab 5：STRM 记录（.strm 生成与 1:1 清理审计） ============ -->
+      <!-- ============ Tab 5：STRM 记录（.strm 生成与洗版/对账清理审计） ============ -->
       <el-tab-pane label="STRM 记录" name="strm">
         <StrmLogsTab ref="strmTabRef" />
       </el-tab-pane>
@@ -538,7 +539,7 @@ const cancelQueued = async (row) => {
   } catch (e) { ElMessage.error(errMsg(e)) }
 }
 
-// ---- Tab 2：整理记录（定时文件整理移动账本） ----
+// ---- Tab 2：分流记录（定时自动归档分流的移动账本） ----
 const ledgerLoaded = ref(false)
 const ledgerLoading = ref(false)
 const ledgerItems = ref([])
@@ -568,7 +569,8 @@ const loadLedger = async () => {
   try {
     const { data } = await api.get('/api/auto-move/records', {
       params: {
-        undone: ledgerFilter.undone, rule_id: ledgerFilter.rule_id || 0,
+        undone: ['0', '1', 'note'].includes(ledgerFilter.undone) ? ledgerFilter.undone : '',
+        rule_id: ledgerFilter.rule_id || 0,
         batch_id: ledgerFilter.batch_id, keyword: ledgerFilter.keyword,
         page: ledgerPage.value, size: ledgerSize.value,
       },

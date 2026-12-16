@@ -28,7 +28,7 @@
             />
           </div>
           <div class="range-row" style="width: 100%">
-            <el-input v-model="nf.chat_id" autocomplete="off" placeholder="Chat ID（你的用户 ID）" style="width: 260px" />
+            <el-input v-model="nf.chat_id" autocomplete="off" placeholder="Chat ID（个人用户 ID，或群聊 ID 负数，如 -100…）" style="width: 260px" />
           </div>
           <div class="range-row" style="width: 100%">
             <el-button
@@ -46,9 +46,33 @@
           </div>
           <div class="tip" style="width: 100%">
             填写后无需保存即可直接测试；测试失败会提示具体原因。收不到时检查：① Token 是否完整复制
-            ② 是否已给 Bot 发送 /start ③ 国内服务器需在上方「TG 代理」处填写代理地址
+            ② 是否已先向 Bot 发送过任意指令（如 /status，Bot 无法主动向未对话过的用户发起私聊；注意 /start 在本项目中是启动系统指令）
+            ③ 国内服务器需先在「系统设置 → 转存控制 → TG 代理」填写代理地址
           </div>
         </SecretConfig>
+      </el-form-item>
+      <el-form-item label="管理员绑定">
+        <div class="range-row" style="width: 100%">
+          <el-tag :type="f.tg_admin_bound ? 'success' : 'warning'" size="small" effect="plain">
+            {{ f.tg_admin_bound ? '已绑定管理员' : '尚未绑定管理员' }}
+          </el-tag>
+          <el-button
+            size="small"
+            :loading="bindCodeLoading"
+            :disabled="!(f.notify_token && f.notify_chat_id)"
+            @click="generateBindCode"
+          >
+            生成绑定码
+          </el-button>
+        </div>
+        <div v-if="bindCode" class="tip-box" style="width: 100%">
+          请在 <b>私聊</b> 中向 Bot 发送 <code>/bind {{ bindCode }}</code>
+          （10 分钟内有效，仅可使用一次）。绑定后普通指令仍在已配置的目标会话使用，备份与恢复在该私聊完成。
+        </div>
+        <div v-else class="tip" style="width: 100%">
+          可生成一次性绑定码，私聊 Bot 发送 <code>/bind 绑定码</code> 显式绑定管理员（适用于通知目标为群聊或更换管理员账号）；
+          尚未绑定时首个私聊发送任意指令的用户也会自动绑定。
+        </div>
       </el-form-item>
       <el-form-item label="直发链接格式">
         <div class="tip-box" style="width: 100%">
@@ -129,7 +153,7 @@
           </div>
           <div class="tip" style="width: 100%">
             iOS Bark 推送：App Store 安装 Bark 后，复制 App 内显示的完整推送 URL
-            （形如 <code>https://api.day.app/你的key</code>，自建服务器换域名即可）
+            （形如 <code>https://api.day.app/你的key</code>，自建服务器换域名即可）；「发送测试」使用已保存的配置，请先保存后再测试
           </div>
         </SecretConfig>
       </el-form-item>
@@ -168,7 +192,7 @@
           </div>
           <div class="tip" style="width: 100%">
             微信推送：官网 pushplus.plus 微信扫码登录后复制 Token，默认发给本人微信；
-            需一对多群发时填「一对一推送 → 群组管理」里创建的群组编码
+            需一对多群发时填「一对一推送 → 群组管理」里创建的群组编码；「发送测试」使用已保存的配置，请先保存后再测试
           </div>
         </SecretConfig>
       </el-form-item>
@@ -208,7 +232,7 @@
           <div class="tip" style="width: 100%">
             完整的 ntfy 主题 URL，如 <code>https://ntfy.sh/my-115-topic</code>（自建服务器换域名）；
             手机装 ntfy App 订阅同一主题即可收推送。主题名建议加随机后缀防止被他人订阅；
-            使用官方 ntfy.sh 时访问令牌留空即可
+            使用官方 ntfy.sh 时访问令牌留空即可；「发送测试」使用已保存的配置，请先保存后再测试
           </div>
         </SecretConfig>
       </el-form-item>
@@ -243,7 +267,7 @@
               v-model="wf.template"
               type="textarea"
               :rows="2"
-              placeholder='可选自定义 JSON 模板，如 {"title": {{title}}, "text": {{message}}}'
+              placeholder='可选自定义 JSON 模板，如 {"title": "{{title}}", "text": "{{message}}"}（占位符需放在引号内）'
               style="width: 100%; margin-top: 8px"
             />
             <div class="range-row" style="width: 100%; margin-top: 8px">
@@ -259,7 +283,7 @@
               <el-button v-if="isConfigured" size="small" @click="cancel">取消</el-button>
             </div>
             <div class="tip" style="width: 100%">
-              支持企业微信、飞书、钉钉群机器人 Webhook，或自定义 JSON 请求体（可用 <code v-pre>{{title}}</code>、<code v-pre>{{message}}</code> 占位符）。
+              支持企业微信、飞书、钉钉群机器人 Webhook，或自定义 JSON 请求体（可用 <code v-pre>{{title}}</code>、<code v-pre>{{message}}</code> 占位符，字符串值需保留双引号）；「发送测试」使用已保存的配置，请先保存后再测试。
             </div>
           </template>
         </SecretConfig>
@@ -305,6 +329,8 @@ const wf = reactive({ url: '', preset: 'wecom', template: '' }) // Webhook
 const testing = ref(false)
 const chTesting = ref('')
 const digestTesting = ref(false)
+const bindCode = ref('')
+const bindCodeLoading = ref(false)
 
 const { cooldown: tgNotifyCooldown, startCooldown: startTgNotifyCooldown } = useCooldown(5)
 const { cooldown: digestCooldown, startCooldown: startDigestCooldown } = useCooldown(5)
@@ -341,6 +367,24 @@ const saveNotify = async () => {
   } catch (e) {
     ElMessage.error(errMsg(e))
     throw e
+  }
+}
+
+const generateBindCode = async () => {
+  if (bindCodeLoading.value) return
+  if (!(props.f.notify_token && props.f.notify_chat_id)) {
+    await alertWarning({ title: '请先配置 TG Bot', message: '请先填写并保存 Bot Token 与 Chat ID，再生成管理员绑定码' })
+    return
+  }
+  bindCodeLoading.value = true
+  try {
+    const { data } = await api.post('/api/settings/tg_bind_code')
+    bindCode.value = data?.code || ''
+    saveOk('绑定码已生成', '请在 10 分钟内私聊 Bot 发送 /bind 绑定码')
+  } catch (e) {
+    ElMessage.error(errMsg(e, '生成绑定码失败'))
+  } finally {
+    bindCodeLoading.value = false
   }
 }
 

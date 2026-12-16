@@ -1,13 +1,14 @@
 {
   "name": "autosave115-web",
   "private": true,
-  "version": "2.1.0",
+  "version": "3.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
     "lint": "eslint src public/sw.js",
+    "test:unit": "vitest run",
     "test:e2e": "playwright test"
   },
   "dependencies": {
@@ -25,6 +26,8 @@
     "eslint": "^10.15.0",
     "eslint-plugin-vue": "^10.12.1",
     "globals": "^17.14.0",
-    "vite": "^6.0.7"
+    "happy-dom": "^21.0.4",
+    "vite": "^6.0.7",
+    "vitest": "^3.2.7"
   }
 }

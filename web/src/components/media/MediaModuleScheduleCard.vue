@@ -81,7 +81,7 @@
           <div class="feature-switch-pill" :class="{ 'is-active': cfg.media_strm_auto_on_scrape && canStrmAuto }">
             <div class="feature-meta">
               <span class="feature-name">刮削后自动增量生成 STRM</span>
-              <span class="feature-hint">{{ canStrmAuto ? '刮削落盘后自动顺带写入本地 .strm（零 115 请求）' : strmAutoHint }}</span>
+              <span class="feature-hint">{{ canStrmAuto ? '刮削落盘后自动顺带写入本地 .strm（无需额外请求 115）' : strmAutoHint }}</span>
             </div>
             <el-switch v-model="cfg.media_strm_auto_on_scrape" :disabled="!canStrmAuto && !cfg.media_strm_auto_on_scrape" />
           </div>

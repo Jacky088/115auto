@@ -24,8 +24,6 @@
         </div>
         <div class="d-sub">
           <span class="d-count">{{ d.c }} 条</span>
-          <span v-if="d.warn" class="d-warn-text" :title="`${d.warn} 条警告`">⚠ {{ d.warn }}</span>
-          <span v-if="d.err" class="d-err-text" :title="`${d.err} 条错误`">✖ {{ d.err }}</span>
         </div>
       </div>
       <el-empty v-if="!daysLoading && !days.length" description="暂无日志" :image-size="60" />
@@ -112,6 +110,7 @@ import { ElMessage } from 'element-plus'
 import { Search } from '@element-plus/icons-vue'
 import { api, errMsg, fmtDateTimeSec } from '../api'
 import { useAccountStore } from '../composables/accountStore'
+import { moduleLabel, LOG_LEVEL_LABELS } from '../utils/logModules'
 
 const { accounts } = useAccountStore()
 const accountLabel = (id) => {
@@ -127,36 +126,6 @@ const modules = ref([])
 const LOG_SCOPE_KEY = '115as_log_include_all'
 const includeAll = ref(false)
 try { includeAll.value = sessionStorage.getItem(LOG_SCOPE_KEY) === '1' } catch { /* ignore */ }
-const MODULE_LABELS = {
-  system: '系统',
-  transfer: '频道转存',
-  polling: '网页轮询',
-  userbot: 'TG 客户端',
-  pipeline: '消息处理',
-  resolver: '链接解析',
-  backfill: '缺口补漏',
-  subscribe: '订阅追剧',
-  offline: '云下载',
-  115: '115 网盘',
-  auto_move: '分流归档',
-  organize: '目录整理',
-  scrape: '媒体刮削',
-  strm: 'STRM / Emby',
-  dedupe: '重复清理',
-  scan: '目录扫描',
-  rules: '匹配规则',
-  blacklist: '黑名单',
-  channels: '频道管理',
-  account: '工作区管理',
-  database: '数据库',
-  wizard: '初始化向导',
-  backup: '备份迁移',
-  webdav: 'WebDAV',
-  notify: '消息通知',
-  health: '健康巡检',
-  auth: '登录认证',
-}
-const moduleLabel = (m) => MODULE_LABELS[m] || m
 const items = ref([])
 const total = ref(0)
 const page = ref(1)
@@ -168,7 +137,7 @@ const filter = reactive({ level: '', module: '', search: '' })
 const onSizeChange = () => { page.value = 1; load() }
 
 const levelTag = (lv) => ({ info: 'info', warn: 'warning', error: 'danger' }[lv] || 'info')
-const levelLabel = { info: '信息', warn: '警告', error: '错误' }
+const levelLabel = LOG_LEVEL_LABELS
 
 const dayLabel = (d) => {
   const s = String(d || '')

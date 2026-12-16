@@ -3,7 +3,7 @@
     <div class="tmdb-title">
       🔍 从 TMDB 选剧订阅
       <el-tooltip
-        content="支持按本周热门/正在播出/即将上线/动漫/综艺/纪录片/高分榜浏览，也支持按片名或 IMDb ID（如 tt1234567）搜索"
+        content="支持按本周热门 / 正在播出 / 即将上线 / 动漫新番 / 热门综艺 / 纪录片 / 高分口碑浏览，可按地区与类型筛选、按评分/上线日期/热度排序并隐藏已订阅；也支持按片名或 IMDb ID（如 tt1234567）搜索"
         placement="top"
         effect="dark"
       >
@@ -193,7 +193,7 @@
       </div>
     </template>
     <div v-else class="tmdb-empty tip">
-      填写并保存 TMDB API Key 后，这里会自动展示近期热门影视与追剧日历供点选订阅。
+      填写并保存 TMDB API Key 后，这里会自动展示 TMDB 影视榜单供点选订阅。
     </div>
   </div>
 </template>
@@ -239,7 +239,7 @@ const COUNTRY_MAP = {
 const SORTS = [
   { value: 'default', label: '默认排序' },
   { value: 'rating', label: '评分最高' },
-  { value: 'date', label: '最新开播' },
+  { value: 'date', label: '最新上线' },
   { value: 'popularity', label: '热度优先' },
 ]
 
@@ -349,7 +349,7 @@ const loadBrowse = async (reset = true) => {
 let searchSeq = 0
 const doSearch = async (reset = true) => {
   const q = reset ? searchWord.value.trim() : searchTerm.value
-  if (q.length < 2) { alertWarning({ title: '搜索词过短', message: '请输入至少 2 个字符的片名' }); return }
+  if (q.length < 2) { alertWarning({ title: '搜索词过短', message: '请输入至少 2 个字符的片名或完整 IMDb ID（如 tt1234567）' }); return }
   const page = reset ? 1 : searchPage.value + 1
   const seq = ++searchSeq
   searching.value = true
@@ -407,7 +407,7 @@ const saveTmdbKey = async () => {
     await api.put('/api/settings', { tmdb_api_key: key })
     tmdbKeyInput.value = ''
     editingKey.value = false
-    saveOk('TMDB API Key 已保存', '已拉取近期影视，点击卡片即可订阅')
+    saveOk('TMDB API Key 已保存', '已拉取近期影视，点击卡片上的「配置并订阅」即可订阅')
     emit('key-updated', key)
   } catch (e) { ElMessage.error(errMsg(e)) } finally { savingKey.value = false }
 }

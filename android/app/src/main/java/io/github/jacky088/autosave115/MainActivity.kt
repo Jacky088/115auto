@@ -19,6 +19,7 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -34,7 +35,9 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+import java.io.ByteArrayInputStream
 import java.net.URL
+import java.util.Locale
 
 /**
  * WebView 壳：加载用户部署的面板地址，业务全部在服务端。
@@ -51,10 +54,12 @@ class MainActivity : ComponentActivity() {
         const val KEY_LAST_INPUT = "last_input"
         const val DEEP_SETUP = "autosave115://setup"
         const val DEEP_RETRY = "autosave115://retry"
+        val ALLOWED_EXTERNAL_SCHEMES = setOf("http", "https", "mailto", "tel", "sms", "tg")
     }
 
     private var webView: WebView? = null
     private var swipeRefreshLayout: SwipeRefreshLayout? = null
+    @Volatile
     private var serverUrl: String? = null
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var lastTopInsetPx: Int = 0
@@ -200,10 +205,15 @@ class MainActivity : ComponentActivity() {
     private fun normalizeUrl(raw: String): String? {
         var t = raw.trim()
         if (t.isEmpty()) return null
-        if (!t.startsWith("http://") && !t.startsWith("https://")) t = "https://$t"
+        if (!t.startsWith("http://", ignoreCase = true) && !t.startsWith("https://", ignoreCase = true)) {
+            t = "https://$t"
+        }
         return try {
             val u = URL(t)
-            if (u.host.isNullOrBlank()) null else t.rstrip('/')
+            if (u.protocol.lowercase(Locale.ROOT) !in setOf("http", "https")) return null
+            if (u.host.isNullOrBlank() || u.userInfo != null) return null
+            if (u.port > 65535) return null
+            t.rstrip('/')
         } catch (e: Exception) {
             null
         }
@@ -221,17 +231,26 @@ class MainActivity : ComponentActivity() {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.cacheMode = WebSettings.LOAD_DEFAULT
+            settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            settings.javaScriptCanOpenWindowsAutomatically = false
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
             webViewClient = PanelClient()
             webChromeClient = PanelChrome()
             setDownloadListener { link, agent, disposition, mime, _ ->
                 download(link, agent, disposition, mime)
             }
         }
-        // 挂载深浅色模式通信桥梁，随网页主题切换状态栏字体颜色
+        // 挂载深浅色模式通信桥梁，随网页主题切换状态栏字体颜色；仅同源面板可调用
         class AndroidBridge {
             @android.webkit.JavascriptInterface
             fun setDarkMode(isDark: Boolean) {
                 runOnUiThread {
+                    val current = webView?.url ?: return@runOnUiThread
+                    val base = serverUrl ?: return@runOnUiThread
+                    val currentOrigin = originOf(Uri.parse(current)) ?: return@runOnUiThread
+                    val baseOrigin = originOf(Uri.parse(base)) ?: return@runOnUiThread
+                    if (currentOrigin != baseOrigin) return@runOnUiThread
                     val controller = WindowCompat.getInsetsController(window, window.decorView)
                     controller.isAppearanceLightStatusBars = !isDark
                     controller.isAppearanceLightNavigationBars = !isDark
@@ -239,8 +258,10 @@ class MainActivity : ComponentActivity() {
             }
         }
         wv.addJavascriptInterface(AndroidBridge(), "AndroidBridge")
-        CookieManager.getInstance().setAcceptCookie(true)
-        CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true)
+        val cookieManager = CookieManager.getInstance()
+        cookieManager.setAcceptCookie(true)
+        // 面板与接口同源，无需第三方 Cookie；关闭可避免外部资源携带会话上下文
+        cookieManager.setAcceptThirdPartyCookies(wv, false)
 
         // 下拉刷新容器：主题极光蓝、防滚动冲突、沉浸状态栏位移适配
         val swipe = SwipeRefreshLayout(this).apply {
@@ -281,12 +302,63 @@ class MainActivity : ComponentActivity() {
         wv.loadUrl(url)
     }
 
-    private fun hostOf(url: String): String? =
-        runCatching { URL(url).host.takeIf { it.isNotBlank() } }.getOrNull()
+    private data class WebOrigin(val scheme: String, val host: String, val port: Int)
+
+    private fun originOf(uri: Uri): WebOrigin? {
+        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
+        if (scheme != "http" && scheme != "https") return null
+        val host = uri.host?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() } ?: return null
+        val port = when {
+            uri.port != -1 -> uri.port
+            scheme == "https" -> 443
+            else -> 80
+        }
+        return WebOrigin(scheme, host, port)
+    }
+
+    private fun isSameOrigin(uri: Uri): Boolean {
+        val base = serverUrl?.let { originOf(Uri.parse(it)) } ?: return false
+        val target = originOf(uri) ?: return false
+        return base == target
+    }
+
+    private fun blockedResponse(): WebResourceResponse =
+        WebResourceResponse(
+            "text/plain",
+            "utf-8",
+            403,
+            "Forbidden",
+            emptyMap<String, String>(),
+            ByteArrayInputStream(ByteArray(0))
+        )
+
+    private fun openExternal(target: Uri): Boolean {
+        val scheme = target.scheme?.lowercase(Locale.ROOT) ?: return true
+        if (scheme !in ALLOWED_EXTERNAL_SCHEMES) {
+            Toast.makeText(this, "不支持打开此类型链接", Toast.LENGTH_SHORT).show()
+            return true
+        }
+        return try {
+            startActivity(Intent(Intent.ACTION_VIEW, target))
+            true
+        } catch (e: Exception) {
+            Toast.makeText(this, "无法打开链接", Toast.LENGTH_SHORT).show()
+            true
+        }
+    }
 
     private fun download(link: String, agent: String, disposition: String, mime: String) {
+        val target = Uri.parse(link)
+        if (originOf(target) == null) {
+            Toast.makeText(this, "已拦截不安全的下载链接", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!isSameOrigin(target)) {
+            openExternal(target)
+            return
+        }
         try {
-            val req = DownloadManager.Request(Uri.parse(link)).apply {
+            val req = DownloadManager.Request(target).apply {
                 addRequestHeader("User-Agent", agent)
                 CookieManager.getInstance().getCookie(link)?.let { addRequestHeader("Cookie", it) }
                 setMimeType(mime)
@@ -325,7 +397,7 @@ class MainActivity : ComponentActivity() {
         ): Boolean {
             val target = request.url
             // 内部协议：错误页交互
-            when (target.scheme) {
+            when (target.scheme?.lowercase(Locale.ROOT)) {
                 "autosave115" -> {
                     when (target.host) {
                         "retry" -> webView?.reload()
@@ -334,13 +406,22 @@ class MainActivity : ComponentActivity() {
                     return true
                 }
                 "http", "https" -> Unit
-                else -> return openExternal(target) // t.me / mailto 等外部协议
+                else -> return openExternal(target) // t.me / mailto 等仅白名单外部协议
             }
-            // 站内地址留在壳内；站外（TMDB、t.me 等）交系统浏览器
-            val inSite = hostOf(target.toString()) != null &&
-                    hostOf(target.toString()) == hostOf(serverUrl ?: "")
-            if (inSite) return false
+            // 严格同源（scheme + host + port）留在壳内；站外链接交系统浏览器
+            if (isSameOrigin(target)) return false
             return openExternal(target)
+        }
+
+        override fun shouldInterceptRequest(
+            view: WebView,
+            request: WebResourceRequest
+        ): WebResourceResponse? {
+            val uri = request.url
+            if (uri.scheme?.lowercase(Locale.ROOT) != "http") return null
+            // 为兼容局域网 HTTP 部署，仅放行已配置面板同源的明文请求；
+            // 页面内其他来源的 HTTP 资源一律阻断，HTTPS 页面也禁止降级混合内容
+            return if (isSameOrigin(uri)) null else blockedResponse()
         }
 
         override fun onReceivedError(
@@ -367,14 +448,6 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        private fun openExternal(target: Uri): Boolean =
-            try {
-                startActivity(Intent(Intent.ACTION_VIEW, target))
-                true
-            } catch (e: Exception) {
-                Toast.makeText(this@MainActivity, "无法打开链接", Toast.LENGTH_SHORT).show()
-                true
-            }
     }
 
     private fun showNetError(failedUrl: String, reason: String) {

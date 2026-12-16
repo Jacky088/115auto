@@ -105,7 +105,7 @@
             <el-option label="每 15 分钟" :value="15" />
             <el-option label="每 30 分钟" :value="30" />
           </el-select>
-          <span class="tip range-tip">空闲时检测 115 Cookie 有效性的间隔，适当调大可减少后台请求频率</span>
+          <span class="tip range-tip">系统运行期间检测 115 Cookie 有效性的间隔（同步刷新登录态与容量），适当调大可减少后台请求频率</span>
         </div>
       </el-form-item>
 

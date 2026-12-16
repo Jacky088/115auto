@@ -56,6 +56,7 @@ import {
   Tickets,
   Timer,
   User,
+  VideoCamera,
   VideoPlay,
   WarningFilled,
 } from '@element-plus/icons-vue'
@@ -112,6 +113,7 @@ export default {
   Tickets,
   Timer,
   User,
+  VideoCamera,
   VideoPlay,
   WarningFilled,
 }

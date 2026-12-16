@@ -1,0 +1,561 @@
+/* 胶囊筛选、状态标签、开关与全站弹出层覆盖（自 element-overrides.css 原样拆出，保持级联顺序）。 */
+/* ========================================================
+   胶囊筛选器系统（Capsule Chips & Filter Pills）
+   统一全站单选/多选/分类胶囊的圆角、内边距与 Linear 极客质感
+   ======================================================== */
+.capsule-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border-radius: 6px;
+  font-size: var(--fs-caption);
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+  border: 1px solid var(--saas-line);
+  background: var(--glass-bg-strong);
+  color: var(--saas-text-sub);
+  transition: all .18s cubic-bezier(0.4, 0, 0.2, 1);
+}
+.capsule-chip:hover {
+  border-color: var(--el-color-primary) !important;
+  background: rgba(37, 107, 245, .08) !important;
+  color: var(--el-color-primary) !important;
+}
+.capsule-chip.is-active,
+.capsule-chip.active {
+  background: var(--el-color-primary, #256bf5) !important;
+  border-color: transparent !important;
+  color: #ffffff !important;
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25) !important;
+}
+html.dark .capsule-chip {
+  background: #141722;
+  border-color: rgba(255, 255, 255, .08);
+  color: #9da4b3;
+}
+html.dark .capsule-chip:hover {
+  border-color: rgba(255, 255, 255, .20) !important;
+  background: rgba(255, 255, 255, .05) !important;
+  color: #f1f3f7 !important;
+}
+html.dark .capsule-chip.is-active,
+html.dark .capsule-chip.active {
+  background: var(--el-color-primary, #256bf5) !important;
+  border-color: transparent !important;
+  color: #ffffff !important;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35) !important;
+}
+
+/* 顶栏运行状态胶囊标签：视觉对齐 .count-tag（如 [共 14 条规则]）微型胶囊风格
+   （扁平细胶囊、半透明底色、细边框、全圆角），彻底与右侧 32px 实底操作按钮区分；
+   同时保留状态指示点与呼吸光环动效，明确反映系统实时运行状态 */
+.el-tag.run-tag {
+  height: 24px !important;
+  line-height: 22px !important;
+  padding: 0 8px !important;
+  border-radius: 999px !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 72px !important;
+  box-sizing: border-box !important;
+  font-size: var(--fs-caption) !important;
+  font-weight: 600 !important;
+  white-space: nowrap !important;
+  margin: 0 !important;
+  cursor: default;
+  user-select: none;
+}
+
+.el-tag.run-tag .live-dot,
+.el-tag.run-tag .ready-dot,
+.el-tag.run-tag .paused-dot,
+.el-tag.run-tag .not-ready-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  margin-right: 5px;
+  flex: none;
+}
+
+/* 运行中：柔和翠绿胶囊 + 脉动绿点 + 呼吸光环 */
+.el-tag.run-tag--live {
+  background: rgba(16, 185, 129, 0.14) !important;
+  border: 1px solid rgba(16, 185, 129, 0.35) !important;
+  color: #059669 !important;
+  animation: tag-breathe-green 2.2s ease-in-out infinite;
+}
+html.dark .el-tag.run-tag--live {
+  background: rgba(16, 185, 129, 0.22) !important;
+  border-color: rgba(16, 185, 129, 0.45) !important;
+  color: #34d399 !important;
+}
+.el-tag.run-tag--live .live-dot {
+  background: #10b981;
+  animation: dot-pulse 1.4s ease-in-out infinite;
+}
+
+/* 待启动：柔和琥珀胶囊 + 脉动黄点 + 呼吸光环（对齐 [共 14 条规则] 软胶囊质感） */
+.el-tag.run-tag--ready {
+  background: rgba(245, 158, 11, 0.14) !important;
+  border: 1px solid rgba(245, 158, 11, 0.35) !important;
+  color: #d97706 !important;
+  animation: tag-breathe-amber 2.2s ease-in-out infinite;
+}
+html.dark .el-tag.run-tag--ready {
+  background: rgba(245, 158, 11, 0.22) !important;
+  border-color: rgba(245, 158, 11, 0.45) !important;
+  color: #fbbf24 !important;
+}
+.el-tag.run-tag--ready .ready-dot {
+  background: #f59e0b;
+  animation: dot-pulse 1.4s ease-in-out infinite;
+}
+
+/* 已暂停：柔和琥珀胶囊 + 常驻黄点 */
+.el-tag.run-tag--paused {
+  background: rgba(245, 158, 11, 0.14) !important;
+  border: 1px solid rgba(245, 158, 11, 0.35) !important;
+  color: #d97706 !important;
+}
+html.dark .el-tag.run-tag--paused {
+  background: rgba(245, 158, 11, 0.22) !important;
+  border-color: rgba(245, 158, 11, 0.45) !important;
+  color: #fbbf24 !important;
+}
+.el-tag.run-tag--paused .paused-dot {
+  background: #f59e0b;
+  opacity: 0.85;
+}
+
+/* 空间不足：红色呼吸胶囊，比普通暂停更醒目 */
+.el-tag.run-tag--space {
+  background: rgba(239, 68, 68, 0.16) !important;
+  border: 1px solid rgba(239, 68, 68, 0.45) !important;
+  color: #dc2626 !important;
+  animation: tag-breathe-amber 2.2s ease-in-out infinite;
+}
+html.dark .el-tag.run-tag--space {
+  background: rgba(239, 68, 68, 0.26) !important;
+  border-color: rgba(239, 68, 68, 0.55) !important;
+  color: #f87171 !important;
+}
+.el-tag.run-tag--space .space-dot {
+  background: #ef4444;
+  animation: dot-pulse 1.2s ease-in-out infinite;
+}
+
+/* 未就绪：柔和灰蓝胶囊 + 常驻灰点 */
+.el-tag.run-tag--not-ready {
+  background: rgba(100, 116, 139, 0.10) !important;
+  border: 1px solid rgba(100, 116, 139, 0.25) !important;
+  color: #64748b !important;
+}
+html.dark .el-tag.run-tag--not-ready {
+  background: rgba(148, 163, 184, 0.16) !important;
+  border-color: rgba(148, 163, 184, 0.30) !important;
+  color: #94a3b8 !important;
+}
+.el-tag.run-tag--not-ready .not-ready-dot {
+  background: #94a3b8;
+  opacity: 0.65;
+}
+
+/* 呼吸光环与圆点脉动动画 */
+@keyframes tag-breathe-green {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.40); }
+  50%      { box-shadow: 0 0 0 5px rgba(16, 185, 129, 0); }
+}
+
+@keyframes tag-breathe-amber {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.40); }
+  50%      { box-shadow: 0 0 0 5px rgba(245, 158, 11, 0); }
+}
+
+@keyframes dot-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50%      { opacity: 0.35; transform: scale(0.68); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .el-tag.run-tag--live,
+  .el-tag.run-tag--live .live-dot,
+  .el-tag.run-tag--ready,
+  .el-tag.run-tag--ready .ready-dot {
+    animation: none !important;
+  }
+}
+
+/* 兜底优化：避免 info plain 标签在浅色/深色模式下透明发白、难以看清 */
+.el-tag--info.is-plain {
+  background: rgba(100, 116, 139, 0.10) !important;
+  border-color: rgba(100, 116, 139, 0.25) !important;
+  color: #475569 !important;
+}
+html.dark .el-tag--info.is-plain {
+  background: rgba(148, 163, 184, 0.16) !important;
+  border-color: rgba(148, 163, 184, 0.30) !important;
+  color: #cbd5e1 !important;
+}
+
+/* 全局开关（el-switch）：圆点强制垂直绝对居中 + 四侧严格等距（消除高 DPI 静态定位偏移） */
+.el-switch {
+  --el-switch-on-color: var(--el-color-primary, #256bf5);
+}
+.el-switch.is-checked .el-switch__core {
+  background: var(--el-color-primary);
+}
+.el-switch:not(.el-switch--small):not(.el-switch--large) .el-switch__core {
+  min-width: 42px;
+  height: 22px;
+  border-radius: 11px;
+  position: relative;
+}
+.el-switch:not(.el-switch--small):not(.el-switch--large) .el-switch__core .el-switch__action {
+  width: 16px;
+  height: 16px;
+  top: 50%;
+  transform: translateY(-50%);
+  left: 2px;
+  margin: 0;
+}
+.el-switch:not(.el-switch--small):not(.el-switch--large).is-checked .el-switch__core .el-switch__action {
+  left: calc(100% - 18px);
+}
+.el-switch.el-switch--small .el-switch__core {
+  min-width: 32px;
+  height: 18px;
+  border-radius: 9px;
+  position: relative;
+}
+.el-switch.el-switch--small .el-switch__core .el-switch__action {
+  width: 12px;
+  height: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  left: 2px;
+  margin: 0;
+}
+.el-switch.el-switch--small.is-checked .el-switch__core .el-switch__action {
+  left: calc(100% - 14px);
+}
+.el-switch.el-switch--large .el-switch__core .el-switch__action {
+  width: 18px;
+  height: 18px;
+  top: 50%;
+  transform: translateY(-50%);
+  left: 2px;
+  margin: 0;
+}
+.el-switch.el-switch--large.is-checked .el-switch__core .el-switch__action {
+  left: calc(100% - 20px);
+}
+.el-pagination { --el-pagination-button-bg-color: transparent; }
+
+/* 主按钮：实心明亮科技蓝 + 顶部微光微立体（plain/text 语义按钮不受影响；
+   :not(.is-disabled) 让禁用态回落 Element 默认灰底；
+   :not(.danger-confirm-btn):not(.el-button--danger) 严禁覆盖弹窗危险/删除确认按钮） */
+.el-button--primary:not(.is-plain):not(.is-text):not(.is-link):not(.is-disabled):not(.danger-confirm-btn):not(.el-button--danger) {
+  background: var(--el-color-primary, #256bf5) !important;
+  border: 1px solid rgba(255, 255, 255, 0.16) !important;
+  color: #ffffff !important;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.20) !important;
+}
+.el-button--primary:not(.is-plain):not(.is-text):not(.is-link):not(.is-disabled):not(.danger-confirm-btn):not(.el-button--danger):hover {
+  background: #3b7af7 !important;
+  border-color: rgba(255, 255, 255, 0.25) !important;
+  box-shadow: 0 2px 6px rgba(37, 107, 245, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.25) !important;
+}
+.el-button--primary:not(.is-plain):not(.is-text):not(.is-link):not(.is-disabled):not(.danger-confirm-btn):not(.el-button--danger):active {
+  background: #1d5fe6 !important;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.25) !important;
+}
+
+/* ---- 遮罩层与全站弹出层统一（Aurora Glass 玻璃拟态：Dialog / MessageBox / Drawer / Popover / Dropdown / Select / Notification）---- */
+.el-overlay {
+  background-color: rgba(15, 23, 42, .38);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+}
+html.dark .el-overlay {
+  background-color: rgba(4, 8, 20, .58);
+}
+
+/* 全站弹窗全局视口垂直水平绝对居中（杜绝长页面滚屏时弹窗偏上被遮挡） */
+.el-overlay-dialog {
+  display: flex !important;
+  /* 垂直居中依赖 flex 的 align-items，任何 margin-top 偏移都会破坏居中 */
+  align-items: center !important;
+  /* 弹窗高于可视区时安全回退为顶部对齐，保证顶部内容不被裁掉且可滚动 */
+  align-items: safe center !important;
+  justify-content: center !important;
+  box-sizing: border-box !important;
+  /* 上下留白参与居中计算，弹窗不贴边，也无需再给弹窗加 margin-top */
+  padding: 3vh 12px !important;
+  overflow: auto !important;
+}
+
+.el-overlay-dialog > .el-dialog {
+  /* 仅水平 auto，垂直交给 align-items，避免覆盖居中 */
+  margin: 0 auto !important;
+  top: auto !important;
+  max-height: 92vh;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 头/底固定高度，主体区自适应剩余空间并在内部滚动，防止总高超出 max-height 导致偏上/偏下 */
+.el-overlay-dialog > .el-dialog > .el-dialog__header,
+.el-overlay-dialog > .el-dialog > .el-dialog__footer {
+  flex: 0 0 auto;
+}
+
+.el-overlay-dialog > .el-dialog > .el-dialog__body {
+  overflow-y: auto;
+  min-height: 0;
+  max-height: calc(92vh - 120px);
+}
+
+.el-dialog,
+.el-message-box {
+  border-radius: 20px !important;
+  background: var(--glass-bg-strong) !important;
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-border) !important;
+  box-shadow: var(--glass-shadow-lg) !important;
+  overflow: hidden;
+}
+.el-dialog {
+  max-width: calc(100vw - 40px) !important;
+}
+.el-message-box {
+  max-width: min(440px, calc(100vw - 40px)) !important;
+  padding: 20px 22px 18px !important;
+}
+.dialog-sm { width: min(400px, calc(100vw - 40px)) !important; }
+.dialog-md { width: min(520px, calc(100vw - 40px)) !important; }
+.dialog-lg { width: min(680px, calc(100vw - 40px)) !important; }
+.dialog-xl { width: min(820px, calc(100vw - 40px)) !important; }
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .el-dialog,
+  .el-message-box,
+  .el-drawer,
+  .el-popper.el-popover,
+  .el-popper.el-dropdown__popper,
+  .el-popper.el-select__popper,
+  .el-popper.el-picker__popper,
+  .el-popper.is-light,
+  .el-notification {
+    background: #fbfcff !important;
+  }
+  html.dark .el-dialog,
+  html.dark .el-message-box,
+  html.dark .el-drawer,
+  html.dark .el-popper.el-popover,
+  html.dark .el-popper.el-dropdown__popper,
+  html.dark .el-popper.el-select__popper,
+  html.dark .el-popper.el-picker__popper,
+  html.dark .el-popper.is-light,
+  html.dark .el-notification {
+    background: #182338 !important;
+  }
+}
+.el-dialog__header,
+.el-message-box__header {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 12px !important;
+}
+.el-dialog__header.show-close,
+.el-message-box__header.show-close {
+  padding-right: 0 !important;
+}
+.el-dialog__header { margin-right: 0; padding-bottom: 12px; border-bottom: 1px solid var(--saas-line); }
+.el-dialog__title { flex: 1; min-width: 0; font-weight: 600; font-size: var(--fs-title); color: var(--saas-text-main); line-height: 1.4; }
+.el-dialog__body { padding-top: 18px; }
+.el-message-box__header {
+  padding: 0 0 12px !important;
+  border-bottom: 1px solid var(--saas-line);
+}
+.el-message-box__title {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-title) !important;
+  font-weight: 600 !important;
+  color: var(--saas-text-main) !important;
+  line-height: 1.4;
+  justify-content: flex-start;
+}
+.el-message-box--center .el-message-box__title { justify-content: center; }
+.el-message-box__content {
+  padding: 16px 0 18px !important;
+  color: var(--saas-text-main) !important;
+  font-size: var(--fs-body) !important;
+  line-height: 1.65;
+}
+.el-message-box__container {
+  align-items: flex-start !important;
+  gap: 12px !important;
+}
+.el-message-box__status {
+  font-size: 22px !important;
+  margin-top: 1px;
+  flex-shrink: 0;
+}
+.el-message-box__message p {
+  white-space: pre-line;
+  margin: 0;
+  color: var(--saas-text-main);
+}
+.el-message-box__btns {
+  padding: 4px 0 0 !important;
+  gap: 10px !important;
+}
+.el-message-box__btns .el-button {
+  min-width: 76px;
+  height: var(--ctl-h-btn);
+  border-radius: var(--r-md);
+  font-weight: 500;
+  margin-left: 0 !important;
+}
+
+/* ================== 弹窗危险/删除确认按钮统一规范 (Danger Confirm Button) ==================
+   全站所有确认弹窗（ElMessageBox / confirmAction）涉及删除、清空、重置等破坏性操作时，
+   确认按钮必须统一为醒目危险红（Danger）样式，常态高对比饱满宝石红，悬停与右上角关闭保持一致的烈焰亮红，
+   优先级最高覆盖默认 primary 主色，杜绝因 Element Plus 默认主色导致的蓝色偏差。 */
+.el-message-box__btns .el-button.danger-confirm-btn,
+.el-message-box__btns .el-button.danger-confirm-btn.el-button--primary,
+.el-message-box__btns .el-button.el-button--danger,
+.el-message-box__btns .el-button.el-button--danger.el-button--primary,
+.el-button.danger-confirm-btn,
+.el-button.danger-confirm-btn.el-button--primary {
+  --btn-type-color: #ef4444;
+  background: #ef4444 !important;
+  border: 1px solid #ef4444 !important;
+  color: #ffffff !important;
+  box-shadow: 0 1px 3px rgba(239, 68, 68, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.20) !important;
+}
+
+.el-message-box__btns .el-button.danger-confirm-btn:hover,
+.el-message-box__btns .el-button.danger-confirm-btn:focus-visible,
+.el-message-box__btns .el-button.danger-confirm-btn.el-button--primary:hover,
+.el-message-box__btns .el-button.danger-confirm-btn.el-button--primary:focus-visible,
+.el-message-box__btns .el-button.el-button--danger:hover,
+.el-message-box__btns .el-button.el-button--danger:focus-visible,
+.el-message-box__btns .el-button.el-button--danger.el-button--primary:hover,
+.el-message-box__btns .el-button.el-button--danger.el-button--primary:focus-visible,
+.el-button.danger-confirm-btn:hover,
+.el-button.danger-confirm-btn:focus-visible,
+.el-button.danger-confirm-btn.el-button--primary:hover,
+.el-button.danger-confirm-btn.el-button--primary:focus-visible {
+  background: linear-gradient(135deg, #ef4444 0%, #dc2626 100%) !important;
+  border-color: #dc2626 !important;
+  color: #ffffff !important;
+  box-shadow: 0 4px 14px rgba(239, 68, 68, 0.45) !important;
+}
+
+.el-message-box__btns .el-button.danger-confirm-btn:active,
+.el-message-box__btns .el-button.danger-confirm-btn.el-button--primary:active,
+.el-message-box__btns .el-button.el-button--danger:active,
+.el-message-box__btns .el-button.el-button--danger.el-button--primary:active,
+.el-button.danger-confirm-btn:active,
+.el-button.danger-confirm-btn.el-button--primary:active {
+  background: #b91c1c !important;
+  border-color: #b91c1c !important;
+  box-shadow: 0 2px 6px rgba(239, 68, 68, 0.4) !important;
+}
+
+/* 弹窗危险确认按钮暗黑模式适配（悬停底色与右上角关闭悬停亮红保持一致） */
+html.dark .el-message-box__btns .el-button.danger-confirm-btn,
+html.dark .el-message-box__btns .el-button.danger-confirm-btn.el-button--primary,
+html.dark .el-message-box__btns .el-button.el-button--danger,
+html.dark .el-message-box__btns .el-button.el-button--danger.el-button--primary,
+html.dark .el-button.danger-confirm-btn,
+html.dark .el-button.danger-confirm-btn.el-button--primary {
+  --btn-type-color: #ef4444;
+  background: #e05252 !important;
+  border: 1px solid #e05252 !important;
+  color: #ffffff !important;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4) !important;
+}
+
+html.dark .el-message-box__btns .el-button.danger-confirm-btn:hover,
+html.dark .el-message-box__btns .el-button.danger-confirm-btn:focus-visible,
+html.dark .el-message-box__btns .el-button.danger-confirm-btn.el-button--primary:hover,
+html.dark .el-message-box__btns .el-button.danger-confirm-btn.el-button--primary:focus-visible,
+html.dark .el-message-box__btns .el-button.el-button--danger:hover,
+html.dark .el-message-box__btns .el-button.el-button--danger:focus-visible,
+html.dark .el-message-box__btns .el-button.el-button--danger.el-button--primary:hover,
+html.dark .el-message-box__btns .el-button.el-button--danger.el-button--primary:focus-visible,
+html.dark .el-button.danger-confirm-btn:hover,
+html.dark .el-button.danger-confirm-btn:focus-visible,
+html.dark .el-button.danger-confirm-btn.el-button--primary:hover,
+html.dark .el-button.danger-confirm-btn.el-button--primary:focus-visible {
+  background: linear-gradient(135deg, #f87171 0%, #ef4444 100%) !important;
+  border-color: #ef4444 !important;
+  color: #ffffff !important;
+  box-shadow: 0 4px 14px rgba(239, 68, 68, 0.5) !important;
+}
+
+html.dark .el-message-box__btns .el-button.danger-confirm-btn:active,
+html.dark .el-message-box__btns .el-button.danger-confirm-btn.el-button--primary:active,
+html.dark .el-message-box__btns .el-button.el-button--danger:active,
+html.dark .el-message-box__btns .el-button.el-button--danger.el-button--primary:active,
+html.dark .el-button.danger-confirm-btn:active,
+html.dark .el-button.danger-confirm-btn.el-button--primary:active {
+  background: #b91c1c !important;
+  border-color: #b91c1c !important;
+}
+.el-drawer__header { display: flex !important; align-items: center !important; justify-content: space-between !important; gap: 12px !important;
+                     margin-bottom: 0; padding: 16px 20px; border-bottom: 1px solid var(--saas-line);
+                     color: var(--saas-text-main); font-weight: 600; }
+.el-drawer {
+  background: var(--glass-bg-strong) !important;
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  box-shadow: var(--glass-shadow-lg) !important;
+}
+.el-drawer.rtl { border-left: 1px solid var(--glass-border); }
+.el-drawer.ltr { border-right: 1px solid var(--glass-border); }
+.el-popper.el-popover,
+.el-popper.el-dropdown__popper,
+.el-popper.el-select__popper,
+.el-popper.el-picker__popper {
+  border-radius: var(--r-lg) !important;
+  background: var(--glass-bg-strong) !important;
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-border) !important;
+  box-shadow: var(--glass-shadow) !important;
+}
+.el-popper.is-light {
+  border-radius: var(--r-md) !important;
+  background: var(--glass-bg-strong) !important;
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-border) !important;
+  box-shadow: var(--glass-shadow) !important;
+  color: var(--saas-text-main) !important;
+}
+.el-popper.is-light > .el-popper__arrow::before,
+.el-popper.el-popover > .el-popper__arrow::before,
+.el-popper.el-dropdown__popper > .el-popper__arrow::before,
+.el-popper.el-select__popper > .el-popper__arrow::before,
+.el-popper.el-picker__popper > .el-popper__arrow::before {
+  background: var(--glass-bg-strong) !important;
+  border-color: var(--glass-border) !important;
+}
+.el-dropdown-menu {
+  background: transparent !important;
+  padding: 6px !important;
+}
+.el-dropdown-menu__item {
+  border-radius: var(--r-sm);
+}

@@ -95,7 +95,7 @@
 import { computed, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api, errMsg, fmtSize, fmtTime, saveOk } from '../../api'
-import { confirmAction } from '../../composables/confirmDialog'
+import { alertWarning, confirmAction } from '../../composables/confirmDialog'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -237,13 +237,37 @@ const restoreItem = async (row) => {
     })
     if (!ok) return
 
+    let restorePassword = ''
+    if (props.restoreCredentials) {
+      const pwRes = await ElMessageBox.prompt(
+        '恢复将覆盖本机凭据与登录密码，并轮换登录密钥。请输入当前登录密码确认：',
+        '安全验证',
+        {
+          inputType: 'password',
+          confirmButtonText: '验证并恢复',
+          cancelButtonText: '取消',
+          inputPlaceholder: '请输入当前 Web 登录密码',
+        },
+      )
+      restorePassword = String(pwRes?.value || '')
+      if (!restorePassword) {
+        alertWarning({ title: '需要登录密码', message: '请输入当前登录密码后再恢复含凭据迁移包' })
+        return
+      }
+    }
+
     // 2. 执行恢复（透传用户勾选的凭据与元数据开关，10 分钟长超时）
     const q = new URLSearchParams({
       filename: row.name,
       restore_credentials: String(!!props.restoreCredentials),
       restore_meta: String(!!props.restoreMeta),
     })
-    await api.post(`/api/backup/webdav/restore_apply?${q.toString()}`, null, { timeout: 600000 })
+    const restoreHeaders = {}
+    if (props.restoreCredentials) restoreHeaders['X-Restore-Password'] = encodeURIComponent(restorePassword)
+    await api.post(`/api/backup/webdav/restore_apply?${q.toString()}`, null, {
+      timeout: 600000,
+      headers: restoreHeaders,
+    })
     await ElMessageBox.alert('WebDAV 迁移包恢复完成，页面即将刷新。', '恢复成功', { confirmButtonText: '刷新页面' })
     location.reload()
   } catch (e) {

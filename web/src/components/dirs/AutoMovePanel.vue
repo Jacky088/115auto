@@ -38,7 +38,7 @@
     </template>
 
     <div class="tip-box" style="margin-bottom: 12px">
-      <strong>作用域提示：</strong>本页功能总开关与归档规则、目录映射、排除名单均按<strong>当前工作区独立保存</strong>；在某个工作区关闭总开关不会影响其他工作区。定时计划为全局共享，停用某个工作区后，它将自动退出定时任务。
+      <strong>作用域提示：</strong>本页功能总开关与归档规则、目录映射均按<strong>当前工作区独立保存</strong>；在某个工作区关闭总开关不会影响其他工作区。定时计划为全局共享，停用某个工作区后，它将自动退出定时任务。
     </div>
 
     <el-alert
@@ -56,8 +56,8 @@
       show-icon
       :closable="false"
       style="margin-bottom: 14px"
-      :title="`互斥锁定中：当前正在执行「${({ organize: '目录整理', scrape: '媒体刮削', strm: 'STRM 生成', dedupe: '重复清理' }[activeMode] || '独占任务')}」`"
-      description="整理或刮削执行中，结束后自动解除"
+      :title="`互斥任务执行中：当前正在执行「${({ organize: '目录整理', scrape: '媒体刮削', strm: 'STRM 生成', dedupe: '重复清理' }[activeMode] || '独占任务')}」`"
+      description="当前任务结束后自动解除"
     />
 
     <!-- 规则说明与风控隔离保护 -->
@@ -78,7 +78,7 @@
         <div class="config-card-header">
           <div class="config-card-title">
             <el-icon><Operation /></el-icon>
-            <span>整理分流策略</span>
+            <span>归档分流策略</span>
           </div>
           <span v-if="moveSettings.auto_move_last_run" class="last-run-chip">
             上次执行：{{ formatTime(moveSettings.auto_move_last_run) }}
@@ -91,7 +91,7 @@
             <el-tooltip
               :content="moveSettings.auto_move_mode === 'library'
                 ? '总库智能分流（推荐）：自动分发到库内同名剧目文件夹'
-                : '精确匹配：仅移动匹配此剧名的文件'"
+                : '一对一精确匹配：仅移动匹配此剧名的文件'"
               placement="top"
             >
               <div class="capsule-toggle">
@@ -154,7 +154,7 @@
           <div class="feature-switch-pill" :class="{ 'is-active': moveSettings.auto_move_notify }">
             <div class="feature-meta">
               <span class="feature-name">推送通知</span>
-              <span class="feature-hint">整理完成后推送汇总明细</span>
+              <span class="feature-hint">归档完成后推送汇总明细</span>
             </div>
             <el-switch v-model="moveSettings.auto_move_notify" @change="saveMoveSettings" />
           </div>
@@ -182,8 +182,8 @@
           <div class="config-control">
             <el-tooltip
               :content="moveSettings.auto_move_schedule_type === 'interval'
-                ? '固定间隔：按设定间隔周期性整理'
-                : '当前为【每天固定时间点】：在每天设定的指定整点准时排队扫描并整理'"
+                ? '固定间隔：按设定间隔周期性归档'
+                : '当前为【每天固定时间点】：在每天设定的指定整点准时排队扫描并归档'"
               placement="top"
             >
               <div class="capsule-toggle">
@@ -325,7 +325,7 @@
   <!-- 目录选择器（供表格行路径修改使用） -->
   <DirPicker v-model="pickerVisible" :title="pickerTitle" @pick="onPickDir" />
 
-  <!-- 添加整理规则弹窗子组件 -->
+  <!-- 添加归档规则弹窗子组件 -->
   <AutoMoveRuleDialog
     v-model="dialogVisible"
     :move-settings="moveSettings"
@@ -388,14 +388,14 @@ const onToggleAutoMove = () => {
       const ft = moveSettings.value.auto_move_fixed_times || []
       if (!ft.length) {
         moveSettings.value.auto_move_enabled = false
-        alertWarning({ title: '无法开启自动整理', message: '调度方式已设为每天固定时间点，但尚未配置执行时段，请先在下方添加时段后再开启！' })
+        alertWarning({ title: '无法开启自动归档分流', message: '调度方式已设为每天固定时间点，但尚未配置执行时段，请先在下方添加时段后再开启！' })
         return
       }
     }
     const enabledRules = (moveRules.value || []).filter(r => r.enabled !== false && r.enabled !== 0)
     if (!enabledRules.length) {
       moveSettings.value.auto_move_enabled = false
-      alertWarning({ title: '无法开启自动整理', message: '当前工作区暂无启用的整理规则，请先在下方添加并启用至少一条整理规则后再开启！' })
+      alertWarning({ title: '无法开启自动归档分流', message: '当前工作区暂无启用的归档规则，请先在下方添加并启用至少一条归档规则后再开启！' })
       return
     }
   }
@@ -462,9 +462,9 @@ const movePoll = usePolling(async () => {
       if (data.settings) moveSettings.value = { ...moveSettings.value, ...data.settings }
       if (wasRunningMove) {
         if (data.last_result && data.last_result.total_moved !== undefined) {
-          ElMessage.success(`排队整理完成：共处理 ${data.last_result.total_rules} 条规则，移动 ${data.last_result.total_moved} 个文件（转存已恢复）`)
+          ElMessage.success(`排队归档完成：共处理 ${data.last_result.total_rules} 条规则，移动 ${data.last_result.total_moved} 个文件（转存已恢复）`)
         } else {
-          ElMessage.success('排队整理流程已全部完成（转存已恢复）')
+          ElMessage.success('排队归档流程已全部完成（转存已恢复）')
         }
       }
     } else {
@@ -487,7 +487,7 @@ const onTablePickDir = ({ row, kind }) => {
   pickerRow = row
   pickerKind.value = kind
   pickerTitle.value = kind === 'move_source'
-    ? '选择整理监控的源目录'
+    ? '选择归档监控的源目录'
     : (moveSettings.value.auto_move_mode === 'library' ? '选择媒体总库目标目录' : '选择剧集目标目录')
   pickerVisible.value = true
 }
@@ -545,7 +545,7 @@ const saveMoveSettings = async () => {
     if (data && data.next_runs) {
       nextRuns.value = data.next_runs
     }
-    saveOk('整理设置已更新')
+    saveOk('归档设置已更新')
   } catch (e) {
     ElMessage.error(errMsg(e))
     loadAutoMove()
@@ -586,7 +586,7 @@ const removeFixedTime = (t) => {
 const saveMoveRule = async (rule) => {
   try {
     await api.post('/api/auto-move/rules', rule)
-    saveOk('整理规则已更新')
+    saveOk('归档规则已更新')
     await loadAutoMove()
   } catch (e) {
     ElMessage.error(errMsg(e))
@@ -603,7 +603,7 @@ const toggleDirMatch = async (row) => {
   const ok = await confirmAction({
     title: '开启云下载模式？',
     message: '本规则将按任务子目录名匹配（子目录内文件可为纯英文名），不再按文件名匹配；' +
-      '源目录根部散落的文件不参与整理；目录内广告/微小体积文件自动过滤。',
+      '源目录根部散落的文件不参与归档；目录内广告/微小体积文件自动过滤。',
     confirmText: '开启',
   })
   if (!ok) {
@@ -615,14 +615,14 @@ const toggleDirMatch = async (row) => {
 
 const deleteMoveRule = async (id) => {
   if (!await confirmAction({
-    title: '删除这条整理映射？',
+    title: '删除这条归档规则？',
     message: '删除后该规则立即失效。',
     confirmText: '删除',
     danger: true,
   })) return
   try {
     await api.delete(`/api/auto-move/rules/${id}`)
-    ElMessage.success('整理规则已删除')
+    ElMessage.success('归档规则已删除')
     await loadAutoMove()
   } catch (e) {
     ElMessage.error(errMsg(e))
@@ -646,7 +646,7 @@ const previewSingleRule = async (row) => {
 const runAutoMoveNow = async () => {
   if (runningMove.value) return
   if (!moveSettings.value.auto_move_enabled) {
-    alertWarning({ title: '功能尚未开启', message: '定时文件整理功能尚未开启，请先打开功能总开关！' })
+    alertWarning({ title: '功能尚未开启', message: '定时自动归档分流功能尚未开启，请先打开功能总开关！' })
     return
   }
   runningMove.value = true

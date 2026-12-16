@@ -3,6 +3,8 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- 为兼容未配 HTTPS 的局域网部署保留明文入口；壳内仅放行已配置面板同源的明文请求，
+         HTTPS 页面禁止混合内容，站外链接交系统浏览器，推荐面板始终使用 HTTPS -->
     <application
         android:label="@string/app_name"
         android:icon="@drawable/ic_app"

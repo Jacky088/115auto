@@ -189,14 +189,14 @@
         </div>
       </template>
       <div v-else class="empty-box">
-        暂无整理战报。配置上方整理规则并运行后，此处将展示最近一轮整理战报（不论手动或定时均自动更新）。
+        暂无整理战报。配置上方目录整理规则并运行后，此处将展示最近一轮整理战报（不论手动或定时均自动更新）。
       </div>
     </div>
   </div>
   </div>
 
   <!-- 预览抽屉 -->
-  <el-drawer v-model="previewDrawer.open" title="目录整理预览（只读不改盘）" :size="isMobile ? '94%' : '72%'">
+  <el-drawer v-model="previewDrawer.open" title="目录整理预览（只读，不修改网盘）" :size="isMobile ? '94%' : '72%'">
     <div class="mb12">
       共扫描到 <b>{{ previewDrawer.total }}</b> 个视频/原盘项目，其中
       <el-tag type="warning" size="small">{{ previewDrawer.pending_count }} 项需要调整命名/位置</el-tag>
@@ -275,7 +275,7 @@
       已过滤：非视频 {{ orgPreview.scan_stats.non_video }} ·
       类型互斥 {{ orgPreview.scan_stats.media_type_skip }} ·
       花絮广告 {{ orgPreview.scan_stats.extra_skip }} ·
-      其他规则认领 {{ orgPreview.scan_stats.dedup_seen }}
+      已被其他规则处理 {{ orgPreview.scan_stats.dedup_seen }}
     </div>
     <div v-if="orgCountdown > 0" class="stat-line">
       ⏱ {{ Math.floor(orgCountdown / 60) }} 分 {{ orgCountdown % 60 }} 秒后自动暂存
@@ -408,7 +408,7 @@ const organizeBtnTip = computed(() => {
   if (!status.value.running) return '顶栏系统处于停止状态，请先启动系统'
   if (!organizeEnabled.value) return '「目录整理」总开关已关闭，请先在「策略与设置」中开启'
   if (activeOrganizeRules.value.length === 0) return '暂无启用的整理目录规则，请先点击上方添加'
-  if (isBusy.value) return '已有互斥的后台任务（自动归档 / 目录整理 / 媒体刮削 / STRM / 重复清理）运行中，请等待结束'
+  if (isBusy.value) return '已有互斥任务运行中（自动归档 / 目录整理 / 媒体刮削 / STRM / 重复清理），同一时间只能执行一项，请等待结束'
   return ''
 })
 

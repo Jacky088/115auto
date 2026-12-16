@@ -22,7 +22,7 @@ export function useFileOperations({
       mode: 'copy',
       items: rows.map((r) => ({ id: String(r.id), name: r.name, is_dir: r.is_dir })),
     }
-    ElMessage.success(`已复制 ${rows.length} 项，请选择目标目录后粘贴`)
+    ElMessage.success(`已复制 ${rows.length} 项，请进入目标目录后点击「粘贴」`)
   }
 
   const cutRows = (rows) => {
@@ -31,7 +31,7 @@ export function useFileOperations({
       mode: 'move',
       items: rows.map((r) => ({ id: String(r.id), name: r.name, is_dir: r.is_dir })),
     }
-    ElMessage.success(`已剪切 ${rows.length} 项，请选择目标目录后粘贴`)
+    ElMessage.success(`已剪切 ${rows.length} 项，请进入目标目录后点击「粘贴」`)
   }
 
   const copySelected = () => copyRows(selected.value)

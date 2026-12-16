@@ -134,7 +134,7 @@
       <div class="log-window" ref="logBox" @touchstart.passive="autoScroll = false">
         <div v-for="l in shownLines" :key="l._uid" class="log-line">
           <span style="color: var(--text-muted)">{{ ts(l.ts) }}</span>
-          <span :class="'lv-' + l.level">[{{ l.level }}]</span>
+          <span :class="'lv-' + l.level">[{{ levelLabel(l.level) }}]</span>
           <span v-if="l.account_id && l.account_id !== currentAccountId" class="ws-badge" :title="'来自 ' + accountLabel(l.account_id)">{{ accountLabel(l.account_id) }}</span>
           <span class="mod">{{ moduleLabel(l.module) }}</span>
           <span>{{ l.message }}</span>
@@ -149,6 +149,7 @@ import { computed, defineAsyncComponent, h, nextTick, onMounted, onUnmounted, re
 import { api, fmtSize, fmtTime, statusLabel, statusTagType } from '../api'
 import { usePolling } from '../composables/usePolling'
 import { useAccountStore } from '../composables/accountStore'
+import { moduleLabel, LOG_LEVEL_LABELS } from '../utils/logModules'
 import RiskCooldownCard from '../components/dashboard/RiskCooldownCard.vue'
 
 // ECharts 体积较大：异步拆包加载，并提供轻量骨架避免图表面板加载期间留白
@@ -181,36 +182,7 @@ const autoScroll = ref(true)
 const logBox = ref(null)
 
 // ---- 模块筛选：从日志流中出现过的 module 动态收集 ----
-const MODULE_LABELS = {
-  system: '系统',
-  transfer: '频道转存',
-  polling: '网页轮询',
-  userbot: 'TG 客户端',
-  pipeline: '消息处理',
-  resolver: '链接解析',
-  backfill: '缺口补漏',
-  subscribe: '订阅追剧',
-  offline: '云下载',
-  115: '115 网盘',
-  auto_move: '分流归档',
-  organize: '目录整理',
-  scrape: '媒体刮削',
-  strm: 'STRM / Emby',
-  dedupe: '重复清理',
-  scan: '目录扫描',
-  rules: '匹配规则',
-  blacklist: '黑名单',
-  channels: '频道管理',
-  account: '工作区管理',
-  health: '健康监控',
-  database: '数据库',
-  wizard: '初始化向导',
-  backup: '备份恢复',
-  webdav: 'WebDAV',
-  notify: '消息通知',
-  auth: '账号安全',
-}
-const moduleLabel = (m) => MODULE_LABELS[m] || m
+const levelLabel = (lv) => LOG_LEVEL_LABELS[lv] || lv
 const modFilter = ref('')
 // 实时日志作用域：默认仅当前工作区 + 系统日志；显式开启后展示全部工作区（会话内记忆）
 const LOG_SCOPE_KEY = '115as_log_include_all'
@@ -290,9 +262,8 @@ const cards = computed(() => {
       valueColor: queue > 0 ? '#d97706' : 'var(--saas-text-main)',
       chip: queue > 0 ? 'rgba(217,119,6,.12)' : 'rgba(100,116,139,.10)',
       icon: 'FolderOpened',
-      badge: `监控 ${channels} 频道`,
-      badgeTone: channels > 0 ? 'is-info' : 'is-muted',
-      sub: queue > 0 ? '处理中' : '队列空闲',
+      badge: `${queue > 0 ? '待处理' : '队列空闲'} · 监控 ${channels} 频道`,
+      badgeTone: queue > 0 ? 'is-info' : 'is-muted',
       to: '/account',
     },
   ]

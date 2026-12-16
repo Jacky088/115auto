@@ -20,21 +20,21 @@
       <el-table :data="rules" size="small">
         <template #empty>
           <div class="rules-empty-box">
-            <p>暂无整理规则，点击下方或上方「添加整理规则」配置对应关系</p>
+            <p>暂无归档规则，点击下方或上方「添加归档规则」配置对应关系</p>
             <el-button type="primary" plain size="small" style="margin-top: 6px" @click="$emit('add')">
               <el-icon><Plus /></el-icon>
-              <span>添加整理规则</span>
+              <span>添加归档规则</span>
             </el-button>
           </div>
         </template>
-        <el-table-column label="整理模式" width="115">
+        <el-table-column label="归档模式" width="125">
           <template #default="{ row }">
             <el-tag
               :type="(row.mode === 'library' || (!row.mode || row.mode === 'default') && moveSettings.auto_move_mode === 'library') ? 'success' : 'primary'"
               effect="plain"
               size="small"
             >
-              {{ (row.mode === 'library' || (!row.mode || row.mode === 'default') && moveSettings.auto_move_mode === 'library') ? '总库分流' : '精确匹配' }}
+              {{ (row.mode === 'library' || (!row.mode || row.mode === 'default') && moveSettings.auto_move_mode === 'library') ? '总库智能分流' : '一对一精确匹配' }}
             </el-tag>
           </template>
         </el-table-column>

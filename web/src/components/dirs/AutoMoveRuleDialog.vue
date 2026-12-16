@@ -8,9 +8,9 @@
     @open="onOpen"
   >
     <el-form class="add-rule-form" :model="newRuleForm" label-width="100px" size="small">
-      <el-form-item label="整理模式">
+      <el-form-item label="归档模式">
         <el-radio-group v-model="newRuleForm.mode">
-          <el-radio value="default">跟随默认 ({{ moveSettings.auto_move_mode === 'library' ? '总库分流' : '一对一精确' }})</el-radio>
+          <el-radio value="default">跟随默认 ({{ moveSettings.auto_move_mode === 'library' ? '总库智能分流' : '一对一精确匹配' }})</el-radio>
           <el-radio value="library">总库智能分流</el-radio>
           <el-radio value="exact">一对一精确匹配</el-radio>
         </el-radio-group>
@@ -64,7 +64,7 @@
                 <el-tooltip placement="top" effect="dark">
                   <template #content>
                     默认仅移动文件名含汉字的资源以防误动系统或杂项文件。<br />
-                    开启后允许纯英文文件名及英文子库目录（如 Breaking Bad）参与整理，仍受媒体扩展名白名单与预告/花絮过滤保护。
+                    开启后允许纯英文文件名及英文子库目录（如 Breaking Bad）参与归档，仍受媒体扩展名白名单与预告/花絮过滤保护。
                   </template>
                   <el-icon class="info-tip-icon" :size="14" tabindex="0"><InfoFilled /></el-icon>
                 </el-tooltip>
@@ -219,7 +219,7 @@ const confirmAddMoveRule = async () => {
     newRuleForm.value.keyword = ''
     await alertWarning({
       title: '源目录与目标目录不能相同或互相包含',
-      message: '请确保源目录与目标目录相互独立，避免整理时产生循环移动。',
+      message: '请确保源目录与目标目录相互独立，避免归档时产生循环移动。',
     })
     return
   }
@@ -235,7 +235,7 @@ const confirmAddMoveRule = async () => {
       allow_english: !!newRuleForm.value.allow_english,
     })
     visible.value = false
-    ElMessage.success('整理规则已添加')
+    ElMessage.success('归档规则已添加')
     emit('created')
   } catch (e) {
     ElMessage.error(errMsg(e))

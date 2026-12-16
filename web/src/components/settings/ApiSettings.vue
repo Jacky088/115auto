@@ -98,7 +98,7 @@ const saveToken = async () => {
     await api.put('/api/settings', { api_token: val })
     emit('syncF', { api_token: val ? SECRET_MASK : '' })
     af.token = ''
-    ElMessage.success(val ? 'API Token 已保存并加密隐藏' : '已关闭对外 API')
+    ElMessage.success(val ? 'API Token 已保存（不回显）' : '已关闭对外 API')
   } catch (e) {
     ElMessage.error(errMsg(e))
     throw e

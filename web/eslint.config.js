@@ -38,6 +38,26 @@ export default [
     },
   },
   {
+    // 单元测试文件运行在 Node + Vitest 环境，需声明测试全局变量
+    files: ['src/**/*.test.js'],
+    languageOptions: {
+      ecmaVersion: 'latest',
+      sourceType: 'module',
+      globals: {
+        ...globals.node,
+        describe: 'readonly',
+        it: 'readonly',
+        test: 'readonly',
+        expect: 'readonly',
+        vi: 'readonly',
+        beforeAll: 'readonly',
+        afterAll: 'readonly',
+        beforeEach: 'readonly',
+        afterEach: 'readonly',
+      },
+    },
+  },
+  {
     files: ['public/sw.js'],
     languageOptions: {
       ecmaVersion: 'latest',

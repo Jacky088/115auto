@@ -101,7 +101,7 @@
             （{{ folderCount }} 个文件夹，{{ fileCount }} 个文件）
           </template>
         </template>
-        <template v-if="clipboard"> · 剪贴板 {{ clipboard.items.length }} 项待{{ clipboard.mode === 'copy' ? '复制' : '移动' }}</template>
+        <template v-if="clipboard"> · 剪贴板 {{ clipboard.items.length }} 项待{{ clipboard.mode === 'copy' ? '复制' : '剪切' }}</template>
       </span>
       <el-pagination
         layout="total, sizes, prev, pager, next"

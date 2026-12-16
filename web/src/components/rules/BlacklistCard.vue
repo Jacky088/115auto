@@ -122,7 +122,7 @@
                 type="warning"
                 text
                 @click="releaseHit(row, true)"
-              >放行并移除词</el-button>
+              >放行并移除该词</el-button>
             </div>
           </template>
         </el-table-column>
@@ -175,7 +175,7 @@
         <h4>一、作用机制</h4>
         <p>
           转存前会先读取分享内的<b>文件列表</b>：只要任意一个文件名命中你设置的正则，
-          <b>整个分享就会被跳过</b>（记录为「黑名单」状态，可到命中记录里放行）。适合过滤广告文件、样本、垃圾附件等。
+          <b>整个分享就会被跳过</b>（记录为「已拦截」状态，可到命中记录里放行）。适合过滤广告文件、样本、垃圾附件等。
         </p>
         <p class="eg">例：设置 <code>\.url$</code> 后，分享内含有「更多资源点这里.url」这类广告文件的分享会被整体拦截。</p>
         <h4>二、语法要点</h4>
@@ -317,9 +317,8 @@ const addBlacklistItem = async () => {
   if (blTab.value === 'file_pattern') {
     const lines = blNewValue.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
     for (const line of lines) {
-      if (line.length > 200) {
-        blNewValue.value = ''
-        alertWarning({ title: '正则过长', message: `「${line.slice(0, 30)}…」超过 200 个字符限制` })
+      if (line.length > 500) {
+        alertWarning({ title: '正则过长', message: `「${line.slice(0, 30)}…」超过 500 个字符限制` })
         return
       }
       try {

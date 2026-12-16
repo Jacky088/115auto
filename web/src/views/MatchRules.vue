@@ -254,7 +254,7 @@ const renumberRules = () => {
 const removeRule = async (row) => {
   if (!await confirmAction({
     title: '删除这条规则？',
-    message: '保存后立即生效。',
+    message: '删除后将把该规则从当前规则列表移除，需点击「保存规则」后才会生效。',
     confirmText: '删除',
     danger: true,
   })) return
@@ -310,7 +310,6 @@ const saveRules = async () => {
     const r = rules.value[i]
     const p = Number(r.priority)
     if (!Number.isInteger(p) || p < 1 || p > 9999) {
-      r.priority = 10
       alertWarning({ title: '规则配置无效', message: `第 ${i + 1} 条规则的优先级必须是 1 ~ 9999 之间的整数` })
       return
     }
@@ -320,7 +319,6 @@ const saveRules = async () => {
     }
     if (regexError(r.pattern)) {
       const err = regexError(r.pattern)
-      r.pattern = ''
       alertWarning({ title: '规则配置无效', message: `第 ${i + 1} 条规则的${err}` })
       return
     }

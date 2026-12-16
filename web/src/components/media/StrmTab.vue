@@ -120,6 +120,10 @@
             </div>
           </div>
 
+          <div v-if="latestReport.warnings && latestReport.warnings.length" class="tip-box is-warn mt8">
+            <div v-for="(w, i) in latestReport.warnings" :key="i">{{ w }}</div>
+          </div>
+
           <el-table v-if="latestReport.groups && latestReport.groups.length" :data="latestReport.groups" size="small" stripe>
             <el-table-column label="作品 / 剧集" min-width="200" show-overflow-tooltip>
               <template #default="{ row }">
@@ -192,7 +196,7 @@ const strmBtnTip = computed(() => {
   if (!status.value.running) return '顶栏系统处于停止状态，请先启动系统'
   if (!strmEnabled.value) return '「STRM 生成」总开关已关闭，请先在「策略与设置」中开启'
   if (!status.value.strm_configured) return '请先在「策略与设置」配置并保存 OpenList 公网地址与挂载路径'
-  if (isBusy.value) return '已有互斥后台任务运行中（严格互斥），请等待结束'
+  if (isBusy.value) return '已有互斥任务运行中，请等待结束'
   return ''
 })
 

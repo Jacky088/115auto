@@ -39,7 +39,7 @@
     <template v-if="clipboard">
       <el-divider direction="vertical" />
       <el-tag type="info" effect="plain" closable class="clip-tag" @close="$emit('clear-clipboard')">
-        剪贴板：{{ clipboard.mode === 'copy' ? '复制' : '移动' }} {{ clipboard.items.length }} 项
+        剪贴板：{{ clipboard.mode === 'copy' ? '复制' : '剪切' }} {{ clipboard.items.length }} 项
       </el-tag>
       <el-tooltip :disabled="!isSearching" content="请先退出搜索后再粘贴" placement="top">
         <span>

@@ -1,4 +1,6 @@
 @import './styles/tokens.css';
 @import './styles/element-overrides.css';
+@import './styles/element-widgets.css';
+@import './styles/element-tables.css';
 @import './styles/layout-and-dark.css';
 @import './styles/patterns.css';

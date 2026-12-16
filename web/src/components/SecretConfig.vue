@@ -3,7 +3,7 @@
     <!-- 已配置：隐藏输入框，只显示状态 + 更换按钮（紧凑单行） -->
     <template v-if="configured && !editing">
       <div class="sc-ok">
-        <el-tag type="success" effect="plain" size="small">✓ 已配置</el-tag>
+        <el-tag type="success" effect="plain" size="small">✓ 已配置（不回显）</el-tag>
         <el-button text type="primary" size="small" @click="$emit('open'); editing = true">更换</el-button>
       </div>
     </template>

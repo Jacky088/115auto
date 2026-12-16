@@ -28,8 +28,8 @@
         <el-form-item label="手机号">
           <el-input v-model="form.phone" autocomplete="off" :placeholder="phonePlaceholder" />
         </el-form-item>
-        <el-button type="primary" :loading="busy" @click="startLogin">发送验证码并校验</el-button>
-        <span class="ub-hint">发送验证码本身就会校验 API ID / API Hash 是否正确</span>
+        <el-button type="primary" :loading="busy" @click="startLogin">发送验证码（同时校验 API 凭证）</el-button>
+        <span class="ub-hint">发送验证码时会同时校验 API ID / API Hash 是否正确</span>
       </template>
       <template v-else-if="flowStep === 1">
         <el-form-item label="验证码">
@@ -53,7 +53,7 @@
       <el-button type="primary" plain :loading="testing" @click="runTest">
         测试连接与频道
       </el-button>
-      <span class="ub-hint">逐个验证已启用的 Userbot 频道能否正常收到消息</span>
+      <span class="ub-hint">逐个验证已启用的 Userbot 频道是否可访问（能否解析到频道实体）</span>
       <div v-if="testResult" class="ub-result">
         <el-alert v-if="!testResult.ok && testResult.err" :title="testResult.err" type="error"
                   :closable="false" show-icon />
@@ -143,7 +143,7 @@ const startLogin = async () => {
       api_id: Number(form.api_id), api_hash: form.api_hash.trim(), phone: form.phone.trim(),
     })
     flowStep.value = 1
-    ElMessage.success('验证码已发送，请查收 TG 官方消息')
+    ElMessage.success('验证码已发送，请在 Telegram 官方会话或已登录设备中查收')
   } catch (e) { flowErr.value = errMsg(e) } finally { busy.value = false }
 }
 

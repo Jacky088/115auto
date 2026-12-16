@@ -24,7 +24,7 @@
           </div>
           <el-tooltip
             :disabled="davReady"
-            content="WebDAV 尚未配置或测试未通过，请先在右侧配置"
+            content="WebDAV 尚未配置或测试未通过，请先在下方配置"
             placement="top"
           >
             <div class="switch-row">
@@ -120,8 +120,8 @@
             </div>
             <div class="channel-desc">
               备份文件将按设定的周期自动生成整机迁移包并上传至已配置的 WebDAV 目录，并按策略自动轮转旧备份。<br />
-              <b>固定策略：</b>固定打包为「瘦身数据库 + 仅 .nfo」（不含海报大图与敏感凭据），不受右侧手动迁移包档位影响。<br />
-              <b>恢复方式：</b>点击右侧「从 WebDAV 恢复历史备份」即可在线拉取远端历史备份包并执行覆盖还原。
+              <b>固定策略：</b>固定打包为「瘦身数据库 + 仅 .nfo」（不含海报大图与敏感凭据），不受手动迁移包档位影响。<br />
+              <b>恢复方式：</b>点击「从 WebDAV 恢复历史备份」即可在线拉取远端历史备份包并执行覆盖还原。
             </div>
             <div class="channel-retention-row">
               <span class="channel-retention-label">自动清理：</span>
@@ -167,7 +167,7 @@
             </div>
             <div class="channel-desc">
               备份文件将按设定的周期自动保存至服务器 <code>data/backups/</code> 目录，并自动保留最新 10 份历史备份。<br />
-              <b>恢复方式：</b>点击右侧「查看并恢复本地备份」可查看本地备份列表、下载文件或一键执行覆盖还原。
+              <b>恢复方式：</b>点击「查看并恢复本地备份」可查看本地备份列表、下载文件或一键执行覆盖还原。
             </div>
           </div>
         </div>

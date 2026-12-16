@@ -7,7 +7,7 @@
     <div class="pipe-dot">1</div>
     <div class="pipe-box">
       <div class="pipe-head has-body">
-        <div class="pipe-title">清理规则（按 sha1 查重）</div>
+        <div class="pipe-title">清理规则（按 SHA1 查重）</div>
         <div class="step-ops">
           <el-button type="warning" size="small" @click="openDedupeRuleDialog()">+ 添加清理规则</el-button>
         </div>
@@ -25,7 +25,7 @@
           </template>
         </el-table-column>
         <el-table-column label="忽略小于" width="95" align="center">
-          <template #default="{ row }">{{ row.min_size_mb ? `${row.min_size_mb} MB` : '不限' }}</template>
+          <template #default="{ row }">{{ row.min_size_mb ? `${row.min_size_mb} MB` : '不过滤' }}</template>
         </el-table-column>
         <el-table-column label="启用" width="75" align="center">
           <template #default="{ row }">
@@ -182,7 +182,7 @@
             <span class="required-warn">（* 必选：必须选取扫描目录）</span>
           </div>
         </div>
-        <div class="tip-block">将在此目录内扫描 sha1 完全相同的重复文件（必须选取）</div>
+        <div class="tip-block">将在此目录内扫描 SHA1 完全相同的重复文件（必须选取）</div>
       </el-form-item>
       <el-form-item label="扫描范围">
         <el-radio-group v-model="dedupeRuleDialog.include_subdirs">
@@ -231,7 +231,7 @@
       :closable="false"
       show-icon
       class="mb12"
-      :title="`未发现 sha1 完全相同的重复文件（已扫描 ${dedupePreview.stats.scanned || 0} 个文件）`"
+      :title="`未发现 SHA1 完全相同的重复文件（已扫描 ${dedupePreview.stats.scanned || 0} 个文件）`"
     />
     <div class="mb12" style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center">
       <el-tag type="warning" effect="dark" size="small">重复组 {{ dedupePreview.stats.duplicate_groups || 0 }} 个</el-tag>
@@ -239,7 +239,7 @@
       <el-tag size="small">已勾选删除 {{ dedupeDeleteCount }} 个</el-tag>
       <el-tag type="info" size="small">已扫描 {{ dedupePreview.stats.scanned || 0 }} 个文件</el-tag>
       <span class="step-meta">
-        sha1 为空跳过 {{ dedupePreview.stats.no_sha1 || 0 }} · 小于阈值跳过 {{ dedupePreview.stats.small_skipped || 0 }}
+        SHA1 为空跳过 {{ dedupePreview.stats.no_sha1 || 0 }} · 小于阈值跳过 {{ dedupePreview.stats.small_skipped || 0 }}
       </span>
     </div>
 
@@ -251,7 +251,7 @@
     <div v-if="pagedDedupeGroups.length" class="dedupe-group-list">
       <div v-for="g in pagedDedupeGroups" :key="g.sha1" class="dedupe-group">
         <div class="dg-head">
-          <el-tag size="small" effect="plain">sha1 {{ g.sha1.slice(0, 12) }}</el-tag>
+          <el-tag size="small" effect="plain">SHA1 {{ g.sha1.slice(0, 12) }}</el-tag>
           <span>每个 {{ fmtSizeMb(g.size) }}</span>
           <span>本组可释放 {{ fmtSizeMb(g.freeable) }}</span>
           <span>{{ g.items.length }} 个副本</span>
@@ -284,7 +284,7 @@
         </div>
       </div>
     </div>
-    <el-empty v-else :image-size="70" description="没有扫描到 sha1 完全相同的重复文件" />
+    <el-empty v-else :image-size="70" description="没有扫描到 SHA1 完全相同的重复文件" />
 
     <el-pagination
       v-if="dedupeGroupPageCount > 1"
@@ -363,7 +363,7 @@ const dedupeBtnTip = computed(() => {
   if (!status.value.running) return '顶栏系统处于停止状态，请先启动系统'
   if (!dedupeEnabled.value) return '「重复清理」总开关已关闭，请先在「策略与设置」中开启'
   if (activeDedupeRules.value.length === 0) return '暂无启用的清理规则，请先点击上方添加'
-  if (isBusy.value) return '正在执行互斥任务（自动归档 / 目录整理 / 媒体刮削 / STRM / 重复清理），同一时间只能做一件，请稍候'
+  if (isBusy.value) return '已有互斥任务正在执行（自动归档 / 目录整理 / 媒体刮削 / STRM / 重复清理），同一时间只能执行一项，请稍候'
   return ''
 })
 
@@ -592,7 +592,7 @@ async function confirmDedupe() {
       title: '当前无法执行重复清理',
       message: !status.value.running
         ? '顶栏系统处于停止状态，请先启动系统。'
-        : (!dedupeEnabled.value ? '「重复清理」总开关已关闭，请先在「策略与设置」中开启。' : '已有独占任务正在运行，请等待结束后再试。'),
+        : (!dedupeEnabled.value ? '「重复清理」总开关已关闭，请先在「策略与设置」中开启。' : '已有互斥任务正在执行，请等待结束后再试。'),
     })
     return
   }

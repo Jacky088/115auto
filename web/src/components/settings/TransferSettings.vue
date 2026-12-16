@@ -4,7 +4,7 @@
     <div class="section-card">
       <div class="section-title">功能开关</div>
       <div class="tip-box is-neutral" style="width: 100%; margin-bottom: 12px">
-        以下转存与云下载开关按<strong>当前工作区独立保存</strong>；Telegram、代理、防风控计划与自动备份等服务级配置为全局共享。
+        以下「115 分享转存」「云下载」开关按<strong>当前工作区独立保存</strong>；下方的「分享追更」「按文件名去重」以及 Telegram、代理、防风控计划与自动备份等服务级配置为全局共享。
       </div>
       <el-form-item label="转存与云下载总开关">
         <div class="feature-switches-grid">
@@ -96,7 +96,7 @@
 
       <el-form-item label="TG 代理">
         <div v-if="f.proxy === SECRET_MASK && !editingProxy" class="range-row" style="width: 100%; align-items: center">
-          <el-tag type="success" effect="plain">✓ 已配置并加密隐藏</el-tag>
+          <el-tag type="success" effect="plain">✓ 已配置（不回显）</el-tag>
           <el-button size="small" @click="startEditProxy">更换</el-button>
         </div>
         <div v-else class="range-row input-btn-row" style="width: 100%">

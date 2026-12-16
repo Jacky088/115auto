@@ -37,10 +37,10 @@ test.describe('115AutoSave UI Smoke', () => {
         })
       }
       if (url.includes('/api/health')) {
-        return route.fulfill({ json: { ok: true, version: '2.1.0' } })
+        return route.fulfill({ json: { ok: true, version: '3.0.0' } })
       }
       if (url.includes('/api/version')) {
-        return route.fulfill({ json: { version: '2.1.0' } })
+        return route.fulfill({ json: { version: '3.0.0' } })
       }
       if (url.includes('/api/dashboard/stats')) {
         return route.fulfill({

@@ -52,6 +52,11 @@ const openMkdir = () => {
   mkdirVisible.value = true
 }
 
+const hasIllegalLineBreak = (s) => Array.from(s).some((ch) => {
+  const code = ch.charCodeAt(0)
+  return code === 0 || code === 10 || code === 13
+})
+
 const openRename = (row) => {
   if (!row) return
   renameForm.id = String(row.id)
@@ -68,8 +73,15 @@ const saveMkdir = async () => {
     return
   }
   if (/[/\\]/.test(name)) {
-    mkdirName.value = ''
     alertWarning({ title: '名称格式不合法', message: '文件夹名称不能包含 / 或 \\' })
+    return
+  }
+  if (hasIllegalLineBreak(name)) {
+    alertWarning({ title: '名称格式不合法', message: '文件夹名称不能包含换行或空字符' })
+    return
+  }
+  if (new TextEncoder().encode(name).length > 255) {
+    alertWarning({ title: '名称过长', message: '文件夹名称不能超过 255 字节（UTF-8 编码）' })
     return
   }
   busy.value = true
@@ -94,8 +106,15 @@ const saveRename = async () => {
     return
   }
   if (/[/\\]/.test(name)) {
-    renameForm.name = ''
     alertWarning({ title: '名称格式不合法', message: '名称不能包含 / 或 \\' })
+    return
+  }
+  if (hasIllegalLineBreak(name)) {
+    alertWarning({ title: '名称格式不合法', message: '名称不能包含换行或空字符' })
+    return
+  }
+  if (new TextEncoder().encode(name).length > 255) {
+    alertWarning({ title: '名称过长', message: '名称不能超过 255 字节（UTF-8 编码）' })
     return
   }
   if (name === renameForm.origName) {

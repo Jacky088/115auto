@@ -34,7 +34,7 @@
               风控冷却 {{ acc.risk.cooldown_remaining_sec }}s
             </el-tag>
             <el-tag v-if="acc.cookie_ok === false" size="small" type="danger">未登录 / 失效</el-tag>
-            <el-tag v-else-if="acc.cookie_ok === true" size="small" type="success">在线</el-tag>
+            <el-tag v-else-if="acc.cookie_ok === true" size="small" type="success">有效</el-tag>
             <el-tag v-else size="small" type="info">待检测</el-tag>
             <el-tag v-if="acc.gate_busy" size="small" type="warning" effect="plain">
               {{ acc.active_mode === 'organizing' ? '整理中' : '转存中' }}
@@ -148,7 +148,7 @@
         </div>
 
         <div class="tip-box">
-          <span>新工作区默认处于「停用」状态，定时自动归档分流等配置相互独立。创建后请先在下方「115 网盘」卡片绑定登录态并添加监控频道，配置就绪后再开启「启用」。</span>
+          <span>新工作区默认处于「停用」状态，定时自动归档分流等配置相互独立。创建后请先切换到新工作区，再在下方「115 网盘」卡片绑定登录态并添加监控频道，配置就绪后再开启「启用」。</span>
         </div>
       </el-form>
       <template #footer>
@@ -242,7 +242,7 @@ const onSetDefault = async (acc) => {
   try {
     await api.post(`/api/accounts/${acc.id}/default`)
     await loadAccounts()
-    saveOk(`已将「${acc.name}」设为默认账户`)
+    saveOk(`已将「${acc.name}」设为默认工作区`)
   } catch (e) {
     await alertWarning({ title: '设置失败', message: errMsg(e) })
   } finally {
@@ -295,7 +295,7 @@ const openAddDialog = () => {
 const submitAdd = async () => {
   const name = addForm.name.trim()
   if (!name) {
-    await alertWarning({ title: '请填写账户名称', message: '请先输入便于识别的账户名称（例如：115 备用号）。' })
+    await alertWarning({ title: '请填写工作区名称', message: '请先输入便于识别的工作区名称（例如：115 备用号）。' })
     return
   }
   addSaving.value = true
@@ -340,7 +340,7 @@ const openRename = (acc) => {
 const submitRename = async () => {
   const name = renameValue.value.trim()
   if (!name) {
-    await alertWarning({ title: '请填写账户名称', message: '账户名称不能为空。' })
+    await alertWarning({ title: '请填写工作区名称', message: '工作区名称不能为空。' })
     return
   }
   if (!renameTarget.value) return
@@ -349,7 +349,7 @@ const submitRename = async () => {
     await api.patch(`/api/accounts/${renameTarget.value.id}`, { name })
     await loadAccounts()
     renameVisible.value = false
-    saveOk('已更新账户名称')
+    saveOk('已更新工作区名称')
   } catch (e) {
     await alertWarning({ title: '重命名失败', message: errMsg(e) })
   } finally {

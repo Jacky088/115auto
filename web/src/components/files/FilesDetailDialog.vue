@@ -27,7 +27,7 @@
           </div>
         </el-descriptions-item>
 
-        <el-descriptions-item label="文件 ID">
+        <el-descriptions-item :label="detailRow.is_dir ? '目录 ID' : '文件 ID'">
           <div class="detail-val-row">
             <span class="mono break-all">{{ detailRow.id }}</span>
             <el-button text type="primary" size="small" @click="$emit('copy-text', detailRow.id)">复制</el-button>
@@ -50,7 +50,7 @@
               size="small"
               @click="$emit('locate-parent', detailRow)"
             >
-              进入目录
+              进入所在目录
             </el-button>
           </div>
         </el-descriptions-item>
@@ -72,7 +72,7 @@
               </span>
               <el-button text type="primary" size="small" @click="$emit('calc-dir-stat', detailRow, true)">刷新</el-button>
             </template>
-            <el-button v-else text type="primary" size="small" @click="$emit('calc-dir-stat', detailRow, false)">点击统计</el-button>
+            <el-button v-else text type="primary" size="small" @click="$emit('calc-dir-stat', detailRow, false)">统计大小</el-button>
           </div>
         </el-descriptions-item>
 

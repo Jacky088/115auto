@@ -7,7 +7,7 @@
             {{ risk.cooling ? '115 风控冷却中' : '115 自适应退避中' }}
           </el-tag>
           <span class="risk-meta">
-            风控降速 {{ risk.level }}/{{ risk.max_level }} 级（间隔 {{ risk.pace_factor }} 倍）
+            风控降速 {{ risk.level }}/{{ risk.max_level }} 级（间隔为平时的 {{ risk.pace_factor }} 倍）
             <template v-if="remain > 0"> · 剩余冷却 <b>{{ fmtRemain(remain) }}</b></template>
           </span>
         </div>
