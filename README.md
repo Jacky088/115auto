@@ -61,6 +61,7 @@ cat data/initial_password.txt   # 登录后在右上角修改密码，文件会�
 > **公网安全建议**：
 > - compose 默认监听所有网卡（`0.0.0.0:38080`，方便首次安装直连测试）；**测试通过后请尽快配置 HTTPS 反向代理，并在 `.env` 写入 `PAN_BIND_IP=127.0.0.1` 收紧为本机回环**，或用云防火墙把 38080 的来源 IP 限制为可信地址；
 > - 公网务必套 Caddy/Nginx 自动 HTTPS，并在 `.env` 配置 `TRUSTED_PROXIES=127.0.0.1,172.16.0.0/12` 以保证登录限速（单 IP 5 次/分钟）准确；系统默认开启 `TRUST_CLOUDFLARE=1`（自动信任 Cloudflare 小黄云回源 IP 段，可设为 `0` 关闭）；
+> - 使用 Cloudflare 小黄云（橙云回源到 VPS）时保持 `PAN_BIND_IP=0.0.0.0`（改成 `127.0.0.1` 后 Cloudflare 回源连不上）；注意 Cloudflare 代理只支持 80/8080/2052/2082/2086/2095 与 443/2053/2083/2087/2096/8443 端口，`38080` 需改为上述端口或改用 Cloudflare Tunnel；若用 Tunnel（cloudflared 在本机转发到 `127.0.0.1:38080`），才可设 `PAN_BIND_IP=127.0.0.1` 并配置 `TRUSTED_PROXIES=127.0.0.1,172.16.0.0/12`；
 > - 登录态为 HttpOnly Cookie，右上角「退出登录」会吊销全部已签发会话；
 > - 海外 VPS 扫码若遇 115 IP 风控，可在「账号管理」手动导入本机浏览器 Cookie。
 

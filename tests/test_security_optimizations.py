@@ -163,10 +163,10 @@ def test_doctor_warns_on_plain_http_direct_access(monkeypatch):
     monkeypatch.setattr(pan, "check_login", lambda force=False: {"ok": True, "name": "tester"})
     monkeypatch.setattr(pan, "space_info", lambda force=False: {"total": 100, "use": 10, "free": 90})
 
-    def _proxy_check(remote_ip: str, scheme: str):
+    def _proxy_check(remote_ip: str, scheme: str, headers: dict | None = None):
         req = SimpleNamespace(
             client=SimpleNamespace(host=remote_ip),
-            headers={},
+            headers=headers or {},
             url=SimpleNamespace(scheme=scheme),
         )
         res = manage.system_doctor(req)
@@ -178,3 +178,13 @@ def test_doctor_warns_on_plain_http_direct_access(monkeypatch):
     # 本机回环访问或已启用 HTTPS 时不告警
     assert _proxy_check("127.0.0.1", "http")["status"] == "ok"
     assert _proxy_check("203.0.113.9", "https")["status"] == "ok"
+    # 经 Cloudflare 小黄云（橙云）HTTPS 回源：容器内 scheme 仍是 http，但 X-Forwarded-Proto=https
+    # 且直连来源命中默认信任的 CF 回源段，不应误报明文告警
+    from backend import config
+
+    monkeypatch.setattr(config, "TRUSTED_PROXIES", config._CLOUDFLARE_PROXIES)
+    cf_https = _proxy_check(
+        "104.16.1.2", "http",
+        {"cf-connecting-ip": "198.51.100.7", "x-forwarded-proto": "https"},
+    )
+    assert cf_https["status"] == "ok"

@@ -7,7 +7,7 @@ from ... import config, database as db
 from ...core import logstream
 from ...pan115 import client as pan, manager as pan_mgr
 from ..deps import require_user
-from ._common import _is_trusted_proxy
+from ._common import _is_https, _is_trusted_proxy
 
 router = APIRouter()
 
@@ -204,9 +204,10 @@ def system_doctor(request: Request = None, _=Depends(require_user)):
                 f"检测到请求经{'Cloudflare/' if has_cf else ''}反代转发（直连来源 {remote or '未知'} 未命中可信白名单），"
                 "若经本机 Nginx/Caddy 转发请在 .env 填写 TRUSTED_PROXIES=127.0.0.1,172.16.0.0/12",
             )
-        # 默认放开直连便于首次测试；远程走明文 HTTP 时提醒尽快切换 HTTPS 反代并收紧监听范围
-        scheme = getattr(getattr(request, "url", None), "scheme", "") or ""
-        if scheme == "http" and remote not in ("127.0.0.1", "::1", "localhost"):
+        # 默认放开直连便于首次测试；远程走明文 HTTP 时提醒尽快切换 HTTPS 反代并收紧监听范围。
+        # 用 _is_https 而非 request.url.scheme：经 Cloudflare 等可信反代时容器内看到的是 http，
+        # 需按 X-Forwarded-Proto 判定，否则 HTTPS 用户会被误报。
+        if not _is_https(request) and remote not in ("127.0.0.1", "::1", "localhost"):
             return (
                 "warn",
                 f"当前通过明文 HTTP 直连访问（来源 {remote or '未知'}）；测试完成后请配置 HTTPS 反向代理，"
