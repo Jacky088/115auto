@@ -16,7 +16,7 @@ import re
 from dataclasses import dataclass
 
 from ..pan115.client import (
-    normalize_title,
+    normalize_title,  # noqa: F401  (兼容 tasks.py 等既有导入路径)
     parse_season_number,
     strip_duplicate_suffix,
 )
@@ -28,8 +28,6 @@ from .media_patterns import (
     SUBTITLE_EXTENSIONS,
     VIDEO_EXTENSIONS,
     _ACODEC_RE,
-    _ALLOWED_TEMPLATE_FIELDS_MOVIE,
-    _ALLOWED_TEMPLATE_FIELDS_TV,
     _ANIME_BRACKET_EP_RE,
     _ANIME_DASH_EP_RE,
     _BARE_NUM_RE,
@@ -38,20 +36,17 @@ from .media_patterns import (
     _CN_EP_RE,
     _EP_PREFIX_RE,
     _EXTRA_TOKEN_RE,
-    _FMT,
     _GENERIC_PARENT_DIRS,
     _HDR_RE,
     _IMDB_TAG_RE,
     _LEADING_BRACKET_RE,
     _PART_RE,
-    _PLAIN_FIELD_RE,
     _RANGE_SE_EP_RE,
     _RES_PATTERNS,
     _SEASON_INLINE_RE,
     _SINGLE_SE_EP_RE,
     _SOURCE_RE,
     _SPECIAL_RE,
-    _SUB_LANG_TOKENS,
     _TECH_MISC_RE,
     _TMDB_TAG_RE,
     _TOTAL_EPS_RE,
@@ -61,6 +56,9 @@ from .media_patterns import (
     _VCODEC_RE,
     _X_SE_EP_RE,
 )
+
+from .media_subtitle import match_subtitle_for_video  # noqa: E402
+from .media_template import format_media_target, validate_organize_template  # noqa: E402
 
 __all__ = [
     "DEFAULT_MOVIE_TEMPLATE",
@@ -553,194 +551,3 @@ def parse_media_context(
     if pm.media_type == "tv" and pm.season is None:
         pm.season = 0 if pm.is_special else 1
     return pm
-
-
-def match_subtitle_for_video(video_name: str, sub_names: list[str]) -> list[tuple[str, str]]:
-    """在同一目录内匹配与视频主文件配套的外挂字幕，返回 [(原字幕文件名, 语言后缀如 '.chs')]。"""
-    v_clean, _ = strip_duplicate_suffix(video_name)
-    v_stem = os.path.splitext(v_clean)[0]
-    if not v_stem:
-        return []
-    v_norm = normalize_title(v_stem, fuzzy_t2s=True)
-    v_parsed = parse_media_filename(v_clean)
-    matched: list[tuple[str, str]] = []
-    for sn in sub_names:
-        s_clean, _ = strip_duplicate_suffix(sn)
-        s_root, s_ext = os.path.splitext(s_clean)
-        if s_ext.lower() not in SUBTITLE_EXTENSIONS:
-            continue
-        lang_tag = ""
-        is_hit = False
-        # 方式 1：原前缀直接匹配（兼容带语言标签 `片名.S01E01.chs.ass`）
-        if s_root == v_stem:
-            is_hit = True
-        elif s_root.lower().startswith(v_stem.lower() + "."):
-            is_hit = True
-            suffix = s_root[len(v_stem) + 1:].strip(".")
-            parts = [p for p in suffix.split(".") if p]
-            lang_parts = [p for p in parts if p.lower() in _SUB_LANG_TOKENS or len(p) <= 10]
-            if lang_parts:
-                lang_tag = "." + ".".join(lang_parts[:2])
-        else:
-            # 方式 2：归一化比对（忽略点号/下划线/空格差异）。
-            # 前缀命中时若尾部紧跟数字，必须与视频集数一致（含零填充差异）才放行，
-            # 防止 E2 的视频误配 E21 的字幕（如「番名 2」vs「番名 21」）
-            s_norm = normalize_title(s_root, fuzzy_t2s=True)
-            is_hit = s_norm == v_norm and bool(v_norm)
-            if not is_hit and v_norm and s_norm.startswith(v_norm):
-                tail = s_norm[len(v_norm):]
-                if not tail[:1].isdigit():
-                    is_hit = True
-                else:
-                    tail_num = re.match(r"\d+", tail)
-                    if (v_parsed.episode is not None and tail_num
-                            and int(tail_num.group(0)) == int(v_parsed.episode)):
-                        is_hit = True
-            if not is_hit and v_parsed.media_type == "tv" and v_parsed.episode is not None:
-                # 方式 3：同目录按季/集号兜底配对（解决 `狂飙.S01E01.2160p.mkv` 与 `狂飙.S01E01.chs.ass`）
-                s_parsed = parse_media_filename(s_clean)
-                if (
-                    s_parsed.episode == v_parsed.episode
-                    and (s_parsed.season if s_parsed.season is not None else 1)
-                    == (v_parsed.season if v_parsed.season is not None else 1)
-                ):
-                    vn_t = normalize_title(v_parsed.title, fuzzy_t2s=True)
-                    sn_t = normalize_title(s_parsed.title, fuzzy_t2s=True)
-                    if not sn_t or not vn_t or sn_t == vn_t or sn_t in vn_t or vn_t in sn_t:
-                        is_hit = True
-            if is_hit and "." in s_root:
-                parts = [x.strip() for x in s_root.split(".") if x.strip()]
-                lang_parts: list[str] = []
-                for tok in reversed(parts[1:]):
-                    if tok.lower() in _SUB_LANG_TOKENS:
-                        lang_parts.insert(0, tok)
-                    else:
-                        break
-                if lang_parts:
-                    lang_tag = "." + ".".join(lang_parts)
-        if is_hit:
-            matched.append((sn, lang_tag))
-    return matched
-
-
-
-
-
-def validate_organize_template(template: str, kind: str = "movie") -> str:
-    """校验命名模板仅包含白名单纯占位符（禁止属性访问、下标切片与格式说明符注入）。"""
-    tpl = str(template or "").strip()
-    if not tpl:
-        return ""
-    if len(tpl) > 400:
-        raise ValueError("命名模板长度不能超过 400 字符")
-    allowed = _ALLOWED_TEMPLATE_FIELDS_TV if kind == "tv" else _ALLOWED_TEMPLATE_FIELDS_MOVIE
-    try:
-        tokens = list(_FMT.parse(tpl))
-    except ValueError as e:
-        raise ValueError(f"命名模板花括号语法无效: {e}") from e
-
-    for _, field_name, format_spec, conversion in tokens:
-        if field_name is None:
-            continue
-        if conversion:
-            raise ValueError(f"命名模板不支持转换标记 !{conversion}")
-        if format_spec:
-            raise ValueError(f"命名模板不支持自定义格式说明符 :{format_spec}")
-        if not _PLAIN_FIELD_RE.fullmatch(field_name) or field_name not in allowed:
-            raise ValueError(f"命名模板包含不支持或非法占位符 {{{field_name}}}")
-    return tpl
-
-
-def _render_safe_template(
-    tpl: str,
-    mapping: dict[str, str],
-    kind: str,
-    fallback_tpl: str,
-) -> str:
-    """逐段替换白名单占位符（绕开 `str.format_map` 属性/下标求值，异常时回退默认模板）。"""
-    try:
-        safe_tpl = validate_organize_template(tpl, kind=kind) or fallback_tpl
-    except ValueError:
-        safe_tpl = fallback_tpl
-
-    tpl_clean = re.sub(r"\s*\(\{year\}\)", "{year_tag}", safe_tpl)
-    out: list[str] = []
-    for literal_text, field_name, _, _ in _FMT.parse(tpl_clean):
-        if literal_text:
-            out.append(literal_text)
-        if field_name is not None:
-            out.append(str(mapping.get(field_name, "")))
-    return "".join(out)
-
-
-def format_media_target(
-    parsed: ParsedMedia,
-    settings: dict,
-    tmdb_meta: dict | None = None,
-) -> tuple[str, str]:
-    """根据标准命名模板与（可选）TMDB 权威元数据生成 `(相对目录路径, 规范文件名)`。
-
-    例：(`狂飙 (2023) [tmdbid=215403]/Season 01`, `狂飙 - S01E01.mkv`)
-    """
-    title = (tmdb_meta or {}).get("title") or parsed.title or "未命名媒体"
-    year = str((tmdb_meta or {}).get("year") or parsed.year or "").strip()
-    tmdb_id = (tmdb_meta or {}).get("tmdb_id") or parsed.tmdb_id
-    media_type = (tmdb_meta or {}).get("media_type") or parsed.media_type or "movie"
-    append_tmdb = bool(settings.get("media_append_tmdb_tag", True))
-
-    safe_title = sanitize_filename(title)
-    year_seg = f" ({year})" if year else ""
-    tmdb_seg = f" [tmdbid={tmdb_id}]" if (append_tmdb and tmdb_id) else ""
-    res_seg = f" - {parsed.resolution}" if parsed.resolution else ""
-    part_seg = f" - {parsed.part}" if parsed.part else ""
-
-    if media_type == "tv":
-        season = 0 if parsed.is_special else (parsed.season if parsed.season is not None else 1)
-        ep = parsed.episode if parsed.episode is not None else 1
-        s00 = f"{season:02d}"
-        if parsed.episode_end and parsed.episode_end > ep:
-            e00 = f"{ep:02d}-E{parsed.episode_end:02d}"
-        else:
-            e00 = f"{ep:02d}"
-        default_tpl = DEFAULT_TV_TEMPLATE
-        tpl = str(settings.get("media_organize_template_tv") or default_tpl)
-        mapping = {
-            "title": safe_title,
-            "year": year,
-            "year_tag": year_seg,
-            "tmdb_id": str(tmdb_id or ""),
-            "tmdb_tag": tmdb_seg,
-            "season": str(season),
-            "season_00": s00,
-            "episode": str(ep),
-            "episode_00": e00,
-            "part_tag": part_seg,
-            "res_tag": res_seg,
-            "resolution": parsed.resolution,
-            "ext": parsed.ext,
-        }
-    else:
-        default_tpl = DEFAULT_MOVIE_TEMPLATE
-        tpl = str(settings.get("media_organize_template_movie") or default_tpl)
-        mapping = {
-            "title": safe_title,
-            "year": year,
-            "year_tag": year_seg,
-            "tmdb_id": str(tmdb_id or ""),
-            "tmdb_tag": tmdb_seg,
-            "part_tag": part_seg,
-            "res_tag": res_seg,
-            "resolution": parsed.resolution,
-            "ext": parsed.ext,
-        }
-
-    rendered = _render_safe_template(tpl, mapping, "tv" if media_type == "tv" else "movie", default_tpl)
-    rendered = re.sub(r"\s{2,}", " ", rendered).strip("/")
-    parts = [p for seg in rendered.split("/") if (p := sanitize_filename(seg))]
-    if len(parts) >= 2:
-        rel_dir = "/".join(parts[:-1])
-        fname = parts[-1]
-    else:
-        rel_dir = sanitize_filename(f"{safe_title}{year_seg}{tmdb_seg}".strip()) or "unsorted"
-        fname = parts[0] if parts else sanitize_filename(f"{safe_title or 'media'}{parsed.ext}")
-    return rel_dir, fname

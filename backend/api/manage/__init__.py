@@ -7,6 +7,7 @@ from . import (
     auto_move,
     backup,
     channels,
+    logs,
     rules,
     settings,
     subscriptions,
@@ -73,13 +74,10 @@ from .rules import (
     save_rules,
     test_rule,
 )
+from .logs import export_logs, get_logs, log_days, log_modules
 from .settings import (
     digest_test,
-    export_logs,
-    get_logs,
     get_settings,
-    log_days,
-    log_modules,
     put_settings,
     test_channel,
     test_notify,
@@ -132,6 +130,7 @@ for _sub in (
     rules,
     transfers,
     settings,
+    logs,
     backup,
     auto_move,
     webdav,

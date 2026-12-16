@@ -132,13 +132,10 @@ def _initial_password() -> tuple[str, bool]:
 def ensure_initial_password():
     """首次运行：把初始密码写进 settings。"""
     if not db.get_setting("web_password_hash"):
-        pwd, generated = _initial_password()
+        pwd, _ = _initial_password()
         if not pwd:
             return  # 写入失败：不落哈希，重启自动重试
         db.set_setting("web_password_hash", hash_password(pwd))
-        if not generated and pwd.lower() in _WEAK_PASSWORDS:
-            from .core import logstream
-            logstream.warn("system", "⚠️ 当前为弱初始密码，请登录后立即在右上角修改")
 
 
 def change_password(new_password: str):
