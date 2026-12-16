@@ -33,3 +33,5 @@ scratch/
 .screenshots/
 web/test-results/
 web/playwright-report/
+openlist_data/
+data/openlist_admin.txt

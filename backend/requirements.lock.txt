@@ -1,8 +1,9 @@
-# 开发/测试环境完整依赖 = requirements.lock（运行时精确版本）+ pytest 系工具。
+# 开发/测试环境完整依赖 = requirements.lock（运行时精确版本）+ pytest 与 Ruff 工具。
 # 直接通过 -r 引用 requirements.lock，升级运行时依赖只需更新 requirements.lock，无需人工双份同步。
 -r requirements.lock
 iniconfig==2.3.1
 pluggy==1.7.0
 Pygments==2.21.0
 pytest==9.2.0
+ruff==0.17.5
 wcwidth==0.9.4

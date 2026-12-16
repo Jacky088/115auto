@@ -8,8 +8,8 @@
 
 由 [scripts/check_file_sizes.py](scripts/check_file_sizes.py) 与 CI 自动校验：
 
-- **默认硬上限**：`backend/**/*.py` 与 `web/src/**/*.{vue,js}` 任意新建或常规文件 **不得超过 800 行**（超过 **600 行** 时应主动规划拆分，不再继续叠加新业务块）。
-- **历史基线只减不增（Ratchet）**：现有 801～1,450 行的历史文件（如 `Settings.vue`、`Files.vue`、`bot_commands.py`、`database.py`、`queue_worker.py` 等）已锁定各自上限，**禁止往其中堆砌新功能**；如需扩展能力，必须拆出独立子模块或子组件。
+- **默认硬上限**：`backend/**/*.py` 与 `web/src/**/*.{vue,js,css}` 任意新建或常规文件 **不得超过 800 行**（超过 **600 行** 时应主动规划拆分，不再继续叠加新业务块；样式文件同样受红线约束，膨胀时拆分为组件级 CSS）。
+- **历史基线只减不增（Ratchet）**：`scripts/check_file_sizes.py` 的 `LEGACY_CAPS` 豁免已清空，全部文件统一遵守 800 行上限，**禁止往大文件中堆砌新功能**；如需扩展能力，必须拆出独立子模块或子组件。
 
 ---
 
@@ -51,7 +51,7 @@
      - **行内伴随文字隔离**：开关（`el-switch`）右侧的单行伴随说明、步进器右侧单位等行内跟随文字维持自然文本流排版，严禁误加外框与底色。
    - **筛选胶囊与分段控件激活态规范**：全站所有横向筛选胶囊（`.cat-chip`、`.m-chip`、`.status-chip`、`.capsule-chip`）与分段切换控件（`.seg-group` / `.seg-btn`、`el-radio-group` + `el-radio-button`，样式均由 `web/src/style.css` 全局统一定义）的选中激活态必须采用**实心主色蓝底白字**（`background: var(--el-color-primary, #256bf5); color: #ffffff; font-weight: 600;`），严禁使用白底蓝字作为激活态，确保日/夜间模式与多级筛选视觉一致。
    - **布尔配置开关统一胶囊卡片规范**：全站所有非表格/列表多选的布尔配置开关（功能开关、过滤选项、随动选项、弹窗附加选项等），**严禁**使用裸露 `<el-checkbox>` 复选框，必须统一采用 `.feature-switches-grid` + `.feature-switch-pill` 胶囊开关卡片（左侧标题与一行简述、右侧 `<el-switch>`，开启态带 `.is-active` 主色边框微透底，样式由 `web/src/style.css` 全局统一定义），与「分流归档」保持一致。`<el-checkbox>` 仅限表格行勾选与批量多选场景。
-   - **敏感凭据/密钥输入统一隐匿与更换规范**：全站所有敏感凭据字段（如 API Key、Token、密码、Secret、WebDAV 凭据等），保存后界面**必须自动隐去明文输入框**，仅展示脱敏/已配置状态（`✓ 已配置并加密隐藏` 等绿标）与「更换」按钮；点击「更换」后才展开输入框与独立「保存」按钮（参考 `WebDAVSettings.vue` 与 `MediaStrmCard.vue`），且接口返回前端时禁止下发明文密钥。
+   - **敏感凭据/密钥输入统一隐匿与更换规范**：全站所有敏感凭据字段（如 API Key、Token、密码、Secret、WebDAV 凭据等），保存后界面**必须自动隐去明文输入框**，仅展示脱敏/已配置状态（`✓ 已配置（不回显）` 等绿标）与「更换」按钮；点击「更换」后才展开输入框与独立「保存」按钮（参考 `WebDAVSettings.vue` 与 `MediaStrmCard.vue`），且接口返回前端时禁止下发明文密钥。
    - **下拉菜单文字不准截断规范**：全站所有 `<el-select>` 下拉框**严禁**添加 `fit-input-width` 属性锁死弹层宽度，避免窄触发器导致选项文字被截断为 `…`（如 `云...`）；同时由 `web/src/style.css` 全局保证 `.el-select__popper .el-select-dropdown` 采用 `width: max-content !important; min-width: 100%; max-width: 92vw;`，确保弹层至少与输入框等宽且长选项可自动撑开完整展示。
    - **截断文案气泡完整展示规范**：全站所有因布局限制采用单行省略（`text-overflow: ellipsis`）或多行截断（`-webkit-line-clamp`）的文案（如 `.feature-hint`、长路径、长标题等），**严禁**为迁就文字而破坏既有布局；必须通过全局 `installEllipsisTooltips`（[ellipsisTip.js](web/src/composables/ellipsisTip.js)）在桌面端鼠标悬停、移动端点击时自动弹出深色气泡展示完整文案（如有额外完整文案可挂载 `data-full-tip` 属性），确保任何情况下用户都能查看全文。
 
