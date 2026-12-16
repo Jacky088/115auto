@@ -47,6 +47,12 @@ services:
   # 安全提示：默认仅监听 127.0.0.1:5244，需经反向代理或 SSH 隧道访问；电视/手机直连播放时在 .env 显式设置
   # OPENLIST_BIND_IP=0.0.0.0，并务必使用强密码、反代与 HTTPS。
   openlist:
+    # 固定 tag 是有意为之：OpenList 不会随社区更新自动升级，保证与当前 STRM / 映射校验接口兼容；
+    # 如无明确需求（115 驱动修复、安全问题等），建议保持此版本，不要改成 latest。
+    # 确需单独升级：先备份 openlist_data/，再改下方 tag 并只重建 OpenList（不动主程序与 data/）：
+    #   docker compose --profile openlist pull openlist
+    #   docker compose --profile openlist up -d --no-deps openlist
+    # 步骤与回滚说明见 README「升级 OpenList 版本（可选，建议保持固定版本）」。
     image: openlistteam/openlist:v4.2.10
     profiles: ["openlist"]
     container_name: autosave115-openlist

@@ -224,6 +224,40 @@ curl -m 5 https://ol.example.com/ping   # 经 Cloudflare 访问：应正常返�
 
 > 若 VPS 未启用 IPv6，可删去脚本中 `ip6tables` / `cf6` 相关行；使用 firewalld 或 nftables 原生后端的机器，`iptables-nft` 命令同样作用于 Docker 转发链，规则思路一致。
 
+### 升级 OpenList 版本（可选，建议保持固定版本）
+
+`docker-compose.yml` 中的 OpenList 镜像固定为 `openlistteam/openlist:v4.2.10`，**不会随社区更新自动升级**。如无明确需求（115 驱动修复、直链 302 相关修复、安全问题等），**建议保持固定版本**，不要改成 `latest`：本项目只通过只读 HTTP 接口与 OpenList 交互，当前版本已与 STRM 生成、映射校验和链路自检适配完毕，盲目追新只会引入不必要的兼容风险。
+
+**如何单独升级 OpenList**（只重建 OpenList 容器，不重建主程序镜像，不影响 `data/`、转存队列与已有 `.strm`）：
+
+```bash
+cd 115autosave
+
+# 1. 备份 OpenList 数据（配置、存储授权与内部数据库都在这里；降级时必须用它回滚）
+cp -r openlist_data ../openlist_data.bak-$(date +%F)
+
+# 2. 编辑 docker-compose.yml，把 openlist 服务的 image tag 改为目标版本（如 v4.2.10 → v4.2.x）
+
+# 3. 只拉取并重建 OpenList（--no-deps 保证不动 autosave115，且不要加 --build）
+docker compose --profile openlist pull openlist
+docker compose --profile openlist up -d --no-deps openlist
+
+# 4. 查看启动与数据自动迁移日志，确认无报错
+docker compose logs -f openlist
+```
+
+升级后到面板依次确认：**「系统设置 → 媒体服务」OpenList 服务卡片状态** → **「媒体中心 → 策略与设置」映射校验** → **「STRM 生成」一键链路自检**。已有 `.strm` 文件不受影响，只要 OpenList 的 `/d/` 仍能 302 就照常播放。
+
+**升级注意事项**
+
+- **先备份 `openlist_data/`**：OpenList 升级会自动迁移内部配置与数据库，新版本迁移后的数据旧版本可能读不了；回滚时需先把 tag 改回旧版本并恢复备份，再执行 `up -d --no-deps openlist`。
+- **跨大版本先看上游 Release Notes**：重点关注 115 存储驱动、`/d/` 直链与签名/代理行为、登录与两步验证的变化。
+- **存储可能需要重新授权**：升级后 115 存储状态变异常时，映射校验会报「存储当前状态异常」，到 OpenList 后台重新授权即可，本程序无需改动。
+- **挂载路径或 storage id 变化**：映射校验会报「未找到对应存储」或「名称不一致」，到「OpenList 挂载映射」卡片重选存储并同步 STRM 挂载前缀，再点「立即生成 / 重建 STRM」。
+- **管理员密码重置或强制两步验证**：到「系统设置 → 媒体服务」重新填写密码/验证码。
+- **保持 `/d/` 直链行为不变**：存储需关闭 Web/下载代理、放行无签访问；若自检提示「返回 200（开启了代理中转）」或「返回 401/403（开启了签名或目录密码）」，按提示在 OpenList 中调整。
+- **影响范围隔离**：即使新版本接口不兼容，也只是 OpenList 状态、映射校验与自检降级告警，不会影响 115 转存、云下载、目录整理与刮削，也不会触发 115 风控计数。
+
 ## 风险提示
 
 - 115 转存基于 Cookie 与官方自用接口，虽已内置串行门闸、风控退避与每日限额，仍建议先用测试账号试跑。
