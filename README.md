@@ -123,6 +123,8 @@ OpenList 为可选的媒体播放链路增强，**默认关闭**，关闭后后�
 docker compose --profile openlist up -d   # 启动内置 OpenList（数据目录 ./openlist_data，默认仅绑定 127.0.0.1:5244）
 ```
 
+> **为什么 `docker compose up -d --build` 没拉起 OpenList？** OpenList 定义在 compose 的 `openlist` profile 下，默认不启动（互不影响主程序）。需改用 `docker compose --profile openlist up -d`，或在 `.env` 写入 `COMPOSE_PROFILES=openlist` 后普通的 `docker compose up -d` 才会一并启动它（此时 `docker compose down` 也会一起停掉 OpenList）。OpenList 使用固定镜像，无需 `--build`。启动后用 `docker compose --profile openlist ps` 确认 `autosave115-openlist` 为 healthy，首次启动的管理员随机密码在 `docker compose --profile openlist logs openlist` 日志中。
+
 > **安全与权限**：默认仅监听 `127.0.0.1:5244`，需经反向代理或 SSH 隧道访问；电视/手机直连播放请在 `.env` 显式设置 `OPENLIST_BIND_IP=0.0.0.0`（并务必配合强密码 + 反代 HTTPS）。容器默认以非 root（`OPENLIST_PUID=1000` / `OPENLIST_PGID=1000`）运行，NAS 上可改为宿主实际 uid/gid，避免 `openlist_data/` 权限混乱。
 
 > **配置顺序与 STRM 开关关系**：OpenList 服务开关（系统设置 → 媒体服务，全局）与「STRM 生成」总开关（媒体中心 → 策略与设置，按工作区）**相互独立**，单独开启并配置 OpenList 不会生成或改动任何 `.strm` 文件。推荐按「启用 OpenList 服务 → 配置 115 存储 → 绑定挂载映射 → 填写 STRM 公网地址与挂载路径 → 最后开启「STRM 生成」总开关 → 一键链路自检 → 立即生成 / 重建 STRM」的顺序配置，地址与映射确认无误后再开 STRM 最稳妥。补充：关闭 OpenList 服务时 STRM 仍可生成（自检第 2 步内网探测会跳过）；OpenList 服务已开启但当前工作区未绑定映射时，重建 STRM 会附带一条非阻断提醒，仍按已保存的 URL 与前缀生成。
