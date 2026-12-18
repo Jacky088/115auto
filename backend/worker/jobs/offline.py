@@ -1,6 +1,7 @@
 """115 离线/云下载任务状态巡检、磁力/ED2K 标识提取与完成落库通知。"""
 import asyncio
 from collections import deque
+import json
 import os
 import re
 import time
@@ -315,7 +316,9 @@ async def _check_account_offline(aid: int, subs: list[dict]) -> None:
             if percent >= 100 or status in (2, 10, 11) or status >= 13 or has_file:
                 ok_media, valid_size, fail_reason = await _verify_offline_media(aid, t, min_valid_bytes)
                 if ok_media:
-                    await asyncio.to_thread(_finish_offline, job, True, task_name, "", valid_size or task_size)
+                    await asyncio.to_thread(
+                        _finish_offline, job, True, task_name, "", valid_size or task_size,
+                        str(t.get("file_id") or ""))
                 else:
                     await asyncio.to_thread(_finish_offline, job, False, "", fail_reason)
             elif status == -1 or status in (3, 9):
@@ -324,16 +327,21 @@ async def _check_account_offline(aid: int, subs: list[dict]) -> None:
             # 其余状态 (如 status 1 下载中, status 4 搜索中, status 12 进行中等) 保持 submitted 等待下一轮
 
 
-def _finish_offline(job, ok: bool, name: str = "", reason: str = "", size: int = 0):
+def _finish_offline(job, ok: bool, name: str = "", reason: str = "", size: int = 0, file_id: str = ""):
     job = dict(job)
     aid = pan_mgr.resolve_account_id(job.get("account_id"))
     if ok:
         shown = classifier.headline(job.get("title", "")) or name or job.get("title", "")
+        # 记录落盘顶层条目 id（115 任务返回的 file_id，即目标目录中的文件/文件夹条目）：
+        # 供自动归档「转存分类联动」反查该云下载文件的转存分类
+        fid = str(file_id or "").strip()
+        dest_ids = json.dumps([fid], ensure_ascii=False) if fid else ""
         changed = db.execute(
             "UPDATE transfers SET status='success', title=?,"
-            " size=CASE WHEN COALESCE(size, 0) > 0 THEN size ELSE ? END, finished_at=?"
+            " size=CASE WHEN COALESCE(size, 0) > 0 THEN size ELSE ? END,"
+            " dest_ids=?, finished_at=?"
             " WHERE id=? AND status='submitted'",
-            (shown[:200], int(size or 0), time.time(), job["id"]),
+            (shown[:200], int(size or 0), dest_ids, time.time(), job["id"]),
         )
         if changed == 0:
             return  # 已被其他核对轮次/看门狗处理，避免重复计额与重复通知

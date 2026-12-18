@@ -237,6 +237,40 @@ def test_execute_auto_move_passes_category_context():
         _cleanup()
 
 
+def test_offline_finish_records_dest_ids_for_category_map():
+    """云下载完成时记录 115 任务返回的 file_id（落盘顶层条目），供分类映射反查。"""
+    db.execute("DELETE FROM transfers WHERE share_code='amcatoff1'")
+    try:
+        db.execute(
+            "INSERT INTO transfers(account_id,kind,share_code,share_url,title,category,target_dir,status,created_at)"
+            " VALUES(1,'offline','amcatoff1','magnet:?xt=urn:btih:abc','雪中悍刀行','动漫','/云下载','submitted',?)",
+            (time.time(),))
+        row = dict(db.query("SELECT * FROM transfers WHERE share_code='amcatoff1'", one=True))
+        with patch.object(jobs, "notify_transfer", new=lambda *a, **k: None), \
+             patch.object(jobs, "check_space_alert", new=lambda *a, **k: None), \
+             patch("backend.worker.media_worker.notify_new_media_for_scrape", new=lambda *a, **k: None):
+            jobs._finish_offline(row, True, "雪中悍刀行.S01E01.mkv", "", 1024, "8888")
+        done = dict(db.query("SELECT * FROM transfers WHERE id=?", (row["id"],), one=True))
+        assert done["status"] == "success"
+        assert json.loads(done["dest_ids"]) == ["8888"]
+        assert amc.build_transfer_category_map(AID, "/云下载") == {"8888": "动漫"}
+
+        # 无 file_id 时仍正常完成，只是不写落盘条目（分类未知，限定分类规则不会误移）
+        db.execute(
+            "INSERT INTO transfers(account_id,kind,share_code,share_url,title,category,target_dir,status,created_at)"
+            " VALUES(1,'offline','amcatoff2','magnet:?xt=urn:btih:def','某电影','电影','/云下载','submitted',?)",
+            (time.time(),))
+        row2 = dict(db.query("SELECT * FROM transfers WHERE share_code='amcatoff2'", one=True))
+        with patch.object(jobs, "notify_transfer", new=lambda *a, **k: None), \
+             patch.object(jobs, "check_space_alert", new=lambda *a, **k: None), \
+             patch("backend.worker.media_worker.notify_new_media_for_scrape", new=lambda *a, **k: None):
+            jobs._finish_offline(row2, True, "某电影.mkv", "", 2048)
+        done2 = dict(db.query("SELECT * FROM transfers WHERE id=?", (row2["id"],), one=True))
+        assert done2["status"] == "success" and done2["dest_ids"] == ""
+    finally:
+        db.execute("DELETE FROM transfers WHERE share_code LIKE 'amcatoff%'")
+
+
 def test_auto_move_rule_api_saves_and_validates_category():
     _cleanup()
     try:
