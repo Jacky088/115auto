@@ -76,6 +76,7 @@
             <template #default="{ row }">
               <div class="row-title" :title="row.title || row.share_code">{{ row.title || row.share_code }}</div>
               <div v-if="row.error" class="row-error" :title="row.error">{{ row.error }}</div>
+              <div v-if="row.inherit_note" class="row-note" :title="row.inherit_note">{{ row.inherit_note }}</div>
             </template>
           </el-table-column>
           <el-table-column prop="channel" label="来源" width="120" />
@@ -102,17 +103,14 @@
               </el-tooltip>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="150" fixed="right">
+          <el-table-column label="操作" width="220" fixed="right">
             <template #default="{ row }">
-              <div class="table-actions">
-                <el-button v-if="['failed', 'skipped', 'blocked'].includes(row.status)"
-                           type="primary" text @click="retry(row)">重试</el-button>
-                <el-button v-if="row.status === 'success' && row.kind === 'share'
-                                && row.channel && row.message_id"
-                           type="primary" text @click="openBackfill(row)">补全</el-button>
-                <el-button v-if="row.status === 'queued'"
-                           type="danger" text @click="cancelQueued(row)">取消排队</el-button>
-              </div>
+              <TransferRecordActions
+                :row="row"
+                @changed="load"
+                @backfill="openBackfill(row)"
+                @canceled="onActionCanceled"
+              />
             </template>
           </el-table-column>
         </el-table>
@@ -141,14 +139,15 @@
             </div>
             <div v-if="row.target_dir" class="m-card-sub">目录：{{ row.target_dir }}</div>
             <div v-if="row.error" class="m-card-err">{{ row.error }}</div>
-            <div v-if="['failed', 'skipped', 'blocked', 'queued'].includes(row.status) || (row.status === 'success' && row.kind === 'share' && row.channel && row.message_id)"
-                 class="m-card-actions">
-              <el-button v-if="['failed', 'skipped', 'blocked'].includes(row.status)"
-                         type="primary" text size="small" @click="retry(row)">重试</el-button>
-              <el-button v-if="row.status === 'success' && row.kind === 'share' && row.channel && row.message_id"
-                         type="primary" text size="small" @click="openBackfill(row)">补全</el-button>
-              <el-button v-if="row.status === 'queued'"
-                         type="danger" text size="small" @click="cancelQueued(row)">取消排队</el-button>
+            <div v-if="row.inherit_note" class="m-card-note">{{ row.inherit_note }}</div>
+            <div v-if="rowHasActions(row)" class="m-card-actions">
+              <TransferRecordActions
+                :row="row"
+                compact
+                @changed="load"
+                @backfill="openBackfill(row)"
+                @canceled="onActionCanceled"
+              />
             </div>
           </div>
         </div>
@@ -263,6 +262,7 @@ import { confirmAction } from '../composables/confirmDialog'
 import { usePersistedTab } from '../composables/usePersistedTab'
 import BackfillDialog from '../components/BackfillDialog.vue'
 import ManualTransferDialog from '../components/transfers/ManualTransferDialog.vue'
+import TransferRecordActions from '../components/transfers/TransferRecordActions.vue'
 import OrganizeLedgerTab from '../components/transfers/OrganizeLedgerTab.vue'
 import ScrapeRecordsTab from '../components/transfers/ScrapeRecordsTab.vue'
 import StrmLogsTab from '../components/transfers/StrmLogsTab.vue'
@@ -382,36 +382,18 @@ const retryAll = async () => {
     load()
   } catch (e) { ElMessage.error(errMsg(e)) } finally { retrying.value = false }
 }
-const retry = async (row) => {
-  if (!await confirmAction({
-    title: '确认重试这条任务？',
-    message: `将把「${row.title || row.share_code}」重新加入处理队列。`,
-    confirmText: '确认重试',
-  })) return
-  try {
-    await api.post(`/api/transfers/${row.id}/retry`)
-    ElMessage.success('已重新入队')
-    load()
-  } catch (e) { ElMessage.error(errMsg(e)) }
+const rowHasActions = (row) => ['failed', 'skipped', 'blocked', 'queued', 'duplicate'].includes(row.status)
+  || (row.status === 'success' && row.kind === 'share' && row.channel && row.message_id)
+  || (row.kind === 'share' && !['queued', 'running', 'submitted'].includes(row.status))
+
+const onActionCanceled = () => {
+  if (items.value.length <= 1 && page.value > 1) page.value -= 1
+  load()
 }
+
 // ---- 向前补全：通过统一 BackfillDialog 组件处理 ----
 const backfillDialogRef = ref(null)
 const openBackfill = (row) => backfillDialogRef.value?.openForTransfer(row)
-
-const cancelQueued = async (row) => {
-  if (!await confirmAction({
-    title: '取消这条排队转存任务？',
-    message: `将从等待队列移除「${row.title || row.share_code}」，不再执行转存。`,
-    confirmText: '确认取消',
-    danger: true,
-  })) return
-  try {
-    await api.delete(`/api/transfers/${row.id}`)
-    ElMessage.success('已取消排队任务')
-    if (items.value.length <= 1 && page.value > 1) page.value -= 1
-    load()
-  } catch (e) { ElMessage.error(errMsg(e)) }
-}
 
 // ---- Tab 2：分流记录（定时自动归档分流的移动账本） ----
 const ledgerLoaded = ref(false)
@@ -548,6 +530,10 @@ onMounted(() => {
 .row-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row-error {
   font-size: var(--fs-caption); color: var(--el-color-danger); margin-top: 2px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.row-note, .m-card-note {
+  font-size: var(--fs-caption); color: var(--el-color-warning); margin-top: 2px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 </style>
