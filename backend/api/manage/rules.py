@@ -72,10 +72,19 @@ def get_rules(_=Depends(require_user)):
         item["channels"] = _channels_list(item.get("channels"))
         item.setdefault("scope", "full")
         rules_out.append(item)
+    raw_map = db.get_setting("type_word_map", None)
+    try:
+        custom_map = classifier.normalize_type_word_map(raw_map)
+    except ValueError:
+        custom_map = []
     return {
         "rules": rules_out,
         "routes": [dict(r) for r in db.query("SELECT * FROM routes WHERE account_id=? ORDER BY category", (aid,))],
         "unclassified_action": db.get_account_setting(aid, "unclassified_action", "skip"),
+        "type_field_enabled": classifier.type_field_enabled(),
+        "type_word_map": custom_map or classifier.DEFAULT_TYPE_WORD_MAP,
+        "default_type_word_map": classifier.DEFAULT_TYPE_WORD_MAP,
+        "type_word_map_customized": bool(custom_map),
     }
 
 
@@ -90,6 +99,7 @@ def save_rules(body: dict, _=Depends(require_user)):
     saved_rules = saved_routes = None
     cleaned_rules = None
     cleaned_routes = None
+    type_updates: dict = {}
 
     if "rules" in body:
         rules = body["rules"]
@@ -145,6 +155,14 @@ def save_rules(body: dict, _=Depends(require_user)):
             cleaned_routes.append((aid, category, target, offline))
         saved_routes = len(categories)
 
+    if "type_field_enabled" in body:
+        type_updates["type_field_classify_enabled"] = bool(body["type_field_enabled"])
+    if "type_word_map" in body:
+        try:
+            type_updates["type_word_map"] = classifier.normalize_type_word_map(body["type_word_map"])
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+
     if cleaned_rules is not None or cleaned_routes is not None:
         # 全部校验通过后同一事务原子提交，防止 rules 成功但 routes 校验失败导致半套状态
         with db.transaction() as con:
@@ -161,6 +179,8 @@ def save_rules(body: dict, _=Depends(require_user)):
 
     if "unclassified_action" in body:
         db.set_account_setting(aid, "unclassified_action", _clean_dir_action(body["unclassified_action"]))
+    for k, v in type_updates.items():
+        db.set_setting(k, v)
 
     classifier.invalidate(aid)
     parts = []
@@ -168,6 +188,10 @@ def save_rules(body: dict, _=Depends(require_user)):
         parts.append(f"{saved_rules} 条规则")
     if saved_routes is not None:
         parts.append(f"{saved_routes} 个分类映射")
+    if "type_word_map" in type_updates:
+        parts.append("类型字段映射")
+    if "type_field_classify_enabled" in type_updates:
+        parts.append("类型字段开关")
     logstream.info("rules", f"分类规则/目录映射已更新（{'、'.join(parts) or '无变更'}）")
     return {"ok": True}
 

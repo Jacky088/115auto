@@ -346,6 +346,8 @@ DEFAULT_SETTINGS = {
     "retry_backoff": [60, 300, 1800],
     "min_size_gb": 0.2,
     "unclassified_action": "skip",    # skip | 目标目录路径
+    "type_field_classify_enabled": True,  # 从消息「类型: …」字段推断分类（如 动画 → 动漫）
+    "type_word_map": [],              # 类型词映射（空=使用内置默认，可在匹配规则页编辑）
     "notify_token": "",
     "notify_chat_id": "",
     "notify_transfer_success": True,  # 转存成功自动 TG 通知
