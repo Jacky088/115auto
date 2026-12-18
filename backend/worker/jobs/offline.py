@@ -389,6 +389,13 @@ def _finish_offline(job, ok: bool, name: str = "", reason: str = "", size: int =
         if changed == 0:
             return  # 已被其他核对轮次/看门狗处理，避免重复计额与重复通知
         db.quota_incr(aid)
+        try:
+            # 电影订阅完结自动停用：云下载真实落盘成功后才触发
+            if job.get("sub_id"):
+                from ...core import subscribe as _submod
+                _submod.disable_movie_on_success(int(job["sub_id"]), aid)
+        except Exception as e:
+            logstream.warn("subscribe", f"电影订阅自动停用失败: {logstream.exc(e)}")
         logstream.info("transfer",
                        f"✅ 云下载任务完成：{shown[:60]} → {job['target_dir']}，文件已保存至目标目录")
         _jobs().notify_transfer(shown, job.get("category", ""), job.get("channel", ""),

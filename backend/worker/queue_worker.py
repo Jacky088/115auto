@@ -354,6 +354,13 @@ def _process_one_inner(job: dict, aid: int):
     _invalidate_dir_cache(cid)
     db.quota_incr(aid)
     pan.note_115_ok(account_id=aid)  # 完整成功：风控退避逐级恢复
+    try:
+        # 电影订阅完结自动停用：只在真实转存成功后触发，失败/重试不消耗订阅
+        if job.get("sub_id"):
+            from ..core import subscribe as _submod
+            _submod.disable_movie_on_success(int(job["sub_id"]), aid)
+    except Exception as e:
+        logstream.warn("subscribe", f"电影订阅自动停用失败: {logstream.exc(e)}")
     logstream.info("transfer",
                    f"转存成功: {title[:50]} → {target}（{file_total} 个文件, "
                    f"{snap['total_size'] / (1 << 30):.2f} GB）")

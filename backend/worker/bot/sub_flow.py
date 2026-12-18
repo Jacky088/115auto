@@ -128,6 +128,8 @@ def _sub_add(name: str, note: str, aliases: list | None = None,
         return f"片名过长（最多 {_sub.MAX_KEYWORD_LEN} 字符）"
     al = [a for a in (str(x or "").strip() for x in (aliases or []))
           if a and len(a) <= _sub.MAX_KEYWORD_LEN][:_sub.MAX_ALIASES]
+    kn = _sub.normalize(name)
+    al = [a for a in al if _sub.normalize(a) != kn]
     conflict = _sub.find_conflict(name, al, account_id=aid)
     if conflict:
         return f"订阅「{name}」已存在（与「{conflict['keyword']}」重复）"

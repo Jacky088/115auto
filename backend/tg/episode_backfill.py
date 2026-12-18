@@ -15,6 +15,7 @@
 防止在超活跃频道里无限翻页；跨帖匹配要求集数标记格式一致（S01E52 / 第52集 / EP52）。
 """
 import asyncio
+import json
 import re
 import threading
 import uuid
@@ -27,12 +28,82 @@ from ..worker import jobs
 from . import polling, resolver
 
 _MAX_PAGES = 50       # 向前翻页预算（页），约覆盖上千条历史消息
+_MAX_PAGES_CAP = 200  # 自适应/设置预算上限
 _PAGE_SLEEP = 1.5     # 翻页间隔（秒），防限流
 
 _queue: asyncio.Queue | None = None
-_searched_min: dict[tuple[str, str], int] = {}  # (频道, 剧名) → 已翻到的最早消息 ID
+_searched_min: dict[str, int] | None = None  # "账号|频道|剧名" → 已翻到的最早消息 ID
 _PENDING_KEY = "backfill_pending"  # 待处理补全请求持久化（重启后重新入队）
+_SEARCHED_KEY = "backfill_searched_min"  # 已搜索范围持久化（按账号隔离，重启不丢失）
+_MAX_SEARCHED_ENTRIES = 1000
 _persist_lock = threading.Lock()
+
+
+def _searched_key(account_id, channel: str, base: str) -> str:
+    aid = int(account_id) if account_id is not None else 0
+    return f"{aid}|{channel}|{base}"
+
+
+def _load_searched_min() -> dict[str, int]:
+    try:
+        raw = db.get_setting(_SEARCHED_KEY, {}) or {}
+        if isinstance(raw, str):
+            raw = json.loads(raw)
+        if not isinstance(raw, dict):
+            return {}
+        out: dict[str, int] = {}
+        for k, v in raw.items():
+            try:
+                n = int(v)
+            except (TypeError, ValueError):
+                continue
+            if n > 0:
+                out[str(k)] = n
+        return out
+    except Exception as e:
+        logstream.warn("backfill", f"读取补全已搜索范围失败（按空记录处理）: {e}")
+        return {}
+
+
+def _get_searched_floor(account_id, channel: str, base: str) -> int:
+    global _searched_min
+    key = _searched_key(account_id, channel, base)
+    with _persist_lock:
+        if _searched_min is None:
+            _searched_min = _load_searched_min()
+        return int(_searched_min.get(key, 0))
+
+
+def _remember_searched_floor(account_id, channel: str, base: str,
+                             message_id: int, floor: int) -> None:
+    """记录已搜索到的最早消息 ID（按账号隔离并持久化，重启后仍可跳过已扫描历史）。"""
+    global _searched_min
+    key = _searched_key(account_id, channel, base)
+    with _persist_lock:
+        if _searched_min is None:
+            _searched_min = _load_searched_min()
+        prev = int(_searched_min.get(key, message_id))
+        new_val = min(prev, int(floor))
+        if _searched_min.get(key) == new_val:
+            return
+        _searched_min[key] = new_val
+        while len(_searched_min) > _MAX_SEARCHED_ENTRIES:
+            _searched_min.pop(next(iter(_searched_min)))
+        try:
+            db.set_setting(_SEARCHED_KEY, dict(_searched_min))
+        except Exception as e:
+            logstream.warn("backfill", f"保存补全已搜索范围失败（重启后可能重扫历史）: {e}")
+
+
+def _page_budget(cur_ep: int) -> int:
+    """向前翻页预算：默认 50 页，集数越多自动放宽（上限 200）；支持设置覆盖。"""
+    try:
+        override = int(db.get_setting("backfill_max_pages", 0) or 0)
+    except (TypeError, ValueError):
+        override = 0
+    if 5 <= override <= _MAX_PAGES_CAP:
+        return override
+    return max(_MAX_PAGES, min(_MAX_PAGES_CAP, int(cur_ep or 0) * 2))
 
 
 def _persist_add(req: dict) -> None:
@@ -66,6 +137,26 @@ def _persist_done(req: dict) -> None:
         logstream.warn("backfill", f"补全请求落库清理失败（重启后可能重复处理）: {e}")
 
 _YEAR_PAREN = re.compile(r"[（(]\s*\d{4}\s*[）)]\s*")
+_URL_RE = re.compile(r"https?://\S+|t\.me/\S+", re.IGNORECASE)
+_YEAR_TOKEN = re.compile(r"(?<=[\.\s\-_（(【\[])(?:19|20)\d{2}(?=[\.\s\-_）)】\]]|$)")
+_SEASON_MARK_RE = re.compile(
+    r"(?<![0-9A-Za-z])[Ss]0*\d{1,2}(?![0-9A-Za-z])"
+    r"|(?<![0-9A-Za-z])season[\s\.\-_]*0*\d{1,2}(?![0-9A-Za-z])"
+    r"|第\s*[零一二三四五六七八九十百两\d]+\s*季",
+    re.IGNORECASE,
+)
+# 发布规格/字幕组常见标记：同剧不同帖子写法不同，匹配剧名时剥离
+_RELEASE_TAG_RE = re.compile(
+    r"(?<![0-9A-Za-z])(?:"
+    r"2160p|1080[pi]|720p|480p|4k|uhd|"
+    r"web-?dl|webrip|blu-?ray|bdrip|bdmv|remux|hdtv|dvdrip|hdrip|"
+    r"h\.?26[45]|x26[45]|hevc|avc|10bit|hdr10\+?|hdr|"
+    r"aac|ac3|eac3|dts(?:-hd)?|flac|ddp\d?(?:\.\d)?|"
+    r"中字|中英双字|中英字幕|双字|简繁字幕|简体字幕|繁体字幕|中文字幕|字幕|国语|粤语|双语"
+    r")(?![0-9A-Za-z])",
+    re.IGNORECASE,
+)
+_BASE_KEEP_RE = re.compile(r"[^0-9a-z\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]")
 
 
 def parse_episode(title: str) -> tuple[int | None, int | None]:
@@ -79,15 +170,19 @@ def parse_episode(title: str) -> tuple[int | None, int | None]:
 
 
 def base_title(title: str) -> str:
-    """去掉集数标记与年份括号后的「剧名」（去空白归一化）。
+    """去掉集数/季标记、年份与发布规格后的「剧名」（小写去标点归一化）。
 
-    用于跨帖匹配同一剧集：同剧不同集的标题去掉集数标记与 (年份) 后应完全一致。
-    年份括号是标题中最常见的不稳定因素（有的帖子带有的不带），剥掉后匹配更可靠。
+    用于跨帖匹配同一剧集：同剧不同集、不同发布规格（2160p/1080p/WEB-DL/H265/中字）、
+    合集标记（全39集）、年份括号（2026）与分隔符差异剥离后应完全一致。
     """
-    t = episode.strip_markers(title or "")
-    t = _YEAR_PAREN.sub("", t)
+    t = _URL_RE.sub(" ", title or "")
+    t = episode.strip_markers(t)
+    t = _SEASON_MARK_RE.sub(" ", t)
+    t = _RELEASE_TAG_RE.sub(" ", t)
+    t = _YEAR_PAREN.sub(" ", t)
+    t = _YEAR_TOKEN.sub(" ", t)
     t = t.strip(" 　-—_|·：:，,。.")
-    return re.sub(r"\s+", "", t)
+    return _BASE_KEEP_RE.sub("", t.lower())
 
 
 def should_backfill(title: str):
@@ -151,6 +246,10 @@ async def submit_backfill(channel: str, message_id: int, title: str,
     base = str(base or "").strip()
     if not base:
         base = base_title(title)
+    else:
+        # 手动剧名与自动解析统一口径：剥离画质/字幕/年份等发布标记，
+        # 兼容用户填写「斗罗大陆 4K」这类带规格后缀的关键词
+        base = base_title(base) or re.sub(r"\s+", "", base)
     if not base:
         raise ValueError("无法从标题解析剧名，请手动填写剧名关键词后再发起补全")
     if ep is None:
@@ -200,6 +299,14 @@ async def episode_backfill_loop():
             await _process_request(req)
         except Exception as e:
             logstream.error("backfill", f"追剧向前补全异常: {logstream.exc(e)}")
+            try:
+                await asyncio.to_thread(
+                    jobs.notify,
+                    "❌ 追剧向前补全失败\n\n"
+                    f"📺 《{req.get('base') or req.get('title') or ''}》\n"
+                    f"⚠️ {str(e)[:200]}")
+            except Exception:
+                pass
         finally:
             await asyncio.to_thread(_persist_done, req)
 
@@ -208,7 +315,7 @@ async def _process_request(req: dict) -> None:
     account_id = req.get("account_id")
     channel = req["channel"]
     message_id = req["message_id"]
-    base = req["base"]
+    base = base_title(req.get("base") or "") or re.sub(r"\s+", "", str(req.get("base") or ""))
     cur_season = req["season"]
     cur_ep = req["ep"]
     anchor = ({"category": req["anchor_category"], "target_dir": req["anchor_target"]}
@@ -220,26 +327,41 @@ async def _process_request(req: dict) -> None:
             db.query, "SELECT type FROM channels WHERE account_id=? AND name=?", (int(account_id), channel), True)
     else:
         ch = await asyncio.to_thread(db.query, "SELECT type FROM channels WHERE name=?", (channel,), True)
-    if ch and ch["type"] != "polling":
+    if ch is None:
+        logstream.info("backfill", f"向前补全跳过：频道 @{channel} 不在监控列表中（可能已删除）")
+        await asyncio.to_thread(
+            jobs.notify,
+            "❌ 追剧向前补全未执行\n\n"
+            f"📺 《{base}》当前已转存第 {cur_ep} 集\n"
+            f"⚠️ 来源频道 @{channel} 已不在监控列表中（可能已删除），无法向前翻页查找")
+        return
+    if ch["type"] != "polling":
         logstream.info("backfill", f"向前补全跳过：频道 @{channel} 非网页轮询接入（暂不支持向前翻页）")
+        await asyncio.to_thread(
+            jobs.notify,
+            "❌ 追剧向前补全未执行\n\n"
+            f"📺 《{base}》当前已转存第 {cur_ep} 集\n"
+            f"⚠️ 来源频道 @{channel} 为 Userbot 接入，暂不支持向前翻页查找（仅网页轮询频道可补全）")
         return
 
-    key = (channel, base)
-    searched_floor = _searched_min.get(key, 0)  # 此前已翻到的最早位置：避免重复翻同一段历史
+    budget = _page_budget(cur_ep)
+    searched_floor = await asyncio.to_thread(_get_searched_floor, account_id, channel, base)
     logstream.info("backfill",
-                   f"[{channel}] 《{base}》当前已转存第 {cur_ep} 集，向前翻找早期分集（E01~E{cur_ep - 1:02d}）")
+                   f"[{channel}] 《{base}》当前已转存第 {cur_ep} 集，向前翻找早期分集"
+                   f"（E01~E{cur_ep - 1:02d}，预算 {budget} 页）")
 
     found: dict[int, list[dict]] = {}  # 集数 → 候选帖子（含全部链接，逐个尝试）
     before = message_id
     pages = 0
     aborted = False  # 翻页异常中断：本轮不推进已搜索范围（下次可重搜这段历史）
+    abort_reason = ""
     lowest_visited = message_id  # 本轮实际翻到的最早位置（含空页与找齐提前停止的场景）
     async with httpx.AsyncClient(
         proxy=polling._proxy(),
         follow_redirects=True,
         headers={"User-Agent": "Mozilla/5.0"},
     ) as client:
-        while pages < _MAX_PAGES:
+        while pages < budget:
             if before <= 1:
                 break
             try:
@@ -248,10 +370,12 @@ async def _process_request(req: dict) -> None:
             except Exception as e:
                 logstream.warn("backfill", f"[{channel}] 向前翻页失败（停止本轮）: {e}")
                 aborted = True
+                abort_reason = f"翻页请求失败（{str(e)[:80]}）"
                 break
             if resp.status_code != 200:
                 logstream.warn("backfill", f"[{channel}] 向前翻页 HTTP {resp.status_code}（停止本轮）")
                 aborted = True
+                abort_reason = f"频道历史翻页返回 HTTP {resp.status_code}"
                 break
             posts = await asyncio.to_thread(polling.parse_page, resp.text)
             if not posts:
@@ -262,6 +386,7 @@ async def _process_request(req: dict) -> None:
                 # 防御：服务端偶尔忽略 before 参数。不推进已搜索范围，避免死循环
                 logstream.warn("backfill", f"[{channel}] 分页参数异常（before={before} 未生效），本轮终止")
                 aborted = True
+                abort_reason = "频道分页参数异常（before 未生效）"
                 break
             pages += 1
             lowest_visited = min(lowest_visited, min(ids))
@@ -286,9 +411,18 @@ async def _process_request(req: dict) -> None:
     # 记录本轮实际翻到的最早位置而非"最早命中的帖 id"——否则早期因集数不匹配被
     # 跳过的分集帖会落在已搜索范围之外，再次发起补全时永久漏补
     if not aborted:
-        _searched_min[key] = min(_searched_min.get(key, message_id), lowest_visited)
+        await asyncio.to_thread(_remember_searched_floor, account_id, channel, base,
+                                message_id, lowest_visited)
 
     if not found:
+        if aborted:
+            logstream.info("backfill", f"[{channel}] 《{base}》向前翻找中断：{abort_reason}")
+            await asyncio.to_thread(
+                jobs.notify,
+                "❌ 追剧向前补全失败\n\n"
+                f"📺 《{base}》当前已转存第 {cur_ep} 集\n"
+                f"⚠️ {abort_reason}，本轮已中止（已搜索范围不推进，稍后可重新发起补全）")
+            return
         logstream.info("backfill",
                        f"[{channel}] 《{base}》向前翻找 {pages} 页：未找到第 1~{cur_ep - 1} 集的历史分集帖"
                        "（可能超出翻页预算或频道未发过）")
@@ -339,5 +473,9 @@ async def _process_request(req: dict) -> None:
                      f"{'、'.join(f'E{e:02d}' for e in sorted(already))}")
     if missing:
         lines.append(f"⚠️ 频道历史中未找到：{'、'.join(missing)}")
+    if aborted:
+        lines.append(f"⚠️ 翻页中断（{abort_reason}），结果可能不完整，可稍后重新发起补全")
+    elif pages >= budget:
+        lines.append(f"ℹ️ 已达翻页预算 {budget} 页，更早历史未扫描（集数较多时会自动放宽预算）")
     lines.append("💡 早期链接若已失效，对应任务会失败并注明原因；分享方补发新链接后会照常转存")
     await asyncio.to_thread(jobs.notify, "\n".join(lines))

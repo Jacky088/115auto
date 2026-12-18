@@ -49,6 +49,9 @@ _EP_KINDS = {"集": "ep", "话": "ep", "話": "ep", "期": "period"}
 
 # 「全39集」合集帖：整体发售不代表追更到 39 集，解析前剥离，防止订阅进度虚高
 TOTAL_EPS_RE = re.compile(r"全\s*\d+\s*[集话話]")
+# 「更新至12集 / 更至12集」：进度提示语，同剧匹配时一并剥离
+_UPDATE_MARK_RE = re.compile(r"(?:更新至|更至|更到|连载至)\s*\d*\s*[集话話期]?")
+_RANGE_MAX_SPAN = 500  # 范围集跨度上限：防误把两个不相关数字拼成超大区间
 
 _CN_DIGIT = {"零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
              "六": 6, "七": 7, "八": 8, "九": 9}
@@ -115,13 +118,47 @@ def parse_season(text: str) -> int | None:
     return None
 
 
+def _range_episode(t: str) -> tuple[int | None, int, str] | None:
+    """解析范围集（S01E01-E03 / 第1-3集 / EP01-EP03），返回 (季, 区间终点集, 类型)。
+
+    追更进度与通知按区间最大集数记录（一次发多集视为已更到最后一集），
+    与 extract_episode_keys 展开区间的口径一致。
+    """
+    m = _RANGE_SEASON_EP.search(t)
+    if m:
+        st, ed = int(m.group(2)), int(m.group(3))
+        if ed >= st and ed - st <= _RANGE_MAX_SPAN:
+            return int(m.group(1)), ed, "ep"
+    m = _RANGE_CN_EP.search(t)
+    if m:
+        st, ed, kch = int(m.group(1)), int(m.group(2)), m.group(3)
+        if ed >= st and ed - st <= _RANGE_MAX_SPAN:
+            return None, ed, _EP_KINDS.get(kch, "ep")
+    m = _RANGE_EP.search(t)
+    if m:
+        st, ed = int(m.group(1)), int(m.group(2))
+        if ed >= st and ed - st <= _RANGE_MAX_SPAN:
+            return None, ed, "ep"
+    return None
+
+
 def parse(text: str) -> tuple[int | None, int | None, str]:
-    """解析 (季, 集/期号, 类型)。类型：ep=剧集，period=综艺期数。"""
+    """解析 (季, 集/期号, 类型)。类型：ep=剧集，period=综艺期数。
+
+    范围集（S01E01-E03 / 第1-3集 / E01-E03）按区间终点集返回。
+    """
     t = TOTAL_EPS_RE.sub(" ", str(text or ""))  # 剥离「全39集」合集标记，防止进度虚高
     season = parse_season(t)
+    rng = _range_episode(t)
+    if rng is not None:
+        r_season, r_ep, r_kind = rng
+        return (r_season if r_season is not None else season), r_ep, r_kind
     m = _SEASON_EP.search(t)
     if m:
-        return int(m.group(1)), int(m.group(2)), "ep"
+        st, ed = int(m.group(2)), int(m.group(3) or 0)
+        # S01E01E02 连写合集：与范围集同口径，取第二段作为终点
+        ep = ed if ed and ed >= st and ed - st <= _RANGE_MAX_SPAN else st
+        return int(m.group(1)), ep, "ep"
     m = _EP.search(t)
     if m:
         return season, int(m.group(1)), "ep"
@@ -149,12 +186,17 @@ def display(text: str) -> str:
 
 
 def strip_markers(text: str) -> str:
-    """去掉标题里的集数标记（供「同剧」匹配使用）。"""
+    """去掉标题里的集数/范围集/合集/更新进度标记（供「同剧」匹配使用）。"""
     t = str(text or "")
-    t = _SEASON_EP.sub("", t)
-    t = _EP.sub("", t)
-    t = _CN.sub("", t)
-    t = _BARE.sub("", t)
+    t = TOTAL_EPS_RE.sub(" ", t)
+    t = _UPDATE_MARK_RE.sub(" ", t)
+    t = _RANGE_SEASON_EP.sub(" ", t)
+    t = _RANGE_CN_EP.sub(" ", t)
+    t = _RANGE_EP.sub(" ", t)
+    t = _SEASON_EP.sub(" ", t)
+    t = _EP.sub(" ", t)
+    t = _CN.sub(" ", t)
+    t = _BARE.sub(" ", t)
     return t
 
 

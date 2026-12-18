@@ -10,21 +10,27 @@
       <el-form-item label="主关键词" required>
         <el-input v-model="form.keyword" maxlength="100" placeholder="例如：庆余年" />
       </el-form-item>
-      <el-form-item label="别名（每行或逗号分隔）">
+      <el-form-item :label="`别名（每行或逗号分隔，${aliasCount}/20）`">
         <el-input
           v-model="form.aliases"
           type="textarea"
           :rows="2"
           placeholder="例如：Joy of Life, 慶餘年（任一命中即算命中）"
         />
+        <div v-if="aliasOver" class="count-hint warn">
+          当前 {{ aliasCount }} 条，超出上限 20 条（或存在超过 100 字符的条目），请精简后再保存
+        </div>
       </el-form-item>
-      <el-form-item label="排除词（每行或逗号分隔）">
+      <el-form-item :label="`排除词（每行或逗号分隔，${excludeCount}/20）`">
         <el-input
           v-model="form.exclude_keywords"
           type="textarea"
           :rows="2"
           placeholder="例如：花絮, 预告, 解说, 抢先版（命中则跳过本订阅）"
         />
+        <div v-if="excludeOver" class="count-hint warn">
+          当前 {{ excludeCount }} 条，超出上限 20 条（或存在超过 100 字符的条目），请精简后再保存
+        </div>
       </el-form-item>
       <el-form-item label="最低画质">
         <el-select v-model="form.min_quality" :disabled="!qualityPolicyOn" style="width: 180px">
@@ -40,7 +46,7 @@
       <el-form-item v-if="form.kind === 'movie'" label="电影完结策略">
         <el-switch v-model="form.auto_disable_movie" />
         <span class="tip-inline" style="margin-left: 8px">
-          命中并成功入队后自动停用该电影订阅（避免后续重复命中）
+          命中并成功转存后自动停用该电影订阅（转存失败不会停用）
         </span>
       </el-form-item>
     </el-form>
@@ -54,7 +60,7 @@
 </template>
 
 <script setup>
-import { reactive, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api, errMsg, saveOk } from '../../api'
 import { alertWarning } from '../../composables/confirmDialog'
@@ -107,21 +113,30 @@ watch(
 
 const splitTerms = (raw) => [...new Set(String(raw || '').split(/[\n,，;；]+/).map((s) => s.trim()).filter(Boolean))]
 
+const aliasTerms = computed(() => splitTerms(form.aliases))
+const excludeTerms = computed(() => splitTerms(form.exclude_keywords))
+const aliasCount = computed(() => aliasTerms.value.length)
+const excludeCount = computed(() => excludeTerms.value.length)
+const aliasOver = computed(() => aliasCount.value > 20 || aliasTerms.value.some((s) => s.length > 100))
+const excludeOver = computed(() => excludeCount.value > 20 || excludeTerms.value.some((s) => s.length > 100))
+
 const save = async () => {
   if (!form.keyword.trim()) {
     alertWarning({ title: '请完善输入', message: '主关键词不能为空' })
     return
   }
-  const aliasList = splitTerms(form.aliases)
-  if (aliasList.length > 20 || aliasList.some((s) => s.length > 100)) {
-    form.aliases = ''
-    alertWarning({ title: '别名格式超限', message: '别名最多 20 条，且单条不超过 100 个字符' })
+  if (aliasOver.value) {
+    alertWarning({
+      title: '别名格式超限',
+      message: `别名最多 20 条且单条不超过 100 个字符（当前 ${aliasCount.value} 条），请精简后再保存`,
+    })
     return
   }
-  const excludeList = splitTerms(form.exclude_keywords)
-  if (excludeList.length > 20 || excludeList.some((s) => s.length > 100)) {
-    form.exclude_keywords = ''
-    alertWarning({ title: '排除词格式超限', message: '排除词最多 20 条，且单条不超过 100 个字符' })
+  if (excludeOver.value) {
+    alertWarning({
+      title: '排除词格式超限',
+      message: `排除词最多 20 条且单条不超过 100 个字符（当前 ${excludeCount.value} 条），请精简后再保存`,
+    })
     return
   }
   saving.value = true
@@ -152,3 +167,8 @@ const save = async () => {
   }
 }
 </script>
+
+<style scoped>
+.count-hint { margin-top: 4px; font-size: var(--fs-caption); color: var(--saas-text-sub); line-height: 1.4; }
+.count-hint.warn { color: var(--el-color-warning); }
+</style>

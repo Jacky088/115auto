@@ -121,11 +121,13 @@ def _process_message_for_account(
     quality_on = bool(db.get_setting("quality_policy_enabled", False))
     min_quality = ""
     if sub_hits:
+        # 多订阅同时命中时取最严格的最低画质门槛（最高档位优先）
+        best_rank = 0
         for s in sub_hits:
             q = str(s.get("min_quality") or "").strip()
-            if q:
-                min_quality = q
-                break
+            rank = quality.resolve_rank(q)
+            if q and rank > best_rank:
+                min_quality, best_rank = q, rank
     if not min_quality:
         min_quality = str(db.get_setting("quality_min_resolution", "") or "").strip()
     q_info = quality.parse(f"{display_title}\n{text or ''}")
@@ -133,16 +135,26 @@ def _process_message_for_account(
     if q_ep is None:
         q_season, q_ep, q_kind = episode.parse((text or "")[:200])
     q_ep_key = episode.canonical(q_season if q_season is not None else 1, q_ep, q_kind) if q_ep is not None else ""
-    if not q_ep_key and len(sub_hits) == 1 and str(sub_hits[0].get("kind") or "") == "movie":
+    # 多订阅同时命中时按确定性规则选主订阅（有专属最低画质优先 → 关键词更长优先 → id 小优先），
+    # 避免命中顺序变化导致同集择优/洗版在不同订阅口径间漂移
+    owner_sub = None
+    if sub_hits:
+        owner_sub = min(sub_hits, key=lambda s: (
+            0 if str(s.get("min_quality") or "").strip() else 1,
+            -len(subscribe.normalize(s.get("keyword") or "")),
+            int(s.get("id") or 0),
+        ))
+    if not q_ep_key and owner_sub and str(owner_sub.get("kind") or "") == "movie":
         q_ep_key = "MOVIE"
-    # 仅在「唯一命中订阅」且识别出集标识（或电影固定标识）时做同集/同片比较：
+    # 仅在识别出集标识（或电影固定标识）时做同集/同片比较：
     # 同一部剧的不同集画质相同很常见，按订阅整体比较会把后续集数全部误判为「已有同画质」
-    q_sub_id = int(sub_hits[0]["id"]) if len(sub_hits) == 1 else 0
+    q_sub_id = int(owner_sub["id"]) if owner_sub else 0
     wash_on = bool(db.get_setting("wash_enabled", False)) and bool(
         str(db.get_setting("wash_archive_dir", "") or "").strip())
     # 追更沿用历史目录：默认开启（防止同剧不同帖标题格式漂移导致目录分裂）；
     # 关闭后追更任务按当前分类与目录路由重新解析（历史记录仍用于判重与增量标记）
     inherit_dir = bool(db.get_setting("share_update_inherit_dir", True))
+    first_queued: dict = {}
 
     for link in links:
         code = link["share_code"]
@@ -284,7 +296,7 @@ def _process_message_for_account(
                 (aid, kind, code, link["receive_code"], link["share_url"], display_title,
                  channel, message_id, cat_i, target, status, skip_detail,
                  1 if bypass else 0, flag, priority,
-                 q_sub_id if kind == "share" else 0, q_ep_key if kind == "share" else "",
+                 q_sub_id, q_ep_key if kind == "share" else "",
                  q_info["score"] if kind == "share" else 0,
                  q_info["tag"] if kind == "share" else "",
                  1 if wash_from else 0, wash_from, inherit_note, time.time()),
@@ -308,6 +320,8 @@ def _process_message_for_account(
             continue
         if status == "queued":
             result["queued"] += 1
+            if not first_queued:
+                first_queued = {"target": target, "category": cat_i, "wash_from": wash_from}
             label = "洗版升级" if wash_from else (
                 "追更转存" if prev_done else ("补全转存" if increment else "入队转存"))
             suffix = "（将只转存目标目录里没有的新文件）" if flag else ""
@@ -326,7 +340,11 @@ def _process_message_for_account(
     # 追更进度并推送通知，避免被跳过的内容把进度推到前面导致后续漏报
     if sub_hits:
         _record_sub_progress(sub_hits, display_title, text or "", channel,
-                             processed=bool(result["queued"] or result["duplicates"]))
+                             processed=bool(result["queued"] or result["duplicates"]),
+                             target=first_queued.get("target", ""),
+                             category=first_queued.get("category", ""),
+                             wash_from=int(first_queued.get("wash_from") or 0),
+                             defer_disable=True)
 
     # 统计口径：仅计入真实处理过的消息（入队或含链接的跳过），重复消息不重复计数
     if result["queued"] or result["links"]:
@@ -335,11 +353,14 @@ def _process_message_for_account(
 
 
 def _record_sub_progress(subs: list[dict], title: str, text: str,
-                         channel: str, processed: bool):
+                         channel: str, processed: bool,
+                         target: str = "", category: str = "",
+                         wash_from: int = 0, defer_disable: bool = False):
     """记录订阅追更进度；出现新的一集时推送一条「追剧更新」通知。
 
     一条消息可命中多个订阅（关键词/别名重叠），逐个记录进度，但只推送一次通知，
     避免同一集重复刷屏。进度记录失败只记警告，不影响转存主流程。
+    通知附带命中的订阅关键词、目标目录与洗版信息，便于确认本次转存去向。
     """
     from ..core import episode
     season, ep, kind = episode.parse(title)
@@ -352,7 +373,8 @@ def _record_sub_progress(subs: list[dict], title: str, text: str,
             if not processed:
                 subscribe.touch_match(sub, title)  # 命中但被跳过：只更新「最近命中」
                 continue
-            if subscribe.record_progress(sub, title, season, ep, kind):
+            if subscribe.record_progress(sub, title, season, ep, kind,
+                                         defer_disable=defer_disable):
                 new_subs.append(sub)
                 logstream.info(
                     "subscribe",
@@ -364,13 +386,19 @@ def _record_sub_progress(subs: list[dict], title: str, text: str,
         try:
             from ..worker import jobs as _jobs
             first = new_subs[0]
+            lines = ["🎬 追剧更新", "", "📺 " + (title or first.get("keyword", ""))[:80]]
             if display:
-                lines = ["🎬 追剧更新", "", "📺 " + (title or first.get("keyword", ""))[:80],
-                         "🎞 已更新到：" + display,
-                         "📡 来源：@" + channel.lstrip("@")]
-            else:
-                lines = ["🎬 追剧更新", "", "📺 " + (title or first.get("keyword", ""))[:80],
-                         "📡 来源：@" + channel.lstrip("@")]
+                lines.append("🎞 已更新到：" + display)
+            kws = [str(s.get("keyword") or "").strip() for s in new_subs if str(s.get("keyword") or "").strip()]
+            if kws:
+                lines.append("🏷 订阅：" + "、".join(kws[:3]) + (" 等" if len(kws) > 3 else ""))
+            if category:
+                lines.append("🗂 分类：" + category)
+            if target:
+                lines.append("📂 目标：" + target)
+            if wash_from:
+                lines.append(f"♻️ 洗版升级：旧版 #{wash_from} 将在成功后移入归档")
+            lines.append("📡 来源：@" + channel.lstrip("@"))
             _jobs.notify("\n".join(lines))
         except Exception as e:
             logstream.warn("subscribe", f"追剧更新通知发送失败: {logstream.exc(e)}")

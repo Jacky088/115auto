@@ -16,7 +16,7 @@ import unicodedata
 
 from .. import database as db
 from ..pan115 import manager as _pan_mgr
-from . import episode
+from . import episode, logstream
 
 # 归一化时仅保留：数字、小写字母、中日韩文字（汉字/假名/谚文）
 _KEEP_RE = re.compile(r"[^0-9a-z\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]")
@@ -39,14 +39,23 @@ def invalidate_cache(account_id: int | None = None) -> None:
 
 
 def _get_enabled_subs(account_id: int | None = None) -> list[dict]:
-    """带 5 秒 TTL 的启用订阅缓存，降低高频消息进线时的重复读库开销。"""
+    """带 5 秒 TTL 的启用订阅缓存，降低高频消息进线时的重复读库开销。
+
+    缓存时预计算每条订阅的归一化匹配词与排除词（含短英文词边界正则），
+    消息进线只做子串/正则判定，避免对每条消息重复 normalize 全部关键词。
+    """
     aid = _pan_mgr.resolve_account_id(account_id)
     now = time.monotonic()
     with _subs_cache_lock:
         cached = _subs_cache.get(aid)
         if cached is not None and now < cached[1]:
             return cached[0]
-    fresh = [dict(r) for r in db.query("SELECT * FROM subscriptions WHERE account_id=? AND enabled=1 ORDER BY id", (aid,))]
+    fresh = []
+    for r in db.query("SELECT * FROM subscriptions WHERE account_id=? AND enabled=1 ORDER BY id", (aid,)):
+        row = dict(r)
+        row["_terms"] = [c for c in (_compile_term(t) for t in terms_of(row)) if c]
+        row["_excludes"] = [c for c in (_compile_term(t) for t in excludes_of(row)) if c]
+        fresh.append(row)
     with _subs_cache_lock:
         _subs_cache[aid] = (fresh, time.monotonic() + _SUBS_CACHE_TTL)
     return fresh
@@ -101,16 +110,47 @@ def terms_of(sub: dict) -> list[str]:
     return ([kw] if kw else []) + aliases_of(sub)
 
 
-def _term_hit(term: str, text_norm: str, low: str) -> bool:
-    kw_norm = normalize(term)
+def _compile_term(term: str) -> tuple[str, str, re.Pattern | None] | None:
+    """预编译匹配词：(原文, 归一化词, 短英文词边界正则|None)。"""
+    raw = str(term or "").strip()
+    kw_norm = normalize(raw)
+    if not kw_norm:
+        return None
+    dotted = None
+    # 短英文词的误报保护：归一化域太宽，退回 NFKC+小写原文按完整单词匹配
+    #（兼容 E.T. 这类带点缩写；右侧排除撇号：订阅 IT 不应命中 it's）
+    if len(kw_norm) < 4 and kw_norm.isascii() and kw_norm.isalpha():
+        dotted = re.compile(
+            rf"(?<![0-9a-z]){r'\.?'.join(re.escape(ch) for ch in kw_norm)}(?![0-9a-z'’])")
+    return raw, kw_norm, dotted
+
+
+def _term_match(compiled: tuple[str, str, re.Pattern | None], text_norm: str, low: str) -> bool:
+    _raw, kw_norm, dotted = compiled
     if not kw_norm or kw_norm not in text_norm:
         return False
-    # 短英文词的误报保护：归一化域太宽，退回原文按完整单词匹配（兼容 E.T. 这类带点缩写）
-    #（右侧同时排除撇号：订阅 IT 不应命中 it's）
-    if len(kw_norm) < 4 and kw_norm.isascii() and kw_norm.isalpha():
-        dotted = r"\.?".join(re.escape(ch) for ch in kw_norm)
-        return bool(re.search(rf"(?<![0-9a-z]){dotted}(?![0-9a-z'’])", low))
+    if dotted is not None:
+        return bool(dotted.search(low))
     return True
+
+
+def _term_hit(term: str, text_norm: str, low: str) -> bool:
+    compiled = _compile_term(term)
+    return bool(compiled and _term_match(compiled, text_norm, low))
+
+
+def _sub_terms(row: dict) -> list[tuple[str, str, re.Pattern | None]]:
+    terms = row.get("_terms")
+    if terms is None:
+        terms = [c for c in (_compile_term(t) for t in terms_of(row)) if c]
+    return terms
+
+
+def _sub_excludes(row: dict) -> list[tuple[str, str, re.Pattern | None]]:
+    ex = row.get("_excludes")
+    if ex is None:
+        ex = [c for c in (_compile_term(t) for t in excludes_of(row)) if c]
+    return ex
 
 
 def excludes_of(sub: dict) -> list[str]:
@@ -124,18 +164,18 @@ def match_all(text: str, account_id: int | None = None) -> list[dict]:
     匹配策略（两级 + 排除词过滤）：
     1. 归一化子串：双方去空格/标点、全角转半角、忽略大小写后做子串匹配；
     2. 短词边界保护：归一化后不足 4 个字符的纯英文短词（如 IT、Up）
-       改用原文完整单词匹配，避免误命中 supernatural 这类长词；
+       改用 NFKC+小写原文完整单词匹配，避免误命中 supernatural 这类长词；
     3. 排除词过滤：若命中任一排除词（如 花絮/预告/解说），本条订阅不触发。
     """
     if not text:
         return []
-    low = str(text).lower()
+    low = unicodedata.normalize("NFKC", str(text)).lower()
     text_norm = normalize(text)
     hits = []
     for row in _get_enabled_subs(account_id=account_id):
-        if any(_term_hit(t, text_norm, low) for t in terms_of(row)):
-            ex = excludes_of(row)
-            if ex and any(_term_hit(e, text_norm, low) for e in ex):
+        if any(_term_match(c, text_norm, low) for c in _sub_terms(row)):
+            ex = _sub_excludes(row)
+            if ex and any(_term_match(c, text_norm, low) for c in ex):
                 continue
             hits.append(row)
     return hits
@@ -163,29 +203,74 @@ def find_conflict(keyword: str, aliases=None, exclude_id: int | None = None,
     return None
 
 
+def _progress_of(sub: dict) -> tuple[int | None, int | None, str]:
+    """读取订阅当前进度 (季, 集, 展示串)，兼容旧库只有字符串 last_ep 的情况。"""
+    old_display = str(sub.get("last_ep") or "")
+    old_season = sub.get("last_season")
+    old_ep = sub.get("last_episode")
+    if old_ep is None and old_display:
+        # 旧库迁移后 last_ep 仍在、结构化列为 NULL：回退解析旧字符串，
+        # 否则同一集会被当成新集重复通知、旧集重发也会被误判为新内容
+        s2, e2, _kind = episode.parse(old_display)
+        if e2 is not None:
+            old_season, old_ep = s2, e2
+    return (
+        int(old_season) if old_season is not None else None,
+        int(old_ep) if old_ep is not None else None,
+        old_display,
+    )
+
+
 def _legacy_numbers(sub: dict) -> tuple[int | None, int | None]:
     """把旧版的字符串 last_ep 解析成 (季, 集)，用于平滑升级。"""
-    if sub.get("last_episode") is not None:
-        return sub.get("last_season"), sub.get("last_episode")
-    old = str(sub.get("last_ep") or "")
-    if not old:
-        return None, None
-    season, ep, _kind = episode.parse(old)
-    return season, ep
+    s, e, _display = _progress_of(sub)
+    return s, e
+
+
+def _is_new_episode(old_season: int | None, old_ep: int | None,
+                    old_display: str, season: int | None, ep: int | None) -> bool:
+    """判断本次命中是否比已有进度更新（不写库，供进度记录与测试接口共用）。"""
+    if ep is None:
+        return old_ep is None and not old_display
+    if old_ep is None:
+        return True
+    if season is not None and old_season is not None:
+        # 只判「更新」不判「不同」：旧集重发不算新内容（同时防进度倒退）
+        return (int(season), int(ep)) > (int(old_season), int(old_ep))
+    if season is not None:
+        # 旧记录没有季信息：按新集处理（最多重复一次通知，避免漏报）
+        return True
+    return int(ep) > int(old_ep)
+
+
+def _is_older_episode(old_season: int | None, old_ep: int | None,
+                      season: int | None, ep: int | None) -> bool:
+    """本次命中是否为严格更早的旧集（向前补全/旧帖重发不应刷新「最近命中」）。"""
+    if ep is None or old_ep is None:
+        return False
+    if season is not None and old_season is not None:
+        return (int(season), int(ep)) < (int(old_season), int(old_ep))
+    if season is None:
+        return int(ep) < int(old_ep)
+    return False
 
 
 def record_progress(sub: dict, title: str, season: int | None = None,
-                    ep: int | None = None, kind: str = "ep") -> bool:
+                    ep: int | None = None, kind: str = "ep",
+                    defer_disable: bool = False) -> bool:
     """记录命中进度，返回是否为新的一集（可发追更通知）。
 
     同一集的不同写法（S01E05 / s1e5 / 第5集 / 5集）视为同一集，不重复通知；
-    无集数标识的内容只在首次命中时通知。
-    进度只前进不回退：旧集重发（S01E03 晚于 S02E05 到达）不推送、不倒退进度；
+    无集数标识的内容只在首次命中时通知（首次写入 last_episode=0 作为哨兵）。
+    进度只前进不回退：旧集重发（S01E03 晚于 S02E05 到达）不推送、不倒退进度，
+    也不刷新「最近命中」时间/标题（向前补全旧集不应顶掉当前追更记录）；
     进度取自数据库最新值（而非调用方传入的快照），并发命中同一订阅时以后到者
     与库中值单调比较，后写的旧集不会覆盖已推进的进度。
+
+    defer_disable=True 时电影订阅不在入队阶段自动停用，由转存成功回调
+    disable_movie_on_success 处理，避免转存失败也消耗掉订阅。
     """
-    old_season, old_ep = _legacy_numbers(sub)
-    old_display = str(sub.get("last_ep") or "")
+    old_season, old_ep, old_display = _progress_of(sub)
     # 重新读取库中最新进度：调用方持有的 sub 可能是并发处理前的旧快照。
     # cas_* 记录读取时的原始列值，写入时做 CAS（compare-and-swap）守卫：
     # 并发线程在此期间推进过进度则写入失败（rowcount=0），按「非新集」降级，
@@ -198,46 +283,104 @@ def record_progress(sub: dict, title: str, season: int | None = None,
         (sub["id"],), one=True)
     if row is not None:
         cas_display, cas_season, cas_episode = row["last_ep"], row["last_season"], row["last_episode"]
-        old_display = str(row["last_ep"] or "")
-        old_season = int(row["last_season"]) if row["last_season"] is not None else None
-        old_ep = int(row["last_episode"]) if row["last_episode"] is not None else None
+        old_season, old_ep, old_display = _progress_of(dict(row))
 
-    if ep is None:
-        is_new = old_ep is None and not old_display
-    elif old_ep is None:
-        is_new = True
-    elif season is not None and old_season is not None:
-        # 只判「更新」不判「不同」：旧集重发不算新内容（同时防进度倒退）
-        is_new = (int(season), int(ep)) > (int(old_season), int(old_ep))
-    elif season is not None:
-        # 旧记录没有季信息：按新集处理（最多重复一次通知，避免漏报）
-        is_new = True
-    else:
-        is_new = int(ep) > int(old_ep)
-
-    display = episode.canonical(season, ep, kind) if ep is not None else old_display
+    is_new = _is_new_episode(old_season, old_ep, old_display, season, ep)
+    is_older = _is_older_episode(old_season, old_ep, season, ep)
     if not is_new:
-        # 旧集重发/无集数重复命中：只刷新展示字段，绝不回退追更进度（S01E03 晚于
-        # S02E05 到达时 last_episode 不得被覆盖回 3，否则后续新集会重复推送）
-        db.execute(
-            "UPDATE subscriptions SET last_title=?, last_match_at=? WHERE id=?",
-            ((title or "")[:200], time.time(), sub["id"]))
+        # 旧集重发/向前补全历史集/无集数重复命中：绝不回退追更进度，
+        # 严格更早的旧集也不刷新「最近命中」展示字段（避免顶掉当前追更记录）
+        if not is_older:
+            db.execute(
+                "UPDATE subscriptions SET last_title=?, last_match_at=? WHERE id=?",
+                ((title or "")[:200], time.time(), sub["id"]))
         return False
     next_season = (season if season is not None else old_season) if ep is not None else old_season
+    display = episode.canonical(next_season, ep, kind) if ep is not None else old_display
+    # 无集数内容首次命中写入 0 作为哨兵（last_ep 仍为空串，展示不受影响），
+    # 避免同一条无集数消息每次命中都重复推送「追剧更新」
+    next_ep = ep if ep is not None else (old_ep if old_ep is not None else 0)
     changed = db.execute(
         "UPDATE subscriptions SET last_ep=?, last_season=?, last_episode=?, last_title=?,"
         " last_match_at=? WHERE id=? AND last_ep IS ? AND last_season IS ? AND last_episode IS ?",
-        (display,
-         next_season,
-         ep if ep is not None else old_ep,
-         (title or "")[:200], time.time(), sub["id"],
+        (display, next_season, next_ep, (title or "")[:200], time.time(), sub["id"],
          cas_display, cas_season, cas_episode))
-    if changed and str(sub.get("kind") or "") == "movie":
+    if changed and not defer_disable and str(sub.get("kind") or "") == "movie":
         auto_dis = sub.get("auto_disable_movie")
         if auto_dis is None or int(auto_dis) == 1:
             db.execute("UPDATE subscriptions SET enabled=0 WHERE id=?", (sub["id"],))
             invalidate_cache()
     return bool(changed)
+
+
+def disable_movie_on_success(sub_id: int, account_id: int | None = None) -> bool:
+    """电影订阅在关联转存任务真实成功后自动停用（失败不消耗订阅）。"""
+    if not sub_id:
+        return False
+    row = db.query(
+        "SELECT keyword, kind, enabled, auto_disable_movie FROM subscriptions WHERE id=?",
+        (int(sub_id),), one=True)
+    if not row:
+        return False
+    if str(row["kind"] or "") != "movie":
+        return False
+    auto_dis = row["auto_disable_movie"]
+    if auto_dis is not None and int(auto_dis) != 1:
+        return False
+    if not row["enabled"]:
+        return False
+    changed = db.execute("UPDATE subscriptions SET enabled=0 WHERE id=? AND enabled=1", (int(sub_id),))
+    if changed:
+        invalidate_cache(account_id)
+        logstream.info("subscribe", f"电影订阅「{row['keyword']}」转存成功，已自动停用")
+    return bool(changed)
+
+
+def explain_matches(text: str, account_id: int | None = None) -> dict:
+    """匹配测试：返回命中/被排除的订阅与进度判断，不写库、不发通知。
+
+    仅返回关键词或别名命中的订阅（含被排除词拦下的条目），供网页测试框展示。
+    """
+    low = unicodedata.normalize("NFKC", str(text or "")).lower()
+    text_norm = normalize(text)
+    season, ep, kind = episode.parse(text or "")
+    items = []
+    for row in _get_enabled_subs(account_id=account_id):
+        matched_term = ""
+        for raw, kw_norm, dotted in _sub_terms(row):
+            if _term_match((raw, kw_norm, dotted), text_norm, low):
+                matched_term = raw
+                break
+        if not matched_term:
+            continue
+        excluded_by = ""
+        for raw, kw_norm, dotted in _sub_excludes(row):
+            if _term_match((raw, kw_norm, dotted), text_norm, low):
+                excluded_by = raw
+                break
+        old_season, old_ep, old_display = _progress_of(row)
+        items.append({
+            "id": row["id"],
+            "keyword": row.get("keyword") or "",
+            "kind": row.get("kind") or "",
+            "matched": not excluded_by,
+            "matched_term": matched_term,
+            "excluded_by": excluded_by,
+            "is_new": _is_new_episode(old_season, old_ep, old_display, season, ep),
+            "last_ep": old_display,
+            "last_season": old_season,
+            "last_episode": old_ep,
+            "min_quality": row.get("min_quality") or "",
+        })
+    ep_key = (episode.canonical(season if season is not None else 1, ep, kind)
+              if ep is not None else "")
+    return {
+        "season": season,
+        "episode": ep,
+        "kind": kind,
+        "ep_key": ep_key,
+        "items": items,
+    }
 
 
 def touch_match(sub: dict, title: str) -> None:

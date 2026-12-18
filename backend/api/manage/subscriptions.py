@@ -24,8 +24,11 @@ router = APIRouter()
 
 
 # ---------- subscriptions ----------
-def _clean_aliases(value) -> list[str]:
-    """校验并归一化别名输入：接受字符串（换行/逗号分隔）或字符串数组。"""
+def _clean_aliases(value, dedupe_against: str = "") -> list[str]:
+    """校验并归一化别名输入：接受字符串（换行/逗号分隔）或字符串数组。
+
+    dedupe_against 用于别名输入：与主关键词归一化相同的项自动忽略，不占别名配额。
+    """
     if value is None:
         return []
     if isinstance(value, str):
@@ -34,6 +37,7 @@ def _clean_aliases(value) -> list[str]:
         parts = list(value)
     else:
         raise HTTPException(400, "别名需为字符串或字符串数组")
+    skip_norm = submod.normalize(dedupe_against) if dedupe_against else ""
     out, seen = [], set()
     for part in parts:
         s = str(part or "").strip()
@@ -42,7 +46,7 @@ def _clean_aliases(value) -> list[str]:
         if len(s) > submod.MAX_KEYWORD_LEN:
             raise HTTPException(400, f"别名「{s[:20]}…」超过 {submod.MAX_KEYWORD_LEN} 字符")
         n = submod.normalize(s)
-        if n and n not in seen:
+        if n and n != skip_norm and n not in seen:
             seen.add(n)
             out.append(s)
     if len(out) > submod.MAX_ALIASES:
@@ -86,6 +90,27 @@ def _reset_progress_sql(sub_id: int):
         " last_title='', last_match_at=NULL WHERE id=?", (sub_id,))
 
 
+def _dedupe_aliases(aliases: list[str], keyword: str) -> list[str]:
+    """别名与主关键词归一化相同的项自动去重（不占别名配额）。"""
+    kn = submod.normalize(keyword)
+    return [a for a in aliases if submod.normalize(a) != kn]
+
+
+def _validate_excludes(excludes: list[str], keyword: str, aliases: list[str]) -> None:
+    """排除词与关键词/别名冲突校验：排除词是匹配词子串时订阅将永远无法命中。"""
+    terms = [(keyword, "关键词")] + [(a, "别名") for a in aliases]
+    for ex in excludes:
+        en = submod.normalize(ex)
+        if not en:
+            continue
+        for term, label in terms:
+            tn = submod.normalize(term)
+            if tn and en in tn:
+                raise HTTPException(
+                    400,
+                    f"排除词「{ex}」与{label}「{term}」冲突：命中{label}时必然被排除，订阅将永远无法命中")
+
+
 @router.get("/subscriptions")
 def list_subscriptions(_=Depends(require_user)):
     aid = pan_mgr.resolve_account_id(None)
@@ -118,8 +143,9 @@ def add_subscription(body: dict, _=Depends(require_user)):
         raise HTTPException(400, "关键词需包含有效文字或数字")
     if len(kw) > submod.MAX_KEYWORD_LEN:
         raise HTTPException(400, f"关键词最长 {submod.MAX_KEYWORD_LEN} 字符")
-    aliases = _clean_aliases(body.get("aliases"))
+    aliases = _clean_aliases(body.get("aliases"), dedupe_against=kw)
     excludes = _clean_aliases(body.get("exclude_keywords"))
+    _validate_excludes(excludes, kw, aliases)
     conflict = submod.find_conflict(kw, aliases, account_id=aid)
     if conflict:
         raise HTTPException(400, f"订阅「{kw}」与现有订阅「{conflict['keyword']}」重复")
@@ -164,11 +190,18 @@ def update_subscription(sub_id: int, body: dict, _=Depends(require_user)):
             raise HTTPException(400, f"关键词最长 {submod.MAX_KEYWORD_LEN} 字符")
         kw_changed = kw != new_kw
         new_kw = kw
-    new_aliases = submod.aliases_of(row)
-    aliases_changed = False
+    old_aliases = submod.aliases_of(row)
+    new_aliases = old_aliases
     if "aliases" in body:
-        new_aliases = _clean_aliases(body.get("aliases"))
-        aliases_changed = new_aliases != submod.aliases_of(row)
+        new_aliases = _clean_aliases(body.get("aliases"), dedupe_against=new_kw)
+    new_aliases = _dedupe_aliases(new_aliases, new_kw)
+    aliases_changed = new_aliases != old_aliases
+    old_excludes = submod.excludes_of(row)
+    new_excludes = old_excludes
+    if "exclude_keywords" in body:
+        new_excludes = _clean_aliases(body.get("exclude_keywords"))
+    if "keyword" in body or "aliases" in body or "exclude_keywords" in body:
+        _validate_excludes(new_excludes, new_kw, new_aliases)
     if kw_changed or aliases_changed:
         conflict = submod.find_conflict(new_kw, new_aliases, exclude_id=sub_id, account_id=aid)
         if conflict:
@@ -191,9 +224,8 @@ def update_subscription(sub_id: int, body: dict, _=Depends(require_user)):
         sets.append("min_quality=?")
         params.append(_clean_min_quality(body.get("min_quality")))
     if "exclude_keywords" in body:
-        excludes = _clean_aliases(body.get("exclude_keywords"))
         sets.append("exclude_keywords=?")
-        params.append(json.dumps(excludes, ensure_ascii=False))
+        params.append(json.dumps(new_excludes, ensure_ascii=False))
     if "note" in body:
         sets.append("note=?")
         params.append(str(body.get("note") or "")[:200])
@@ -220,4 +252,72 @@ def delete_subscription(sub_id: int, _=Depends(require_user)):
     if row:
         logstream.info("subscribe", f"删除追剧订阅: {row['keyword']}")
     return {"ok": True}
+
+
+@router.post("/subscriptions/test")
+def test_subscription_match(body: dict, _=Depends(require_user)):
+    """匹配测试：输入消息文本（可选频道）预览命中/排除/是否新集，不写库不发通知。"""
+    text = str(body.get("text") or "")
+    if not text.strip():
+        raise HTTPException(400, "请输入要测试的消息文本")
+    if len(text) > 5000:
+        raise HTTPException(400, "测试文本过长（最多 5000 字符）")
+    aid = pan_mgr.resolve_account_id(None)
+    res = submod.explain_matches(text, account_id=aid)
+    channel = str(body.get("channel") or "").strip().lstrip("@")
+    ch_row = None
+    if channel:
+        ch_row = db.query(
+            "SELECT sub_only FROM channels WHERE account_id=? AND name=? COLLATE NOCASE",
+            (aid, channel), one=True)
+    if ch_row is not None:
+        sub_only = bool(ch_row["sub_only"])
+        sub_only_source = "channel"
+    else:
+        sub_only = submod.subscription_only()
+        sub_only_source = "global"
+    matched_ids = [it["id"] for it in res["items"] if it["matched"]]
+    res.update({
+        "channel": channel,
+        "sub_only": sub_only,
+        "sub_only_source": sub_only_source,
+        "sub_only_skipped": bool(sub_only and not matched_ids),
+        "matched_count": len(matched_ids),
+    })
+    return res
+
+
+@router.post("/subscriptions/batch")
+def batch_subscriptions(body: dict, _=Depends(require_user)):
+    """批量启用/停用/删除订阅。"""
+    action = str(body.get("action") or "").strip().lower()
+    if action not in ("enable", "disable", "delete"):
+        raise HTTPException(400, "批量操作仅支持 enable / disable / delete")
+    raw_ids = body.get("ids")
+    if not isinstance(raw_ids, list) or not raw_ids:
+        raise HTTPException(400, "请选择至少一条订阅")
+    ids: list[int] = []
+    for v in raw_ids[:500]:
+        try:
+            n = int(v)
+        except (TypeError, ValueError):
+            continue
+        if n > 0 and n not in ids:
+            ids.append(n)
+    if not ids:
+        raise HTTPException(400, "请选择至少一条订阅")
+    aid = pan_mgr.resolve_account_id(None)
+    placeholders = ",".join("?" * len(ids))
+    if action == "delete":
+        count = db.execute(
+            f"DELETE FROM subscriptions WHERE account_id=? AND id IN ({placeholders})",
+            (aid, *ids))
+    else:
+        count = db.execute(
+            f"UPDATE subscriptions SET enabled=? WHERE account_id=? AND id IN ({placeholders})",
+            (1 if action == "enable" else 0, aid, *ids))
+    submod.invalidate_cache(aid)
+    label = {"enable": "启用", "disable": "停用", "delete": "删除"}[action]
+    logstream.info("subscribe", f"批量{label}订阅：{count} 条")
+    return {"ok": True, "count": int(count or 0)}
 

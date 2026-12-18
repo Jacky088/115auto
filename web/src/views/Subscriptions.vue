@@ -13,7 +13,12 @@
       <div class="sub-title">
         <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
           <span>📋 订阅关键词</span>
-          <el-tag size="small" class="count-tag">共 {{ items.length }} 条订阅</el-tag>
+          <el-tag size="small" class="count-tag">
+            共 {{ items.length }} 条<template v-if="filteredSubs.length !== items.length">（筛选后 {{ filteredSubs.length }} 条）</template>
+          </el-tag>
+          <el-tag size="small" :type="subscriptionOnly ? 'warning' : 'info'" effect="plain">
+            仅订阅全局兜底：{{ subscriptionOnly ? '开' : '关' }}
+          </el-tag>
           <el-tag size="small" :type="qualityPolicyOn ? 'success' : 'info'" effect="plain">
             质量策略：{{ qualityPolicyOn ? '已开启' : '未开启' }}
           </el-tag>
@@ -26,13 +31,86 @@
         </div>
         <span class="tip">命中频道消息后自动转存并追更；在下方 TMDB 海报墙点选「订阅」即可添加</span>
       </div>
-      <el-table :data="pagedSubs" class="pc-only-table">
+
+      <div class="sub-controls">
+        <el-input v-model="searchText" size="small" clearable placeholder="搜索关键词 / 别名 / 备注"
+                  style="width: 220px" />
+        <el-select v-model="statusFilter" size="small" style="width: 116px">
+          <el-option label="全部状态" value="all" />
+          <el-option label="已启用" value="enabled" />
+          <el-option label="已停用" value="disabled" />
+        </el-select>
+        <el-select v-model="sortBy" size="small" style="width: 136px">
+          <el-option label="默认排序" value="default" />
+          <el-option label="最近命中优先" value="recent" />
+          <el-option label="最近添加优先" value="added" />
+          <el-option label="关键词排序" value="keyword" />
+        </el-select>
+        <el-button size="small" :type="showTest ? 'primary' : 'default'" @click="showTest = !showTest">
+          {{ showTest ? '收起匹配测试' : '匹配测试' }}
+        </el-button>
+        <template v-if="selectedIds.length">
+          <span class="sel-count">已选 {{ selectedIds.length }} 条</span>
+          <el-button size="small" type="success" plain @click="batchAction('enable')">批量启用</el-button>
+          <el-button size="small" type="warning" plain @click="batchAction('disable')">批量停用</el-button>
+          <el-button size="small" type="danger" plain @click="batchAction('delete')">批量删除</el-button>
+          <el-button size="small" link @click="clearSelected">取消选择</el-button>
+        </template>
+      </div>
+
+      <div v-if="showTest" class="sub-test-panel">
+        <div class="sub-test-row">
+          <el-input
+            v-model="testText"
+            type="textarea"
+            :rows="2"
+            placeholder="粘贴一条频道消息文本，测试会命中哪些订阅、是否被排除词拦截、是否会被判为新集（只预览，不写入进度）"
+          />
+        </div>
+        <div class="sub-test-row">
+          <el-input v-model="testChannel" size="small" clearable placeholder="可选：频道名（留空按全局仅订阅设置）"
+                    style="width: 240px" />
+          <el-button size="small" type="primary" :loading="testing" @click="runTest">测试匹配</el-button>
+          <span class="tip">测试不会修改任何订阅进度或转存记录</span>
+        </div>
+        <div v-if="testResult" class="sub-test-result">
+          <div class="test-summary">
+            <span>解析集数：<b>{{ testResult.ep_key || '未识别' }}</b></span>
+            <el-tag v-if="testResult.sub_only" size="small" type="warning" effect="plain">
+              仅订阅模式（{{ testResult.sub_only_source === 'channel' ? '频道设置' : '全局兜底' }}）
+            </el-tag>
+            <el-tag v-else size="small" type="info" effect="plain">全盘转存模式</el-tag>
+          </div>
+          <div v-if="testResult.sub_only_skipped" class="test-warn">
+            ⚠️ 该频道处于仅订阅模式且未命中任何订阅，消息将被跳过、不转存
+          </div>
+          <div v-if="!testResult.items || !testResult.items.length" class="test-empty">
+            未命中任何已启用订阅的关键词或别名
+          </div>
+          <div v-for="it in (testResult.items || [])" :key="it.id" class="test-item">
+            <el-tag size="small" :type="it.matched ? 'success' : 'info'" effect="plain">{{ it.keyword }}</el-tag>
+            <span class="test-line">命中词：{{ it.matched_term }}</span>
+            <span v-if="it.excluded_by" class="test-line danger">排除词：{{ it.excluded_by }}（被拦截）</span>
+            <span v-else-if="it.matched" class="test-line">
+              {{ it.is_new ? '将记录为新集并推送通知' : '非新集（已记录或更早的旧集）' }}
+            </span>
+            <span v-if="it.last_ep" class="test-line muted">当前进度：{{ it.last_ep }}</span>
+          </div>
+        </div>
+      </div>
+
+      <el-table ref="tableRef" :data="pagedSubs" class="pc-only-table" row-key="id"
+                @selection-change="onSelectionChange">
+        <el-table-column type="selection" width="42" />
         <template #empty>
-          <el-empty :image-size="60" description="还没有订阅，可在下方浏览或搜索后点击「订阅」添加" />
+          <el-empty :image-size="60" :description="emptyText" />
         </template>
         <el-table-column prop="keyword" label="关键词" min-width="170" show-overflow-tooltip>
           <template #default="{ row }">
             <span class="sub-keyword">{{ row.keyword }}</span>
+            <el-tag v-if="isAutoDisabledMovie(row)" size="small" type="warning" effect="plain" class="auto-off-tag">
+              电影完结自动停用
+            </el-tag>
             <div v-if="row.aliases && row.aliases.length" class="sub-alias"
                  :title="row.aliases.join('、')">别名：{{ row.aliases.join('、') }}</div>
             <div v-if="row.exclude_keywords && row.exclude_keywords.length" class="sub-alias"
@@ -82,10 +160,14 @@
         </el-table-column>
       </el-table>
       <div class="mobile-card-list">
-        <el-empty v-if="!pagedSubs.length" :image-size="56" description="还没有订阅，可在下方浏览或搜索后点击「订阅」添加" />
+        <el-empty v-if="!pagedSubs.length" :image-size="56" :description="emptyText" />
         <div v-for="row in pagedSubs" :key="row.id || row.keyword" class="m-card-item">
           <div class="m-card-head">
-            <div class="m-card-title">{{ row.keyword }}</div>
+            <div class="m-card-title">
+              <el-checkbox :model-value="selectedIdSet.has(row.id)" @change="(v) => toggleSelect(row, v)" />
+              {{ row.keyword }}
+              <el-tag v-if="isAutoDisabledMovie(row)" size="small" type="warning" effect="plain">电影完结自动停用</el-tag>
+            </div>
             <el-switch :model-value="!!row.enabled" @change="(v) => toggle(row, v)" />
           </div>
           <div v-if="row.aliases && row.aliases.length" class="m-card-sub">别名：{{ row.aliases.join('、') }}</div>
@@ -108,9 +190,9 @@
           </div>
         </div>
       </div>
-      <div v-if="items.length > subPageSize" class="sub-pager">
+      <div v-if="filteredSubs.length > subPageSize" class="sub-pager">
         <el-pagination v-model:current-page="subPage" :page-size="subPageSize"
-                       :total="items.length" layout="total, prev, pager, next" size="small" />
+                       :total="filteredSubs.length" layout="total, prev, pager, next" size="small" />
       </div>
     </div>
 
@@ -132,7 +214,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api, errMsg, fmtTime } from '../api'
 import { confirmAction } from '../composables/confirmDialog'
@@ -145,12 +227,22 @@ const loading = ref(false)
 const tmdbKey = ref('')
 const qualityPolicyOn = ref(false)
 const washEnabled = ref(false)
+const subscriptionOnly = ref(false)
 const subPage = ref(1)
 const subPageSize = 15
-const pagedSubs = computed(() => {
-  const start = (subPage.value - 1) * subPageSize
-  return items.value.slice(start, start + subPageSize)
-})
+
+const searchText = ref('')
+const statusFilter = ref('all')
+const sortBy = ref('default')
+const tableRef = ref(null)
+const selectedIds = ref([])
+const selectedIdSet = computed(() => new Set(selectedIds.value))
+
+const showTest = ref(false)
+const testing = ref(false)
+const testText = ref('')
+const testChannel = ref('')
+const testResult = ref(null)
 
 const QUALITY_OPTS = [
   { label: '跟随全局', value: '' },
@@ -159,15 +251,77 @@ const QUALITY_OPTS = [
   { label: '2160p', value: '2160p' },
 ]
 
+const filteredSubs = computed(() => {
+  const q = searchText.value.trim().toLowerCase()
+  let list = items.value.filter((row) => {
+    if (statusFilter.value === 'enabled' && !row.enabled) return false
+    if (statusFilter.value === 'disabled' && row.enabled) return false
+    if (!q) return true
+    const hay = [
+      row.keyword || '',
+      ...(Array.isArray(row.aliases) ? row.aliases : []),
+      row.note || '',
+      ...(Array.isArray(row.exclude_keywords) ? row.exclude_keywords : []),
+    ].join('\n').toLowerCase()
+    return hay.includes(q)
+  })
+  if (sortBy.value === 'recent') {
+    list = [...list].sort((a, b) => (b.last_match_at || 0) - (a.last_match_at || 0))
+  } else if (sortBy.value === 'added') {
+    list = [...list].sort((a, b) => (b.created_at || 0) - (a.created_at || 0) || (b.id || 0) - (a.id || 0))
+  } else if (sortBy.value === 'keyword') {
+    list = [...list].sort((a, b) => String(a.keyword || '').localeCompare(String(b.keyword || ''), 'zh-CN'))
+  }
+  return list
+})
+
+const pagedSubs = computed(() => {
+  const start = (subPage.value - 1) * subPageSize
+  return filteredSubs.value.slice(start, start + subPageSize)
+})
+
+const emptyText = computed(() => {
+  if (items.value.length && !filteredSubs.value.length) return '没有符合筛选条件的订阅'
+  return '还没有订阅，可在下方浏览或搜索后点击「订阅」添加'
+})
+
+const isAutoDisabledMovie = (row) => (
+  row.kind === 'movie' && !row.enabled && row.auto_disable_movie !== false
+)
+
 const clampPage = () => {
-  const maxPage = Math.max(1, Math.ceil(items.value.length / subPageSize))
+  const maxPage = Math.max(1, Math.ceil(filteredSubs.value.length / subPageSize))
   if (subPage.value > maxPage) subPage.value = maxPage
+}
+
+watch([searchText, statusFilter, sortBy], () => {
+  subPage.value = 1
+  clearSelected()
+})
+watch(subPage, () => {
+  clearSelected()
+})
+
+const onSelectionChange = (rows) => {
+  selectedIds.value = rows.map((r) => r.id)
+}
+
+const toggleSelect = (row, v) => {
+  const id = row.id
+  if (v && !selectedIdSet.value.has(id)) selectedIds.value = [...selectedIds.value, id]
+  else if (!v) selectedIds.value = selectedIds.value.filter((x) => x !== id)
+}
+
+const clearSelected = () => {
+  selectedIds.value = []
+  nextTick(() => tableRef.value?.clearSelection())
 }
 
 const loadSubsOnly = async () => {
   try {
     const sub = await api.get('/api/subscriptions')
     items.value = sub.data.items || []
+    subscriptionOnly.value = !!sub.data.subscription_only
     clampPage()
   } catch (e) { ElMessage.error(errMsg(e)) }
 }
@@ -180,6 +334,7 @@ const load = async () => {
       api.get('/api/settings').catch(() => null),
     ])
     items.value = sub.data.items || []
+    subscriptionOnly.value = !!sub.data.subscription_only
     clampPage()
     if (st?.data) {
       tmdbKey.value = String(st.data.tmdb_api_key || '')
@@ -187,6 +342,45 @@ const load = async () => {
       washEnabled.value = !!st.data.wash_enabled && !!String(st.data.wash_archive_dir || '').trim()
     }
   } catch (e) { ElMessage.error(errMsg(e)) } finally { loading.value = false }
+}
+
+const runTest = async () => {
+  if (!testText.value.trim()) {
+    ElMessage.warning('请先粘贴要测试的消息文本')
+    return
+  }
+  testing.value = true
+  try {
+    const { data } = await api.post('/api/subscriptions/test', {
+      text: testText.value,
+      channel: testChannel.value.trim(),
+    })
+    testResult.value = data
+  } catch (e) {
+    ElMessage.error(errMsg(e))
+  } finally {
+    testing.value = false
+  }
+}
+
+const batchAction = async (action) => {
+  const ids = [...selectedIds.value]
+  if (!ids.length) return
+  const label = { enable: '启用', disable: '停用', delete: '删除' }[action]
+  if (action === 'delete') {
+    if (!await confirmAction({
+      title: `确认批量删除 ${ids.length} 条订阅？`,
+      message: '删除后将不再按这些关键词自动追剧与推送进度通知；已转存的资源与历史记录不受影响。',
+      confirmText: '确认删除',
+      danger: true,
+    })) return
+  }
+  try {
+    const { data } = await api.post('/api/subscriptions/batch', { action, ids })
+    ElMessage.success(`已${label} ${data.count ?? ids.length} 条订阅`)
+    clearSelected()
+    await loadSubsOnly()
+  } catch (e) { ElMessage.error(errMsg(e)) }
 }
 
 const toggle = async (row, v) => {
@@ -253,6 +447,7 @@ onMounted(load)
 .tip { color: var(--saas-text-sub); font-size: var(--fs-caption); font-weight: 400; }
 .hit-title { font-size: var(--fs-caption); color: var(--text-muted); margin-top: 2px; word-break: break-all; }
 .sub-alias { font-size: var(--fs-caption); color: var(--text-muted); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.auto-off-tag { margin-left: 6px; vertical-align: middle; }
 .sub-pager { display: flex; justify-content: flex-end; margin-top: 10px; }
 .sub-section { margin-bottom: 4px; min-width: 0; }
 .sub-title {
@@ -262,4 +457,24 @@ onMounted(load)
   background: var(--subcard-head-bg); border: 1px solid var(--saas-line); border-radius: var(--r-md);
 }
 .sub-title .tip { font-weight: 400; }
+.sub-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.sel-count { font-size: var(--fs-caption); color: var(--saas-text-sub); margin-left: 4px; }
+.sub-test-panel {
+  border: 1px dashed rgba(37, 107, 245, 0.30);
+  background: var(--subcard-bg);
+  border-radius: var(--r-sm);
+  padding: 10px 12px;
+  margin-bottom: 12px;
+}
+.sub-test-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.sub-test-row:last-child { margin-bottom: 0; }
+.sub-test-result { border-top: 1px solid var(--saas-line); margin-top: 8px; padding-top: 8px; font-size: var(--fs-caption); }
+.test-summary { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; color: var(--saas-text-main); }
+.test-warn { color: var(--el-color-warning); margin-bottom: 6px; line-height: 1.5; }
+.test-empty { color: var(--saas-text-sub); }
+.test-item { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 3px 0; }
+.test-line { color: var(--saas-text-main); }
+.test-line.danger { color: var(--el-color-danger); }
+.test-line.muted { color: var(--text-muted); }
+.m-card-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 </style>
