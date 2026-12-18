@@ -53,7 +53,7 @@
           @change="onImportFile"
         />
         <span class="tip" style="margin-left: auto">
-          数字越小越先匹配；消息里的 #电影/#剧集 标签优先于正则
+          判定顺序：#标签 → 限定频道规则 → 类型字段 → 正则（数字越小越先匹配）
         </span>
       </div>
 
@@ -143,6 +143,7 @@
     </el-card>
 
     <RuleSandboxCard @create-rule="createRuleFromText" @add-blacklist="addBlacklistFromText" />
+    <TypeFieldCard :categories="ruleCategories" />
     <BlacklistCard ref="blacklistCardRef" />
 
     <!-- 使用帮助 -->
@@ -151,9 +152,10 @@
         <h4>一、工作原理</h4>
         <ol>
           <li><b>消息去重 &amp; 黑名单</b>：同一消息只处理一次；命中频道/关键词黑名单直接拦截；若消息命中「放行词」则跳过频道/关键词黑名单（文件名正则与体积下限仍生效）；</li>
-          <li><b>分类判定</b>：消息自带标签（#电影 / #剧集 等）优先，标签命中即采用该分类（即使该分类尚未配置目录映射，也不会回退到正则）；无标签时按优先级从小到大逐条匹配正则，<b>首条命中生效</b>；</li>
+          <li><b>分类判定</b>：消息自带标签（#电影 / #剧集 等）优先，标签命中即采用该分类（即使该分类尚未配置目录映射，也不会回退到正则）；无标签时依次按「限定频道规则 → 类型字段推断 → 通用正则规则（按优先级从小到大，<b>首条命中生效</b>）」判定；</li>
+          <li><b>类型字段</b>：识别消息中的「类型: 动画, 动作冒险」等字段行（兼容 emoji 前缀、加粗与全角冒号），按「类型字段映射」卡片顺序推断分类（如 动画 → 动漫）；只匹配字段行本身，不扫简介正文；可在该卡片关闭推断或增删映射；</li>
           <li><b>匹配范围</b>：「整条消息」匹配标题与正文（默认）；「仅标题行」只匹配消息首个有效行，适合容易在简介里误命中的兜底规则；</li>
-          <li><b>限定频道</b>：留空=全部频道生效；选择后仅对指定频道（忽略 @ 与大小写）生效；</li>
+          <li><b>限定频道</b>：留空=全部频道生效；选择后仅对指定频道（忽略 @ 与大小写）生效；限定频道规则会优先于类型字段与通用规则，可用于人工精确覆盖（如某频道「类型: 动画」实际是动画电影）；</li>
           <li><b>目录路由</b>：按分类查找「转存整理」页配置（分享转存与云下载独立配置）；分类未配置映射或设为跳过时，任务会以「跳过」记录并写明原因。</li>
         </ol>
         <h4>二、常用正则参考</h4>
@@ -191,6 +193,7 @@ import { useUnsavedGuard } from '../composables/unsavedGuard'
 import SaveDock from '../components/SaveDock.vue'
 import BlacklistCard from '../components/rules/BlacklistCard.vue'
 import RuleSandboxCard from '../components/rules/RuleSandboxCard.vue'
+import TypeFieldCard from '../components/rules/TypeFieldCard.vue'
 
 const RULE_TEMPLATES = [
   { label: '微短剧 / 短剧', pattern: '(短剧|微短剧|精品短剧)', category: '电视剧', note: '短剧识别' },

@@ -4,7 +4,7 @@
       <div class="toolbar" style="margin-bottom: 0">
         <span>规则测试沙盒</span>
         <el-tooltip
-          content="模拟频道消息从黑名单、标签/正则分类、订阅命中、链接提取到目标目录的完整链路"
+          content="模拟频道消息从黑名单、标签/类型字段/正则分类、订阅命中、链接提取到目标目录的完整链路"
           placement="top"
           effect="dark"
         >
@@ -39,6 +39,9 @@
           <el-tag v-if="testResult.match_source === 'tag'" size="small" type="success">
             频道标签优先命中
           </el-tag>
+          <el-tag v-else-if="testResult.match_source === 'type_field'" size="small" type="success">
+            类型字段命中「{{ testResult.matched_rule }}」
+          </el-tag>
           <el-tag v-else-if="testResult.match_source === 'rule'" size="small" type="info">
             正则规则命中{{ testResult.match_priority ? `（优先级 ${testResult.match_priority}）` : '' }}
           </el-tag>
@@ -50,6 +53,19 @@
       </el-descriptions-item>
       <el-descriptions-item label="命中规则">
         <span class="mono">{{ testResult.matched_rule || '-' }}</span>
+      </el-descriptions-item>
+      <el-descriptions-item v-if="testResult.type_words && testResult.type_words.length" label="类型字段">
+        <el-tag
+          v-for="w in testResult.type_words"
+          :key="w"
+          size="small"
+          type="info"
+          effect="plain"
+          style="margin-right: 6px"
+        >{{ w }}</el-tag>
+        <span v-if="testResult.type_category" style="margin-left: 2px">→ {{ testResult.type_category }}</span>
+        <span v-else-if="!testResult.type_field_enabled" style="margin-left: 2px; color: var(--text-muted)">（类型字段推断已关闭）</span>
+        <span v-else style="margin-left: 2px; color: var(--text-muted)">（未匹配到类型词映射）</span>
       </el-descriptions-item>
       <el-descriptions-item label="黑名单">
         <el-tag v-if="testResult.blocked" type="danger" size="small">
