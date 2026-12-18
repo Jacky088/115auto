@@ -215,7 +215,10 @@ def _process_one_inner(job: dict, aid: int):
             cid = pan.mkdirs(target)
         except Exception:
             cid = 0
-    dedup_reason = "" if incr else _dedup_by_name(cid, title, snap)
+    # 记录级「强制转存」（force_dedup=1）跳过本次同名去重；成功后清回 0
+    if job.get("force_dedup") and not incr:
+        logstream.info("transfer", f"任务 #{job['id']} 为强制转存：本次跳过同名去重")
+    dedup_reason = "" if (incr or job.get("force_dedup")) else _dedup_by_name(cid, title, snap, target)
     # 追更任务不做同名去重：增量分支已按真实文件名比对过，标题前缀匹配反而可能误拦
     if dedup_reason:
         changed = db.execute("UPDATE transfers SET status='duplicate', title=?, size=?, error=?"
@@ -338,7 +341,7 @@ def _process_one_inner(job: dict, aid: int):
     dest_ids = json.dumps([str(i) for i in (found.get("ids") or [])], ensure_ascii=False) \
         if found.get("ids") else ""
     changed = db.execute("UPDATE transfers SET status='success', title=?, size=?, file_count=?, "
-                         "dest_cid=?, dest_ids=?, finished_at=?, running_at=NULL, next_retry_at=NULL"
+                         "dest_cid=?, dest_ids=?, force_dedup=0, finished_at=?, running_at=NULL, next_retry_at=NULL"
                          " WHERE id=? AND status='running'",
                          (title, snap["total_size"], file_total, cid, dest_ids,
                           time.time(), job["id"]))

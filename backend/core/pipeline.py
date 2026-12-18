@@ -177,6 +177,21 @@ def _process_message_for_account(
             if kind == "offline" else base_dir
         )
         prev_done = prev_row is not None
+        # 沿用历史目录时把「当前规则结论与历史不一致 / 当前未分类」写明到记录里，
+        # 避免用户改了规则却发现未生效却找不到原因（默认仍沿用历史，防止增量比对整包重存）
+        inherit_note = ""
+        if inherited and not force_target and not anchor_dir and str((prev_row or {}).get("target_dir") or ""):
+            hist_cat = str((prev_row or {}).get("category") or "")
+            hist_dir = str((prev_row or {}).get("target_dir") or "")
+            if category and category != hist_cat:
+                cur_dir = classifier.resolve_target(category, kind=kind, account_id=aid) or ""
+                inherit_note = (f"沿用历史目录 {hist_dir}（当前规则判为「{category}」"
+                                f"→ {cur_dir or '未配置目录'}，未生效）")
+                logstream.warn(
+                    "pipeline",
+                    f"[{channel}] 分享 {code} {inherit_note}；如需改判请在「记录查询 → 转存记录」点「按当前规则改判」")
+            elif not category:
+                inherit_note = f"沿用历史目录 {hist_dir}（当前规则未分类）"
 
         # 5. 分享码去重（按 account_id 隔离）
         row = db.query(
@@ -264,15 +279,15 @@ def _process_message_for_account(
             db.execute(
                 "INSERT INTO transfers(account_id,kind,share_code,receive_code,share_url,title,channel,message_id,"
                 "category,target_dir,status,error,bypass_filters,increment,priority,"
-                "sub_id,episode_key,quality_score,quality_tag,wash,wash_from,created_at)"
-                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "sub_id,episode_key,quality_score,quality_tag,wash,wash_from,inherit_note,created_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (aid, kind, code, link["receive_code"], link["share_url"], display_title,
                  channel, message_id, cat_i, target, status, skip_detail,
                  1 if bypass else 0, flag, priority,
                  q_sub_id if kind == "share" else 0, q_ep_key if kind == "share" else "",
                  q_info["score"] if kind == "share" else 0,
                  q_info["tag"] if kind == "share" else "",
-                 1 if wash_from else 0, wash_from, time.time()),
+                 1 if wash_from else 0, wash_from, inherit_note, time.time()),
             )
         except sqlite3.IntegrityError:
             if not db.query(

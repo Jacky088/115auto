@@ -12,6 +12,11 @@ def _migrate(conn=None):
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(transfers)")}
     if "bypass_filters" not in cols:
         conn.execute("ALTER TABLE transfers ADD COLUMN bypass_filters INTEGER NOT NULL DEFAULT 0")
+    # 记录级「强制转存」（跳过同名去重）与沿用历史目录提示
+    if "force_dedup" not in cols:
+        conn.execute("ALTER TABLE transfers ADD COLUMN force_dedup INTEGER NOT NULL DEFAULT 0")
+    if "inherit_note" not in cols:
+        conn.execute("ALTER TABLE transfers ADD COLUMN inherit_note TEXT NOT NULL DEFAULT ''")
     if "increment" not in cols:
         conn.execute("ALTER TABLE transfers ADD COLUMN increment INTEGER NOT NULL DEFAULT 0")
     if "priority" not in cols:

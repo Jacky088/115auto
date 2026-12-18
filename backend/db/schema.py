@@ -121,6 +121,8 @@ CREATE TABLE IF NOT EXISTS transfers(
     attempts INTEGER NOT NULL DEFAULT 0,
     next_retry_at REAL,
     bypass_filters INTEGER NOT NULL DEFAULT 0,
+    force_dedup INTEGER NOT NULL DEFAULT 0,  -- 1=本次任务跳过一次同名去重（记录级「强制转存」）
+    inherit_note TEXT NOT NULL DEFAULT '',   -- 沿用历史目录提示（当前规则与历史不一致时写明原因）
     increment INTEGER NOT NULL DEFAULT 0,  -- 1=追更任务（同一分享新增集数，只转存新文件）
     priority INTEGER NOT NULL DEFAULT 0,   -- 队列优先级：1=向前补全（额度有限时优先消耗）
     running_at REAL,                       -- 领取时间：看门狗据此回收卡死的转存任务

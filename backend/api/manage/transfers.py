@@ -5,7 +5,7 @@ import time
 from fastapi import APIRouter, Depends, HTTPException
 
 from ... import database as db
-from ...core import logstream, pipeline
+from ...core import classifier, logstream, pipeline
 from ...pan115 import manager as pan_mgr
 from ..deps import require_user
 from ._common import _clamp_page, _like_escape
@@ -53,7 +53,7 @@ def list_transfers(status: str = "", category: str = "", kind: str = "", search:
 
 
 @router.post("/transfers/{t_id}/retry")
-def retry_transfer(t_id: int, _=Depends(require_user)):
+def retry_transfer(t_id: int, force: bool = False, _=Depends(require_user)):
     aid = pan_mgr.resolve_account_id(None)
     row = db.query("SELECT status, share_code FROM transfers WHERE id=? AND account_id=?", (t_id, aid), one=True)
     if not row:
@@ -67,16 +67,66 @@ def retry_transfer(t_id: int, _=Depends(require_user)):
     import sqlite3
     try:
         changed = db.execute(
-            "UPDATE transfers SET status='queued', attempts=0, error='', next_retry_at=NULL"
+            "UPDATE transfers SET status='queued', attempts=0, error='', next_retry_at=NULL,"
+            " force_dedup=CASE WHEN ? THEN 1 ELSE force_dedup END"
             " WHERE id=? AND account_id=? AND status NOT IN ('success','submitted','running')",
-            (t_id, aid),
+            (1 if force else 0, t_id, aid),
         )
     except sqlite3.IntegrityError:
         raise HTTPException(400, "该分享已有排队/转存中的任务，无法重复入队")
     if not changed:
         raise HTTPException(409, "任务状态已变化，当前不可重试")
-    logstream.info("transfer", f"手动重试任务 #{t_id}（原状态: {row['status']}）")
-    return {"ok": True}
+    logstream.info("transfer", f"手动{'强制' if force else ''}重试任务 #{t_id}（原状态: {row['status']}）"
+                               + ("，本次跳过同名去重" if force else ""))
+    return {"ok": True, "force": bool(force)}
+
+
+@router.post("/transfers/{t_id}/reclassify")
+def reclassify_transfer(t_id: int, _=Depends(require_user)):
+    """按当前分类规则重新判定该分享的分类与目标目录，并更新同分享全部记录。
+
+    后续追更沿用历史目录时读取最新成功记录，因此改判后新集数会进入新目录。
+    已转存的旧文件不会自动移动：建议先把旧目录里的文件移动到新目录再改判，
+    否则下次追更按新目录比对时会把旧集数当成新增重新转存。
+    """
+    aid = pan_mgr.resolve_account_id(None)
+    row = db.query("SELECT * FROM transfers WHERE id=? AND account_id=?", (t_id, aid), one=True)
+    if not row:
+        raise HTTPException(404, "记录不存在")
+    if row["kind"] != "share":
+        raise HTTPException(400, "仅分享转存记录支持按当前规则改判")
+    if row["status"] in ("queued", "running", "submitted"):
+        raise HTTPException(400, "该任务正在排队或转存中，请等待结束后再改判")
+    code = row["share_code"]
+    active = db.query(
+        "SELECT id FROM transfers WHERE account_id=? AND share_code=? AND kind='share'"
+        " AND status IN ('queued','running','submitted') LIMIT 1", (aid, code), one=True)
+    if active:
+        raise HTTPException(400, f"该分享已有排队/转存中的任务 #{active['id']}，请等待结束后再改判")
+    msg = db.query(
+        "SELECT text FROM messages WHERE account_id=? AND channel=? AND message_id=?",
+        (aid, row["channel"] or "", row["message_id"] or 0), one=True)
+    text = str((msg["text"] if msg else "") or row["title"] or "").strip()
+    if not text:
+        raise HTTPException(400, "缺少原始消息文本，无法按当前规则改判")
+    cat, matched = classifier.classify(text, account_id=aid, channel=row["channel"] or None)
+    if not cat:
+        raise HTTPException(400, "当前规则未命中任何分类，请先在「匹配规则」测试并补充规则后再改判")
+    new_dir = classifier.resolve_target(cat, kind="share", account_id=aid)
+    if not new_dir:
+        raise HTTPException(400, f"当前规则判为「{cat}」，但该分类未配置目录映射或设为跳过，请先到「转存整理」配置")
+    old_cat = str(row["category"] or "")
+    old_dir = str(row["target_dir"] or "")
+    n = db.execute(
+        "UPDATE transfers SET category=?, target_dir=?, inherit_note=''"
+        " WHERE account_id=? AND share_code=? AND kind='share'",
+        (cat, new_dir, aid, code))
+    logstream.info(
+        "transfer",
+        f"任务 #{t_id} 按当前规则改判：{old_cat or '-'} → {cat}（{matched or '规则'}），"
+        f"目标目录 {old_dir or '-'} → {new_dir}（共更新 {n} 条同分享记录，后续追更沿用新目录）")
+    return {"ok": True, "category": cat, "target_dir": new_dir, "matched": matched,
+            "old_category": old_cat, "old_target_dir": old_dir, "affected": n}
 
 
 @router.post("/transfers/retry-failed")

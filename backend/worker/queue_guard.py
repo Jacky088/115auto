@@ -306,7 +306,7 @@ def _assert_still_running(job: dict):
         raise RuntimeError(f"任务 #{job['id']} 已被重新调度（看门狗重排或人工操作），旧线程中止执行")
 
 
-def _dedup_by_name(cid: int, title: str, snap: dict = None) -> str:
+def _dedup_by_name(cid: int, title: str, snap: dict = None, target: str = "") -> str:
     """按文件名去重：目标目录已存在同名内容时返回原因，否则空串。
 
     不仅比对任务标题，还深层比对分享内的真实文件/文件夹名，
@@ -316,6 +316,13 @@ def _dedup_by_name(cid: int, title: str, snap: dict = None) -> str:
         return ""
     if not cid:
         return ""
+    where = f"目标目录 {target} " if str(target or "").strip() else "目标目录"
+
+    def dup(name: str) -> str:
+        return (f"{where}已存在「{name}」（同名去重跳过）；同一分享加更请用原链接追更；"
+                "若确需强制转存，可在转存记录对该条点「强制转存」"
+                "（或关闭「系统设置 → 转存控制 → 按文件名去重」后重试）")
+
     try:
         names = _qw()._get_dir_names_cached(cid) or []
     except Exception:
@@ -327,12 +334,10 @@ def _dedup_by_name(cid: int, title: str, snap: dict = None) -> str:
     # 1. 标题比对
     title_raw = _norm_filename(title)
     if title_raw in names_raw:
-        matched = names_raw[title_raw]
-        return f"目标目录已存在「{matched}」（文件名重复，触发同名去重），如需强制转存请在「系统设置 → 转存控制」关闭「按文件名去重」后重试"
+        return dup(names_raw[title_raw])
     title_base = _norm_entry_name(title)
     if title_base and title_base in names_base:
-        matched = names_base[title_base]
-        return f"目标目录已存在「{matched}」（文件名重复，触发同名去重），如需强制转存请在「系统设置 → 转存控制」关闭「按文件名去重」后重试"
+        return dup(names_base[title_base])
 
     # 2. 分享内容深层条目与单文件名比对
     if snap and isinstance(snap, dict):
@@ -342,10 +347,10 @@ def _dedup_by_name(cid: int, title: str, snap: dict = None) -> str:
                 continue
             top_raw = _norm_filename(top)
             if top_raw in names_raw:
-                return f"目标目录已存在「{names_raw[top_raw]}」（文件名重复，触发同名去重），如需强制转存请在「系统设置 → 转存控制」关闭「按文件名去重」后重试"
+                return dup(names_raw[top_raw])
             top_base = _norm_entry_name(top)
             if top_base and top_base in names_base:
-                return f"目标目录已存在「{names_base[top_base]}」（文件名重复，触发同名去重），如需强制转存请在「系统设置 → 转存控制」关闭「按文件名去重」后重试"
+                return dup(names_base[top_base])
 
         # 2.2 散装文件真实文件名比对（对齐 1.mp4 等具体单文件）
         files = [f for f in (snap.get("files") or []) if f.get("fn")]
@@ -358,11 +363,11 @@ def _dedup_by_name(cid: int, title: str, snap: dict = None) -> str:
                     continue
                 fn_raw = _norm_filename(fn)
                 if fn_raw in names_raw:
-                    return f"目标目录已存在「{names_raw[fn_raw]}」（文件名重复，触发同名去重），如需强制转存请在「系统设置 → 转存控制」关闭「按文件名去重」后重试"
+                    return dup(names_raw[fn_raw])
                 fn_base = _norm_entry_name(fn)
                 if fn_base and fn_base in names_base:
                     if len(fn_base) > 3 or not fn_base.isdigit():
-                        return f"目标目录已存在「{names_base[fn_base]}」（文件名重复，触发同名去重），如需强制转存请在「系统设置 → 转存控制」关闭「按文件名去重」后重试"
+                        return dup(names_base[fn_base])
                 if fn_base and len(fn_base) >= 5 and not re.fullmatch(r"(?:s?\d+)?(?:e|ep)?\d+", fn_base, re.I):
                     if not ledger_loaded:
                         ledger_loaded = True
@@ -382,7 +387,9 @@ def _dedup_by_name(cid: int, title: str, snap: dict = None) -> str:
                             ledger = None
                             logstream.warn("transfer", f"同名去重账本查询失败（本次跳过账本去重）: {e}")
                     if ledger and fn_base in ledger:
-                        return f"该文件此前已转存并整理为「{ledger[fn_base]}」（命中整理账本去重），如需重复转存请在「系统设置 → 转存控制」关闭「按文件名去重」后重试"
+                        return (f"该文件此前已转存并整理为「{ledger[fn_base]}」（命中整理账本去重）；"
+                                "如确需重复转存，可在转存记录对该条点「强制转存」"
+                                "（或关闭「系统设置 → 转存控制 → 按文件名去重」后重试）")
 
     return ""
 
