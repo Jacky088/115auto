@@ -135,12 +135,20 @@ def save_auto_move_rule(body: dict, _=Depends(require_user)):
     category = str(body.get("category", "") or "").strip()
     if len(category) > 40:
         raise HTTPException(400, "转存分类名称过长（最多 40 个字符）")
-    if category:
+    rule_id = body.get("id")
+    old_category = ""
+    if rule_id:
+        old_row = db.query(
+            "SELECT category FROM auto_move_rules WHERE id=? AND account_id=?", (rule_id, aid), one=True)
+        if old_row:
+            old_category = str(old_row["category"] or "").strip()
+    # 仅校验「新填/改动的分类」是否存在；已有规则保留原分类（即使该分类后来被改名/删除）
+    # 时仍允许保存其它字段（如启停开关），避免陈旧分类把整条规则锁死无法编辑
+    if category and category != old_category:
         known = {str(r["category"]) for r in db.query(
             "SELECT DISTINCT category FROM routes WHERE account_id=?", (aid,))}
         if category not in known:
             raise HTTPException(400, f"转存分类「{category}」不存在，请先在分类路由中添加该分类")
-    rule_id = body.get("id")
     if rule_id:
         db.execute(
             "UPDATE auto_move_rules SET source_dir=?, target_dir=?, keyword=?, mode=?, media_type=?, category=?, dir_match=?, allow_english=?, enabled=? WHERE id=? AND account_id=?",

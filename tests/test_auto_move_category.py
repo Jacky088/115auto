@@ -237,6 +237,54 @@ def test_execute_auto_move_passes_category_context():
         _cleanup()
 
 
+def test_dir_match_cloud_download_category_linkage():
+    """云下载目录模式（按任务子目录名匹配）同样受转存分类联动约束与同名歧义消歧。"""
+    mock_client = MagicMock()
+    mock_client.fs_move.return_value = {"state": True}
+
+    def fake_entries(cid, limit=2000):
+        if cid == 100:
+            return [{"id": "150", "name": "【广告www..】 雪中悍刀行[简繁英字幕]", "is_dir": True}]
+        if cid == 150:
+            return [{"id": "951", "name": "Snow.S01E01.1080p.mkv", "is_dir": False,
+                     "size": 1024 * 1024 * 1024}]
+        if cid == 200:
+            return [{"id": "201", "name": "雪中悍刀行", "is_dir": True}]
+        if cid == 210:
+            return [{"id": "211", "name": "雪中悍刀行", "is_dir": True}]
+        return []
+
+    def fake_mkdirs(path):
+        return {"/云下载": 100, "/电视剧": 200, "/动漫": 210}.get(path, 0)
+
+    def run(target, rule_cat):
+        moved: list = []
+        skips: dict = {}
+        with patch.object(pan, "_get_client", return_value=mock_client), \
+             patch.object(pan, "mkdirs", side_effect=fake_mkdirs), \
+             patch.object(pan, "list_file_names", return_value=set()), \
+             patch.object(pan, "list_entries", side_effect=fake_entries), \
+             patch.object(pan, "pace_factor", return_value=1), \
+             patch("time.sleep", return_value=None):
+            mock_client.fs_move.reset_mock()
+            cnt, _ = pan.move_matched_files_for_rule(
+                "/云下载", target, mode="library", scan_subdirs=True,
+                season_folder=False, dedup_by_episode=False,
+                moved_out=moved, skip_stats_out=skips,
+                rule_media_type="tv", ambiguous_kws={"雪中悍刀行"},
+                match_by_dir=True, allow_english=True,
+                rule_category=rule_cat, category_by_top_id={"150": "动漫"})
+        return cnt, moved, skips
+
+    cnt_tv, moved_tv, skips_tv = run("/电视剧", "电视剧")
+    assert cnt_tv == 0 and moved_tv == [] and skips_tv.get("category") == 1
+
+    cnt_an, moved_an, skips_an = run("/动漫", "动漫")
+    assert cnt_an == 1 and moved_an[0]["dest_cid"] == 211
+    assert moved_an[0]["dest_path"] == "/动漫/雪中悍刀行"
+    assert skips_an.get("ambiguous", 0) == 0
+
+
 def test_offline_finish_records_dest_ids_for_category_map():
     """云下载完成时记录 115 任务返回的 file_id（落盘顶层条目），供分类映射反查。"""
     db.execute("DELETE FROM transfers WHERE share_code='amcatoff1'")
@@ -302,5 +350,24 @@ def test_auto_move_rule_api_saves_and_validates_category():
                 "category": "不存在的分类",
             })
         assert ei.value.status_code == 400
+
+        # 分类路由改名/删除后，已有规则保留陈旧分类仍可编辑其它字段（如停用），不被校验锁死
+        db.execute(
+            "INSERT INTO auto_move_rules(account_id,source_dir,target_dir,keyword,mode,category,enabled,created_at,last_moved_count)"
+            " VALUES(1,'/最近接收','/动漫','','library','已删除分类',1,?,0)", (time.time(),))
+        stale = db.query("SELECT * FROM auto_move_rules WHERE category='已删除分类'", one=True)
+        res_stale = manage.save_auto_move_rule({
+            "id": stale["id"], "source_dir": "/最近接收", "target_dir": "/动漫",
+            "mode": "library", "category": "已删除分类", "enabled": False,
+        })
+        assert res_stale.get("ok") is True
+        stale2 = db.query("SELECT * FROM auto_move_rules WHERE id=?", (stale["id"],), one=True)
+        assert stale2["enabled"] == 0 and stale2["category"] == "已删除分类"
+        # 新建规则或把分类改成不存在的值仍然拒绝
+        with pytest.raises(HTTPException):
+            manage.save_auto_move_rule({
+                "id": stale["id"], "source_dir": "/最近接收", "target_dir": "/动漫",
+                "mode": "library", "category": "另一个不存在分类",
+            })
     finally:
         _cleanup()

@@ -172,6 +172,8 @@ async def preview_auto_move(rule_ids: list[int] | None = None, ctx=None, account
                     log_parts.append(f"垃圾过滤跳过 {entry['skip_junk']} 个")
                 if entry["skip_dedup"]:
                     log_parts.append(f"同名/同内容查重跳过 {entry['skip_dedup']} 个")
+                if entry["skip_category"]:
+                    log_parts.append(f"转存分类条件跳过 {entry['skip_category']} 个")
                 logstream.info("auto_move", f"预览 [{s_dir} ➔ {t_dir}]：" + "，".join(log_parts))
             except Exception as e:
                 entry["error"] = str(e)[:200]
