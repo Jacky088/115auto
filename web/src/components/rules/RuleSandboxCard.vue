@@ -41,11 +41,12 @@
           </el-tag>
           <el-tag v-else-if="testResult.match_source === 'type_field'" size="small" type="success">
             类型字段命中「{{ testResult.matched_rule }}」
+            <template v-if="testResult.type_strength === 'weak'">（泛题材词兜底）</template>
           </el-tag>
           <el-tag v-else-if="testResult.match_source === 'rule'" size="small" type="info">
-            正则规则命中{{ testResult.match_priority ? `（优先级 ${testResult.match_priority}）` : '' }}
+            {{ testResult.match_kind === 'channel' ? '限定频道规则命中' : '通用正则规则命中' }}{{ testResult.match_priority ? `（优先级 ${testResult.match_priority}）` : '' }}
           </el-tag>
-          <el-tag v-if="testResult.tag_route_missing" size="small" type="warning" style="margin-left: 6px">
+          <el-tag v-if="testResult.route_missing || testResult.tag_route_missing" size="small" type="warning" style="margin-left: 6px">
             该分类尚未配置目录映射
           </el-tag>
         </template>
@@ -53,6 +54,14 @@
       </el-descriptions-item>
       <el-descriptions-item label="命中规则">
         <span class="mono">{{ testResult.matched_rule || '-' }}</span>
+      </el-descriptions-item>
+      <el-descriptions-item v-if="otherMatches.length" label="其他匹配">
+        <div v-for="(m, i) in otherMatches" :key="i" class="cand-row">
+          <el-tag size="small" type="info" effect="plain">{{ candidateLabel(m) }}</el-tag>
+          <span class="mono">{{ m.pattern }}</span>
+          <span style="color: var(--text-muted)">→ {{ m.category }}</span>
+        </div>
+        <div class="cand-hint">以上 {{ otherMatches.length }} 项也命中，但判定顺序/优先级靠后，未生效</div>
       </el-descriptions-item>
       <el-descriptions-item v-if="testResult.type_words && testResult.type_words.length" label="类型字段">
         <el-tag
@@ -63,7 +72,11 @@
           effect="plain"
           style="margin-right: 6px"
         >{{ w }}</el-tag>
-        <span v-if="testResult.type_category" style="margin-left: 2px">→ {{ testResult.type_category }}</span>
+        <span v-if="testResult.type_category" style="margin-left: 2px">
+          → {{ testResult.type_category }}
+          <span v-if="testResult.type_strength === 'strong'" style="color: var(--text-muted)">（强信号，优先于通用正则）</span>
+          <span v-else-if="testResult.type_strength === 'weak'" style="color: var(--text-muted)">（泛题材词，仅作正则未命中后的兜底）</span>
+        </span>
         <span v-else-if="!testResult.type_field_enabled" style="margin-left: 2px; color: var(--text-muted)">（类型字段推断已关闭）</span>
         <span v-else style="margin-left: 2px; color: var(--text-muted)">（未匹配到类型词映射）</span>
       </el-descriptions-item>
@@ -100,17 +113,29 @@
       </el-descriptions-item>
       <el-descriptions-item label="目标目录">
         <template v-if="testResult.blocked">-</template>
-        <template v-else-if="testResult.skipped">
-          <span>{{ testResult.skip_reason || (testResult.sub_only_skipped ? '跳过（仅订阅模式未命中订阅，不入队）' : '跳过（未配置目录或设为跳过）') }}</span>
+        <template v-else-if="testResult.sub_only_skipped">
+          <span>仅订阅频道未命中订阅关键词，不入队</span>
+        </template>
+        <template v-else-if="!testResult.extracted_links">
+          <span v-if="testResult.skipped">{{ testResult.skip_reason || '跳过（未分类或目录设为跳过）' }}</span>
+          <span v-else>{{ testResult.target_dir || '跳过（不转存、不云下载）' }}</span>
         </template>
         <template v-else-if="testResult.share_links > 0 && testResult.offline_links > 0">
-          <span>分享：{{ testResult.target_dir || '跳过' }}；云下载：{{ testResult.offline_target_dir || '跳过' }}</span>
+          <span>
+            分享：{{ testResult.share_skipped ? (testResult.share_skip_reason || '跳过') : testResult.target_dir }}；
+            云下载：{{ testResult.offline_skipped ? (testResult.offline_skip_reason || '跳过') : testResult.offline_target_dir }}
+          </span>
         </template>
         <template v-else-if="testResult.target_kind === 'offline'">
-          <span>{{ testResult.offline_target_dir || '跳过（不云下载）' }}</span>
-          <el-tag v-if="testResult.offline_target_dir" size="small" type="warning" style="margin-left: 6px">云下载目录</el-tag>
+          <span>{{ testResult.offline_skipped ? (testResult.offline_skip_reason || '跳过（不云下载）') : testResult.offline_target_dir }}</span>
+          <el-tag v-if="!testResult.offline_skipped && testResult.offline_target_dir" size="small" type="warning" style="margin-left: 6px">云下载目录</el-tag>
         </template>
-        <template v-else>{{ testResult.target_dir || '跳过（不转存、不云下载）' }}</template>
+        <template v-else>
+          <span>{{ testResult.share_skipped ? (testResult.share_skip_reason || '跳过（不转存）') : testResult.target_dir }}</span>
+        </template>
+        <div v-if="testResult.inherit_dir_enabled && testResult.share_links > 0" class="inherit-hint">
+          提示：已开启「追更沿用历史目录」，若该分享此前已成功转存，实际转存可能沿用历史分类/目录（沙盒不读取历史记录）。
+        </div>
       </el-descriptions-item>
     </el-descriptions>
 
@@ -126,7 +151,7 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { InfoFilled } from '@element-plus/icons-vue'
 import { api, errMsg } from '../../api'
@@ -140,10 +165,24 @@ const RULE_TYPE_LABEL = {
 }
 const ruleTypeLabel = (t) => RULE_TYPE_LABEL[t] || t || '-'
 
+const CANDIDATE_LABEL = {
+  tag: '频道标签',
+  channel: '限定频道规则',
+  generic: '通用正则规则',
+  type_field_strong: '类型字段·强信号',
+  type_field_weak: '类型字段·泛题材词',
+}
+const candidateLabel = (m) => CANDIDATE_LABEL[m?.rule_kind] || m?.source || '规则'
+
 const testText = ref('')
 const testChannel = ref('')
 const testing = ref(false)
 const testResult = ref(null)
+
+const otherMatches = computed(() => {
+  const list = testResult.value?.matched_rules
+  return Array.isArray(list) && list.length > 1 ? list.slice(1) : []
+})
 
 const runTest = async () => {
   if (!testText.value.trim()) {
@@ -170,4 +209,7 @@ const runTest = async () => {
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   margin-top: 10px;
 }
+.cand-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 4px; }
+.cand-hint { color: var(--text-muted); font-size: var(--fs-caption); }
+.inherit-hint { color: var(--text-muted); font-size: var(--fs-caption); margin-top: 4px; }
 </style>

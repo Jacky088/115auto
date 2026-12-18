@@ -5,8 +5,10 @@
         <div style="display: flex; align-items: center; gap: 8px">
           <span>类型字段映射</span>
           <el-tag size="small" class="count-tag">共 {{ rows.length }} 个分类</el-tag>
+          <el-tag v-if="customized" size="small" type="info">已自定义</el-tag>
+          <el-tag v-else size="small" type="info" effect="plain">内置默认</el-tag>
           <el-tooltip
-            content="识别消息中的「类型: 动画, 动作冒险」字段并按下方顺序推断分类；排在前面的分类优先（如 动画 优先于 动作冒险）。#标签 与限定频道规则仍优先于类型字段。"
+            content="识别消息中的「类型: 动画, 动作冒险」字段并按下方顺序推断分类；强信号词（动画/纪录片/综艺/少儿/剧种词）优先于通用正则，泛题材词（剧情/犯罪/动作等）仅作通用正则未命中后的兜底。#标签 与限定频道规则仍优先于类型字段。"
             placement="top"
             effect="dark"
           >
@@ -32,7 +34,10 @@
     </div>
 
     <p class="tip-box">
-      从上到下依次判定，命中即采用：每个分类可填多个类型词（逗号或空格分隔），类型词出现在「类型」字段任一词条中即算命中（如 类型: 动画, 动作冒险 → 动漫）。只匹配字段行本身，不扫描简介正文；未检测到字段或均未命中时，继续按正则规则匹配。
+      从上到下依次判定，命中即采用：每个分类可填多个类型词（逗号或空格分隔），类型词优先整词相等匹配、再按子串包含兜底（如 类型: 动画, 动作冒险 → 动漫）。只匹配字段行本身，不扫描简介正文；动画/纪录片/综艺/少儿/剧种词等强信号优先于通用正则，剧情/犯罪/动作等泛题材词仅作通用正则未命中后的兜底；均未命中时继续按正则规则匹配。
+    </p>
+    <p v-if="warnings.length" class="tip-box is-warn">
+      映射提示：<span v-for="(w, i) in warnings" :key="i">{{ w }}{{ i < warnings.length - 1 ? '；' : '' }}</span>
     </p>
     <p v-if="!enabled" class="tip-box is-warn">
       ⚠️ 类型字段推断已关闭：消息中的「类型: …」字段不再参与分类，下方映射仅保留配置不生效。
@@ -84,11 +89,12 @@ defineProps({
 })
 
 const rows = ref([])
-const defaultMap = ref([])
 const enabled = ref(true)
 const dirty = ref(false)
 const saving = ref(false)
 const resetting = ref(false)
+const customized = ref(false)
+const warnings = ref([])
 let suppress = false
 
 const toRows = (list) => (list || []).map((e) => ({
@@ -101,7 +107,8 @@ const load = async () => {
     const { data } = await api.get('/api/rules')
     suppress = true
     enabled.value = data.type_field_enabled !== false
-    defaultMap.value = toRows(data.default_type_word_map)
+    customized.value = !!data.type_word_map_customized
+    warnings.value = Array.isArray(data.type_word_map_warnings) ? data.type_word_map_warnings : []
     rows.value = toRows(data.type_word_map)
     await nextTick()
     suppress = false
@@ -170,7 +177,7 @@ const save = async () => {
   saving.value = true
   try {
     await api.put('/api/rules', { type_field_enabled: enabled.value, type_word_map: map })
-    dirty.value = false
+    await load()
     saveOk('类型字段映射已保存', '类型字段推断配置已生效')
   } catch (e) {
     alertWarning({ title: '类型字段映射保存失败', message: errMsg(e) })
@@ -182,18 +189,14 @@ const save = async () => {
 const resetDefault = async () => {
   if (!await confirmAction({
     title: '恢复默认类型词映射？',
-    message: '自定义的类型词映射将被内置默认映射覆盖，类型字段推断开关保持不变。',
+    message: '自定义的类型词映射将被清除并回落为内置默认映射（内置默认升级时自动跟随），类型字段推断开关保持不变。',
     confirmText: '恢复默认',
     danger: true,
   })) return
   resetting.value = true
   try {
-    const def = defaultMap.value.length ? defaultMap.value : toRows((await api.get('/api/rules')).data.default_type_word_map)
-    const map = def.map((r) => ({
-      category: r.category,
-      words: r.wordsText.split(/[,，、/|｜;；\s]+/).map((w) => w.trim()).filter(Boolean),
-    }))
-    await api.put('/api/rules', { type_field_enabled: enabled.value, type_word_map: map })
+    // 传空数组 = 清空自定义配置，回落到内置默认（不把默认映射写成自定义快照）
+    await api.put('/api/rules', { type_field_enabled: enabled.value, type_word_map: [] })
     await load()
     saveOk('已恢复默认映射', '类型字段映射已还原为内置默认')
   } catch (e) {

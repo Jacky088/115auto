@@ -231,7 +231,7 @@ const regexHelpVisible = ref(false)
 const blPlaceholderMap = {
   keyword: '标题包含即拦截，如：预告、枪版（可一次粘贴多行批量添加）',
   allow: '标题包含即放行，如：预告片花（可一次粘贴多行批量添加）',
-  channel: '频道名，如：some_channel',
+  channel: '频道名，如：some_channel；前缀 = 表示精确匹配，如：=some_channel',
   file_pattern: '正则表达式，如：.*\\.txt$',
 }
 const blPlaceholder = computed(() => blPlaceholderMap[blTab.value] || blPlaceholderMap.keyword)
@@ -245,7 +245,7 @@ const blSearchPlaceholder = computed(() => blSearchPlaceholderMap[blTab.value] |
 const blHints = {
   keyword: '消息标题或正文命中关键词 → 整条消息丢弃（含所有链接）；内置已覆盖预告/花絮/枪版/抢先版/解说/广告/引流等，误拦可到「命中记录」放行',
   allow: '消息标题或正文包含任一放行词 → 跳过频道/关键词黑名单（适合给易误伤的词做例外，如「预告片花」放行）；文件名正则与分享体积下限仍照常生效',
-  channel: '频道黑名单 → 该频道的所有消息直接忽略',
+  channel: '频道黑名单 → 该频道的所有消息直接忽略；默认按子串匹配（如「电影」会命中 @经典电影），前缀 = 表示精确匹配（如 =some_channel）',
   file_pattern: '分享内文件名命中正则 → 该分享整体跳过（转存前检查）',
 }
 const blHint = computed(() => blHints[blTab.value] || blHints.keyword)

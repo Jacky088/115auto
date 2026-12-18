@@ -10,7 +10,7 @@
           </div>
           <el-tag v-if="dirtyRules" type="danger" effect="plain" size="small">● 有未保存的更改</el-tag>
           <el-button v-if="dirtyRules" size="small" :loading="cancelingRules" @click="cancelRules">取消</el-button>
-          <el-button v-if="dirtyRules" type="primary" size="small" :disabled="cancelingRules" @click="saveRules">保存规则</el-button>
+          <el-button v-if="dirtyRules" type="primary" size="small" :loading="savingRules" :disabled="cancelingRules || savingRules" @click="saveRules">保存规则</el-button>
           <el-button @click="renumberRules">重整序号</el-button>
           <el-button @click="resetRules">恢复默认</el-button>
           <el-button type="primary" plain @click="helpVisible = true">使用帮助</el-button>
@@ -53,7 +53,7 @@
           @change="onImportFile"
         />
         <span class="tip" style="margin-left: auto">
-          判定顺序：#标签 → 限定频道规则 → 类型字段 → 正则（数字越小越先匹配）
+          判定顺序：#标签 → 限定频道规则 → 类型字段（强信号）→ 通用正则 → 类型字段（泛题材词兜底）；数字越小越先匹配
         </span>
       </div>
 
@@ -69,12 +69,13 @@
               :precision="0"
               style="width: 108px"
             />
+            <div v-if="priorityWarn(row)" class="regex-err">{{ priorityWarn(row) }}</div>
           </template>
         </el-table-column>
         <el-table-column label="正则" min-width="220">
           <template #default="{ row }">
-            <el-input v-model="row.pattern" class="mono" placeholder="正则表达式" />
-            <div v-if="regexError(row.pattern)" class="regex-err">{{ regexError(row.pattern) }}</div>
+            <el-input v-model="row.pattern" class="mono" placeholder="正则表达式" @blur="checkPattern(row)" />
+            <div v-if="patternErrors[row._key]" class="regex-err">{{ patternErrors[row._key] }}</div>
           </template>
         </el-table-column>
         <el-table-column label="匹配范围" width="118">
@@ -85,14 +86,15 @@
             </el-select>
           </template>
         </el-table-column>
-        <el-table-column label="分类" width="128">
+        <el-table-column label="分类" width="148">
           <template #default="{ row }">
             <el-select v-model="row.category" filterable allow-create>
               <el-option v-for="r in routes" :key="r.category" :label="r.category" :value="r.category" />
             </el-select>
+            <div v-if="categoryWarn(row)" class="regex-err">{{ categoryWarn(row) }}</div>
           </template>
         </el-table-column>
-        <el-table-column label="限定频道" width="180">
+        <el-table-column label="限定频道" width="190">
           <template #default="{ row }">
             <el-select
               v-model="row.channels"
@@ -106,6 +108,7 @@
             >
               <el-option v-for="c in channelOptions" :key="c" :label="c" :value="c" />
             </el-select>
+            <div v-if="channelWarn(row)" class="regex-err">{{ channelWarn(row) }}</div>
           </template>
         </el-table-column>
         <el-table-column label="说明" min-width="120">
@@ -138,7 +141,7 @@
       <div class="btn-row end" style="margin-top: 14px">
         <span v-if="dirtyRules" class="tip-text">修改需点击「保存规则」后生效</span>
         <el-button :disabled="!dirtyRules" :loading="cancelingRules" @click="cancelRules">取消更改</el-button>
-        <el-button type="primary" :disabled="!dirtyRules || cancelingRules" @click="saveRules">保存规则</el-button>
+        <el-button type="primary" :disabled="!dirtyRules || cancelingRules || savingRules" :loading="savingRules" @click="saveRules">保存规则</el-button>
       </div>
     </el-card>
 
@@ -152,8 +155,8 @@
         <h4>一、工作原理</h4>
         <ol>
           <li><b>消息去重 &amp; 黑名单</b>：同一消息只处理一次；命中频道/关键词黑名单直接拦截；若消息命中「放行词」则跳过频道/关键词黑名单（文件名正则与体积下限仍生效）；</li>
-          <li><b>分类判定</b>：消息自带标签（#电影 / #剧集 等）优先，标签命中即采用该分类（即使该分类尚未配置目录映射，也不会回退到正则）；无标签时依次按「限定频道规则 → 类型字段推断 → 通用正则规则（按优先级从小到大，<b>首条命中生效</b>）」判定；</li>
-          <li><b>类型字段</b>：识别消息中的「类型: 动画, 动作冒险」等字段行（兼容 emoji 前缀、加粗与全角冒号），按「类型字段映射」卡片顺序推断分类（如 动画 → 动漫）；只匹配字段行本身，不扫简介正文；可在该卡片关闭推断或增删映射；</li>
+          <li><b>分类判定</b>：消息自带标签（#电影 / #剧集 等）优先，标签命中即采用该分类（即使该分类尚未配置目录映射，也不会回退到正则；链接里的 # 不算标签）；无标签时依次按「限定频道规则 → 类型字段强信号 → 通用正则规则（按优先级从小到大，<b>首条命中生效</b>）→ 类型字段泛题材词兜底」判定；</li>
+          <li><b>类型字段</b>：识别消息中的「类型: 动画, 动作冒险」等字段行（兼容 emoji 前缀、加粗与全角冒号），按「类型字段映射」卡片顺序推断分类（如 动画 → 动漫）；只匹配字段行本身，不扫简介正文；动画/纪录片/综艺/少儿/剧种词等强信号优先于通用正则，剧情/犯罪/动作等泛题材词仅作正则未命中后的兜底；可在该卡片关闭推断或增删映射；</li>
           <li><b>匹配范围</b>：「整条消息」匹配标题与正文（默认）；「仅标题行」只匹配消息首个有效行，适合容易在简介里误命中的兜底规则；</li>
           <li><b>限定频道</b>：留空=全部频道生效；选择后仅对指定频道（忽略 @ 与大小写）生效；限定频道规则会优先于类型字段与通用规则，可用于人工精确覆盖（如某频道「类型: 动画」实际是动画电影）；</li>
           <li><b>目录路由</b>：按分类查找「转存整理」页配置（分享转存与云下载独立配置）；分类未配置映射或设为跳过时，任务会以「跳过」记录并写明原因。</li>
@@ -218,20 +221,71 @@ const catFilter = ref('')
 const ruleSearch = ref('')
 const blacklistCardRef = ref(null)
 const importInput = ref(null)
+const patternErrors = ref({})
+const savingRules = ref(false)
 let suppressWatch = false
+let keySeq = 0
+const nextKey = () => `r${++keySeq}`
+
+const normChan = (c) => String(c || '').trim().replace(/^@/, '').toLowerCase()
+const normChannels = (arr) => [...new Set(
+  (Array.isArray(arr) ? arr : []).map(normChan).filter(Boolean),
+)].sort()
+const ruleKey = (r) => [
+  String(r.pattern || '').trim().toLowerCase(),
+  r.scope === 'headline' ? 'headline' : 'full',
+  normChannels(r.channels).join(','),
+  String(r.category || '').trim(),
+].join('|')
 
 const channelOptions = computed(() => {
   const set = new Set()
-  channels.value.forEach((c) => { if (c?.name) set.add(String(c.name).toLowerCase()) })
-  rules.value.forEach((r) => (r.channels || []).forEach((c) => { if (c) set.add(String(c).toLowerCase()) }))
+  channels.value.forEach((c) => { if (c?.name) set.add(normChan(c.name)) })
+  rules.value.forEach((r) => (r.channels || []).forEach((c) => { if (c) set.add(normChan(c)) }))
+  set.delete('')
   return [...set].sort()
 })
+
+const knownChannelSet = computed(() => {
+  const set = new Set()
+  channels.value.forEach((c) => { if (c?.name) set.add(normChan(c.name)) })
+  set.delete('')
+  return set
+})
+
+const routeCategorySet = computed(() => new Set(routes.value.map((r) => r.category).filter(Boolean)))
 
 const ruleCategories = computed(() => {
   const set = new Set(routes.value.map((r) => r.category).filter(Boolean))
   rules.value.forEach((r) => { if (r.category) set.add(r.category) })
   return [...set]
 })
+
+const priorityCounts = computed(() => {
+  const m = {}
+  rules.value.forEach((r) => {
+    if (!r.enabled) return
+    const p = Number(r.priority)
+    if (!Number.isFinite(p)) return
+    m[p] = (m[p] || 0) + 1
+  })
+  return m
+})
+
+const priorityWarn = (row) => (
+  row.enabled && (priorityCounts.value[Number(row.priority)] || 0) > 1 ? '优先级重复' : ''
+)
+const categoryWarn = (row) => (
+  row.category && !routeCategorySet.value.has(row.category) ? '未配置目录映射，命中后将跳过' : ''
+)
+const unknownChannels = (row) => {
+  if (!knownChannelSet.value.size) return []
+  return [...new Set((row.channels || []).map(normChan).filter((c) => c && !knownChannelSet.value.has(c)))]
+}
+const channelWarn = (row) => {
+  const unknown = unknownChannels(row)
+  return unknown.length ? `含未添加频道：${unknown.join('、')}` : ''
+}
 
 const filteredRules = computed(() => {
   const q = ruleSearch.value.trim().toLowerCase()
@@ -244,18 +298,33 @@ const filteredRules = computed(() => {
   })
 })
 
-const regexError = (pat) => {
-  const s = String(pat || '').trim()
-  if (!s) return ''
+// 与后端保存同口径的正则校验（Python re + 长度 + 回溯风险），由 /api/rules/validate 返回原文错误
+const validatePatterns = async (patterns) => {
+  const out = []
+  for (let i = 0; i < patterns.length; i += 500) {
+    const chunk = patterns.slice(i, i + 500)
+    const { data } = await api.post('/api/rules/validate', { patterns: chunk })
+    for (const item of data.results || []) out.push({ ...item, index: item.index + i })
+  }
+  return out
+}
+
+const setPatternError = (key, err) => {
+  const next = { ...patternErrors.value }
+  if (err) next[key] = err
+  else delete next[key]
+  patternErrors.value = next
+}
+
+const checkPattern = async (row) => {
+  if (!row?._key) return
+  const s = String(row.pattern || '').trim()
+  if (!s) { setPatternError(row._key, ''); return }
   try {
-    // 兼容 Python 常见内联修饰 (?i) 与命名捕获组 (?P<name>...)，避免前端误拦
-    const jsCompatible = s
-      .replace(/\(\?[imsx]+\)/g, '')
-      .replace(/\(\?P<([^>]+)>/g, '(?<$1>')
-    new RegExp(jsCompatible, 'i')
-    return ''
-  } catch (e) {
-    return `正则语法错误：${e.message}`
+    const results = await validatePatterns([s])
+    if (rules.value.includes(row)) setPatternError(row._key, results[0]?.error || '')
+  } catch {
+    // 单行校验失败不打断编辑，保存时会统一校验兜底
   }
 }
 
@@ -267,12 +336,19 @@ const loadRules = async () => {
   try {
     const { data } = await api.get('/api/rules')
     suppressWatch = true
-    rules.value = (data.rules || []).map((r) => ({
-      ...r,
-      note: r.note || '',
-      scope: r.scope === 'headline' ? 'headline' : 'full',
-      channels: Array.isArray(r.channels) ? r.channels : [],
-    }))
+    const errs = {}
+    rules.value = (data.rules || []).map((r) => {
+      const key = nextKey()
+      if (r.pattern_error) errs[key] = r.pattern_error
+      return {
+        ...r,
+        _key: key,
+        note: r.note || '',
+        scope: r.scope === 'headline' ? 'headline' : 'full',
+        channels: Array.isArray(r.channels) ? r.channels : [],
+      }
+    })
+    patternErrors.value = errs
     routes.value = data.routes || []
     await nextTick()
     suppressWatch = false
@@ -297,8 +373,19 @@ const moveRule = (row, delta) => {
   const target = idx + delta
   if (idx < 0 || target < 0 || target >= rules.value.length) return
   const list = [...rules.value]
-  ;[list[idx], list[target]] = [list[target], list[idx]]
-  list.forEach((r, i) => { r.priority = (i + 1) * 10 })
+  const a = list[idx]
+  const b = list[target]
+  ;[list[idx], list[target]] = [b, a]
+  // 只交换这两条的优先级，保留其他规则的自定义间隔；两者相等时让上移者更小
+  const pa = Number(a.priority) || 0
+  const pb = Number(b.priority) || 0
+  if (pa === pb) {
+    b.priority = Math.max(1, pa - 1)
+    a.priority = Math.min(9999, pa + 1)
+  } else {
+    a.priority = pb
+    b.priority = pa
+  }
   rules.value = list
   dirtyRules.value = true
 }
@@ -326,6 +413,7 @@ const removeRule = async (row) => {
 const addRule = (preset = {}) => {
   const maxPri = rules.value.reduce((m, r) => Math.max(m, Number(r.priority) || 0), 0)
   rules.value.push({
+    _key: nextKey(),
     pattern: preset.pattern || '',
     category: preset.category || '',
     note: preset.note || '',
@@ -389,36 +477,57 @@ const onImportFile = async (ev) => {
       alertWarning({ title: '导入文件格式不正确', message: '请选择由「导出规则」生成的 JSON 文件（需包含 rules 数组）' })
       return
     }
-    const existing = new Set(rules.value.map((r) => String(r.pattern || '').trim()))
-    let maxPri = rules.value.reduce((m, r) => Math.max(m, Number(r.priority) || 0), 0)
-    let added = 0
-    let skipped = 0
+    // 去重键：正则 + 范围 + 限定频道 + 分类（同正则不同范围/频道/分类视为不同规则）
+    const existing = new Set(rules.value.map(ruleKey))
+    const pending = []
+    let skippedDup = 0
     for (const item of list) {
       const pattern = String(item?.pattern || '').trim()
       const category = String(item?.category || '').trim()
-      if (!pattern || !category || existing.has(pattern)) { skipped += 1; continue }
-      if (regexError(pattern)) { skipped += 1; continue }
-      maxPri = maxPri ? maxPri + 10 : 50
-      const rawPri = Number(item?.priority)
-      const prio = Number.isInteger(rawPri) && rawPri >= 1 && rawPri <= 9999 ? rawPri : maxPri
-      maxPri = Math.max(maxPri, prio)
-      const chans = Array.isArray(item?.channels)
-        ? [...new Set(item.channels.map((c) => String(c || '').trim().replace(/^@/, '').toLowerCase()).filter(Boolean))]
-        : []
-      rules.value.push({
-        pattern,
-        category,
-        priority: prio,
-        enabled: item?.enabled === 0 || item?.enabled === false ? 0 : 1,
-        note: String(item?.note || '').slice(0, 120),
-        scope: item?.scope === 'headline' ? 'headline' : 'full',
-        channels: chans,
-      })
-      existing.add(pattern)
-      added += 1
+      if (!pattern || !category) { skippedDup += 1; continue }
+      const scope = item?.scope === 'headline' ? 'headline' : 'full'
+      const chans = normChannels(item?.channels)
+      const key = ruleKey({ pattern, category, scope, channels: chans })
+      if (existing.has(key)) { skippedDup += 1; continue }
+      existing.add(key)
+      pending.push({ pattern, category, scope, channels: chans, raw: item })
     }
+    let invalidIdx = new Set()
+    if (pending.length) {
+      const results = await validatePatterns(pending.map((p) => p.pattern))
+      invalidIdx = new Set(results.filter((r) => r.error).map((r) => r.index))
+    }
+    let maxPri = rules.value.reduce((m, r) => Math.max(m, Number(r.priority) || 0), 0)
+    let added = 0
+    let skippedInvalid = 0
+    pending.forEach((p, idx) => {
+      if (invalidIdx.has(idx)) { skippedInvalid += 1; return }
+      const rawPri = Number(p.raw?.priority)
+      let prio
+      if (Number.isInteger(rawPri) && rawPri >= 1 && rawPri <= 9999) {
+        prio = rawPri
+      } else {
+        maxPri = maxPri ? maxPri + 10 : 50
+        prio = maxPri
+      }
+      maxPri = Math.max(maxPri, prio)
+      rules.value.push({
+        _key: nextKey(),
+        pattern: p.pattern,
+        category: p.category,
+        priority: prio,
+        enabled: p.raw?.enabled === 0 || p.raw?.enabled === false ? 0 : 1,
+        note: String(p.raw?.note || '').slice(0, 120),
+        scope: p.scope,
+        channels: p.channels,
+      })
+      added += 1
+    })
     if (added) dirtyRules.value = true
-    ElMessage.success(`已导入 ${added} 条规则${skipped ? `（跳过 ${skipped} 条重复或无效项）` : ''}，请检查后保存规则`)
+    const skippedParts = []
+    if (skippedDup) skippedParts.push(`${skippedDup} 条重复或缺少字段`)
+    if (skippedInvalid) skippedParts.push(`${skippedInvalid} 条正则未通过校验`)
+    ElMessage.success(`已导入 ${added} 条规则${skippedParts.length ? `（跳过 ${skippedParts.join('、')}）` : ''}，请检查后保存规则`)
   } catch (e) {
     alertWarning({ title: '导入失败', message: `无法解析 JSON 文件：${String(e?.message || e)}` })
   }
@@ -466,17 +575,46 @@ const saveRules = async () => {
       alertWarning({ title: '规则配置无效', message: `第 ${i + 1} 条规则的正则与分类不能为空` })
       return
     }
-    if (regexError(r.pattern)) {
-      const err = regexError(r.pattern)
-      alertWarning({ title: '规则配置无效', message: `第 ${i + 1} 条规则的${err}` })
+  }
+  savingRules.value = true
+  try {
+    const results = await validatePatterns(rules.value.map((r) => String(r.pattern || '').trim()))
+    const errs = {}
+    let firstErr = ''
+    results.forEach((res, idx) => {
+      if (!res.error) return
+      const row = rules.value[idx]
+      if (row?._key) errs[row._key] = res.error
+      if (!firstErr) firstErr = `第 ${idx + 1} 条规则的${res.error}`
+    })
+    if (Object.keys(errs).length) {
+      patternErrors.value = { ...patternErrors.value, ...errs }
+      alertWarning({ title: '规则配置无效', message: firstErr })
       return
     }
-  }
-  try {
-    await api.put('/api/rules', { rules: rules.value })
+    const payload = rules.value.map((r) => ({
+      pattern: String(r.pattern || '').trim(),
+      category: String(r.category || '').trim(),
+      priority: Number(r.priority),
+      enabled: r.enabled ? 1 : 0,
+      note: r.note || '',
+      scope: r.scope === 'headline' ? 'headline' : 'full',
+      channels: Array.isArray(r.channels) ? r.channels : [],
+    }))
+    const { data } = await api.put('/api/rules', { rules: payload })
+    const nextErrs = { ...patternErrors.value }
+    for (const r of rules.value) if (r._key) delete nextErrs[r._key]
+    patternErrors.value = nextErrs
     dirtyRules.value = false
     saveOk('规则已保存', '匹配规则更改已生效')
-  } catch (e) { alertWarning({ title: '规则保存失败', message: errMsg(e) }) }
+    const warnings = Array.isArray(data?.warnings) ? data.warnings : []
+    if (warnings.length) {
+      await alertWarning({
+        title: `规则已保存，但有 ${warnings.length} 条提示`,
+        message: warnings.slice(0, 8).join('；') + (warnings.length > 8 ? `；等共 ${warnings.length} 条` : ''),
+      })
+    }
+  } catch (e) { alertWarning({ title: '规则保存失败', message: errMsg(e) }) } finally { savingRules.value = false }
 }
 
 const resetRules = async () => {

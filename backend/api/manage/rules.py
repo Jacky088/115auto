@@ -62,6 +62,40 @@ def _norm_rule_channels(raw) -> str:
     return json.dumps(out, ensure_ascii=False) if out else ""
 
 
+def _rule_warnings(cleaned_rules: list[tuple], route_cats: set[str],
+                   known_channels: set[str]) -> list[str]:
+    """保存规则时的非阻断提示：重复/遮蔽、优先级并列、分类未配置目录、限定频道拼写可疑。"""
+    warns: list[str] = []
+    seen_pat: dict[tuple, int] = {}
+    pri_map: dict[int, list[int]] = {}
+    unknown_ch: dict[str, list[int]] = {}
+    for i, row in enumerate(cleaned_rules):
+        _aid, pattern, category, priority, enabled, _note, scope, channels = row
+        if not enabled:
+            continue
+        idx = i + 1
+        key = (pattern.strip().lower(), scope, channels)
+        if key in seen_pat:
+            warns.append(f"第 {idx} 条规则与第 {seen_pat[key]} 条正则/范围/限定频道完全相同，后者不会生效")
+        else:
+            seen_pat[key] = idx
+        pri_map.setdefault(priority, []).append(idx)
+        if category not in route_cats:
+            warns.append(f"第 {idx} 条规则的分类「{category}」未配置目录映射，命中后会被跳过")
+        if channels:
+            for ch in json.loads(channels):
+                if ch not in known_channels:
+                    unknown_ch.setdefault(ch, []).append(idx)
+    for pri, idxs in sorted(pri_map.items()):
+        if len(idxs) > 1:
+            warns.append(f"优先级 {pri} 被第 {'、'.join(map(str, idxs))} 条规则共用"
+                         "（按列表顺序决定先后，建议错开）")
+    for ch, idxs in unknown_ch.items():
+        warns.append(f"限定频道「{ch}」不在已添加频道中（第 {'、'.join(map(str, idxs))} 条规则，"
+                     "拼写错误会永不命中）")
+    return warns[:60]
+
+
 # ---------- rules & routes ----------
 @router.get("/rules")
 def get_rules(_=Depends(require_user)):
@@ -71,12 +105,15 @@ def get_rules(_=Depends(require_user)):
         item = dict(r)
         item["channels"] = _channels_list(item.get("channels"))
         item.setdefault("scope", "full")
+        # 历史数据里可能存有非法/超长/高风险正则（_rules 会静默跳过），回显给前端提示
+        item["pattern_error"] = patguard.validate_pattern(item.get("pattern") or "") or ""
         rules_out.append(item)
     raw_map = db.get_setting("type_word_map", None)
     try:
         custom_map = classifier.normalize_type_word_map(raw_map)
     except ValueError:
         custom_map = []
+    effective_map = custom_map or classifier.DEFAULT_TYPE_WORD_MAP
     am_cats: dict[str, int] = {}
     for r in db.query(
             "SELECT category, count(*) c FROM auto_move_rules WHERE account_id=?"
@@ -88,9 +125,10 @@ def get_rules(_=Depends(require_user)):
         "auto_move_categories": am_cats,
         "unclassified_action": db.get_account_setting(aid, "unclassified_action", "skip"),
         "type_field_enabled": classifier.type_field_enabled(),
-        "type_word_map": custom_map or classifier.DEFAULT_TYPE_WORD_MAP,
+        "type_word_map": effective_map,
         "default_type_word_map": classifier.DEFAULT_TYPE_WORD_MAP,
         "type_word_map_customized": bool(custom_map),
+        "type_word_map_warnings": classifier.type_word_map_warnings(effective_map),
     }
 
 
@@ -105,6 +143,7 @@ def save_rules(body: dict, _=Depends(require_user)):
     saved_rules = saved_routes = None
     cleaned_rules = None
     cleaned_routes = None
+    rule_warnings: list[str] = []
     type_updates: dict = {}
 
     if "rules" in body:
@@ -160,6 +199,17 @@ def save_rules(body: dict, _=Depends(require_user)):
             categories.add(category)
             cleaned_routes.append((aid, category, target, offline))
         saved_routes = len(categories)
+
+    if cleaned_rules is not None:
+        if cleaned_routes is not None:
+            route_cats = {c for (_aid, c, _t, _o) in cleaned_routes}
+        else:
+            route_cats = {str(r["category"]) for r in db.query(
+                "SELECT category FROM routes WHERE account_id=?", (aid,))}
+        known_channels = {str(r["name"] or "").strip().lstrip("@").lower()
+                          for r in db.query("SELECT name FROM channels WHERE account_id=?", (aid,))}
+        known_channels.discard("")
+        rule_warnings = _rule_warnings(cleaned_rules, route_cats, known_channels)
 
     if "type_field_enabled" in body:
         type_updates["type_field_classify_enabled"] = bool(body["type_field_enabled"])
@@ -242,7 +292,26 @@ def save_rules(body: dict, _=Depends(require_user)):
     if "type_field_classify_enabled" in type_updates:
         parts.append("类型字段开关")
     logstream.info("rules", f"分类规则/目录映射已更新（{'、'.join(parts) or '无变更'}）")
-    return {"ok": True, "auto_move_sync": {"renamed": sync_renamed, "cleared": sync_cleared}}
+    return {"ok": True, "auto_move_sync": {"renamed": sync_renamed, "cleared": sync_cleared},
+            "warnings": rule_warnings}
+
+
+@router.post("/rules/validate")
+def validate_rules(body: dict, _=Depends(require_user)):
+    """批量校验正则（与保存同口径：语法 + 长度 + 回溯风险），供前端行内/保存前/导入时调用。"""
+    patterns = body.get("patterns")
+    if patterns is None and isinstance(body.get("rules"), list):
+        patterns = [r.get("pattern") if isinstance(r, dict) else r for r in body["rules"]]
+    if not isinstance(patterns, list):
+        raise HTTPException(400, "patterns 必须是数组")
+    if len(patterns) > 2000:
+        raise HTTPException(400, "单次最多校验 2000 条正则")
+    results = []
+    for i, p in enumerate(patterns):
+        s = str(p or "").strip()
+        err = patguard.validate_pattern(s) or ""
+        results.append({"index": i, "error": err})
+    return {"results": results}
 
 
 @router.post("/rules/reset")

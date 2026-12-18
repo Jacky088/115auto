@@ -65,6 +65,16 @@ def match_allow(text: str, account_id: int | None = None) -> str:
     return ""
 
 
+def _channel_entry_hits(entry: str, ch_norm: str) -> bool:
+    """频道黑名单条目匹配：默认子串匹配；以 = 开头表示精确匹配（=频道名）。"""
+    raw = str(entry or "").strip()
+    if not raw:
+        return False
+    if raw.startswith("="):
+        return _norm_channel(raw[1:]) == ch_norm
+    return _norm_channel(raw) in ch_norm
+
+
 def check_message(text: str, channel: str | None = None, account_id: int | None = None) -> tuple[bool, str, str]:
     """消息级检查：放行词 → 频道黑名单 → 标题关键词。返回 (blocked, rule_type, rule_value)。"""
     if match_allow(text, account_id=account_id):
@@ -73,8 +83,7 @@ def check_message(text: str, channel: str | None = None, account_id: int | None 
     if channel:
         ch_norm = _norm_channel(channel)
         for ch in bl["channel"]:
-            hit = _norm_channel(ch)
-            if hit and hit in ch_norm:
+            if _channel_entry_hits(ch, ch_norm):
                 return True, "channel", ch
     text = (text or "")[:4000]  # 与 classifier 同口径：截断超长文本再匹配
     low = text.lower()          # 只转一次小写：关键词可能上百条，避免每条重复转换

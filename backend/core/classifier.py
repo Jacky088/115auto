@@ -23,9 +23,14 @@ _TAG_ALIASES = {
     "纪录": "纪录片", "纪录片": "纪录片", "纪实": "纪录片",
     "少儿": "少儿", "儿童": "少儿", "亲子": "少儿",
 }
-_TAG_RE = re.compile(r"#([\u4e00-\u9fa5A-Za-z0-9]{1,10})")
+_TAG_RE = re.compile(r"(?<![A-Za-z0-9])#([\u4e00-\u9fa5A-Za-z0-9]{1,10})")
+# 链接（含 URL 片段 #xxx）不参与标签识别，避免分享链接/磁力里的 # 被误当频道标签
+_URL_RE = re.compile(r"(?:https?://|magnet:\?|ed2k://|ftp://|tg://)\S+", re.IGNORECASE)
 # 行首装饰符号（emoji、竖线、破折号等）
 _DECOR_RE = re.compile(r"^[\W_]+")
+# 标题行只剥离 emoji/符号装饰，保留行首成对结构括号（如 [字幕组]、【片名】），
+# 否则 headline 范围的 ^\[ 规则会失效、展示标题也会丢括号
+_HEADLINE_DECOR_RE = re.compile(r"^[^\w\[【《（(「『]+")
 
 # ---------- 类型字段推断（如「类型: 动画, 动作冒险」） ----------
 # 频道信息块里的「类型」字段通常不带 #，标签正则识别不到。映射按列表顺序判定：
@@ -46,6 +51,16 @@ DEFAULT_TYPE_WORD_MAP: list[dict] = [
         "武侠", "武俠", "都市", "年代", "喜剧", "喜劇", "青春", "奇幻", "科幻",
         "恐怖", "惊悚", "驚悚", "动作", "動作", "冒险", "冒險", "drama"]},
 ]
+
+# 泛题材词：电影/剧集/纪录片都会出现（如「类型: 剧情, 犯罪」），单独映射成「电视剧」
+# 会抢走标题里明确的电影/纪录片特征。它们只在「限定频道规则 + 通用正则规则」都未命中时
+# 作为兜底；其余类型词（动画/纪录片/综艺/少儿/剧种词等）仍优先于通用正则。
+DEFAULT_WEAK_TYPE_WORDS: set[str] = {
+    "剧情", "劇情", "爱情", "愛情", "悬疑", "懸疑", "犯罪", "古装", "古裝",
+    "家庭", "历史", "歷史", "战争", "戰爭", "谍战", "諜戰", "武侠", "武俠",
+    "都市", "年代", "喜剧", "喜劇", "青春", "奇幻", "科幻", "恐怖", "惊悚",
+    "驚悚", "动作", "動作", "冒险", "冒險", "drama",
+}
 _TYPE_FIELD_RE = re.compile(r"^(类型|類型|分类|分類|题材|題材|标签|標籤)\s*[:：]\s*(.+)$")
 _TYPE_SPLIT_RE = re.compile(r"[,，、/|｜;；·\s]+")
 _EMPHASIS_RE = re.compile(r"[*_`~]")
@@ -162,31 +177,72 @@ def _type_map() -> list[dict]:
     return m
 
 
-def _map_type_words(words: list[str]) -> tuple[str, str]:
-    """按映射顺序把类型词映射为分类，返回 (分类, 命中的类型词)。"""
+def _map_type_words(words: list[str], strong_only: bool = False) -> tuple[str, str]:
+    """按映射顺序把类型词映射为分类，返回 (分类, 命中的类型词)。
+
+    先做「整词相等」匹配、再做「子串包含」兜底，避免短词（如「剧」）抢走精确词；
+    strong_only=True 时跳过泛题材词（DEFAULT_WEAK_TYPE_WORDS），用于正则前的强信号判定。
+    """
     if not words:
         return "", ""
     toks = [w.lower() for w in words]
-    for entry in _type_map():
+    entries = _type_map()
+
+    def _allowed(wl: str) -> bool:
+        return bool(wl) and not (strong_only and wl in DEFAULT_WEAK_TYPE_WORDS)
+
+    for entry in entries:
         cat = str(entry.get("category") or "").strip()
         if not cat:
             continue
         for w in entry.get("words") or []:
             wl = str(w).strip().lower()
-            if not wl:
+            if _allowed(wl) and wl in toks:
+                return cat, str(w)
+    for entry in entries:
+        cat = str(entry.get("category") or "").strip()
+        if not cat:
+            continue
+        for w in entry.get("words") or []:
+            wl = str(w).strip().lower()
+            if not _allowed(wl):
                 continue
             for t in toks:
+                # 强信号阶段不让短词子串吞掉已知泛题材词（如「剧」吞掉「剧情」），留给弱兜底整词判定
+                if strong_only and t in DEFAULT_WEAK_TYPE_WORDS:
+                    continue
                 if wl in t:
                     return cat, str(w)
     return "", ""
 
 
-def _type_category(text: str) -> tuple[str, str, list[str]]:
+def type_word_map_warnings(m: list[dict] | None) -> list[str]:
+    """类型词映射的易错点提示（不阻断保存）：单字词、跨分类重复词。"""
+    warns: list[str] = []
+    seen: dict[str, str] = {}
+    for entry in m or []:
+        cat = str(entry.get("category") or "").strip()
+        for w in entry.get("words") or []:
+            word = str(w or "").strip()
+            key = word.lower()
+            if not key:
+                continue
+            if len(key) <= 1:
+                warns.append(f"分类「{cat}」的类型词「{word}」只有 1 个字符，容易误匹配，建议至少 2 个字符")
+            prev = seen.get(key)
+            if prev is not None and prev != cat:
+                warns.append(f"类型词「{word}」同时出现在「{prev}」与「{cat}」，按映射顺序仅前者生效")
+            elif prev is None:
+                seen[key] = cat
+    return warns[:30]
+
+
+def _type_category(text: str, strong_only: bool = True) -> tuple[str, str, list[str]]:
     """返回 (类型字段分类, 命中词, 解析出的类型词列表)；关闭开关时分类为空。"""
     words = parse_type_field(text)
     if not words or not type_field_enabled():
         return "", "", words
-    cat, word = _map_type_words(words)
+    cat, word = _map_type_words(words, strong_only=strong_only)
     return cat, word, words
 
 
@@ -203,7 +259,7 @@ def headline(text: str, limit: int = 120) -> str:
         low = s.lower()
         if low.startswith(("http://", "https://", "magnet:", "ed2k:", "ftp://", "tg://")):
             continue
-        s = _DECOR_RE.sub("", s).strip().lstrip("#").strip()
+        s = _HEADLINE_DECOR_RE.sub("", s).strip().lstrip("#").strip()
         if not s:
             continue
         return s[:limit]
@@ -241,7 +297,8 @@ def _tag_category(text: str, account_id: int | None = None) -> tuple[str, str]:
     分类没有配置目录映射时，后续目录路由阶段会明确判为跳过并记录原因，
     而不是悄悄回退到正则、被兜底规则（年份/画质/「电影」）抢走分类。
     """
-    for m in _TAG_RE.finditer(text):
+    scan = _URL_RE.sub(" ", text)
+    for m in _TAG_RE.finditer(scan):
         cat = _TAG_ALIASES.get(m.group(1))
         if cat:
             return cat, "#" + m.group(1)
@@ -264,7 +321,39 @@ def _parse_channels(raw) -> set[str]:
     return {str(x).strip().lstrip("@").lower() for x in items if str(x).strip()}
 
 
-def _rules(account_id: int | None = None) -> list[dict]:
+_compiled_cache: dict[str, re.Pattern] = {}
+
+
+def _compile_pattern(pat: str) -> re.Pattern | None:
+    """按模式文本复用编译结果（规则缓存过期重建时不必重复编译）。"""
+    cp = _compiled_cache.get(pat)
+    if cp is not None:
+        return cp
+    try:
+        cp = re.compile(pat, re.IGNORECASE)
+    except re.error:
+        return None
+    if len(_compiled_cache) > 5000:
+        _compiled_cache.clear()
+    _compiled_cache[pat] = cp
+    return cp
+
+
+def _build_rule_index(rules: list[dict]) -> dict:
+    """按限定频道预分组：通用规则与「频道 → 规则列表」索引，避免每条消息扫两遍全表。"""
+    generic: list[dict] = []
+    by_channel: dict[str, list[dict]] = {}
+    for r in rules:
+        chans = r.get("_channels") or set()
+        if chans:
+            for ch in chans:
+                by_channel.setdefault(ch, []).append(r)
+        else:
+            generic.append(r)
+    return {"generic": generic, "by_channel": by_channel}
+
+
+def _rules_bundle(account_id: int | None = None) -> tuple[list[dict], dict]:
     import time
     _check_legacy_cache_reset()
     aid = _pan_mgr.resolve_account_id(account_id)
@@ -277,9 +366,8 @@ def _rules(account_id: int | None = None) -> list[dict]:
             pat = (r["pattern"] or "").strip()
             if not pat:
                 continue
-            try:
-                cp = re.compile(pat, re.IGNORECASE)
-            except re.error:
+            cp = _compile_pattern(pat)
+            if cp is None:
                 continue
             d = dict(r)
             d["_compiled"] = cp
@@ -288,9 +376,22 @@ def _rules(account_id: int | None = None) -> list[dict]:
             d["_scope"] = "headline" if scope == "headline" else "full"
             d["_channels"] = _parse_channels(r["channels"] if "channels" in keys else "")
             compiled_rows.append(d)
-        _cache_by_acc[aid] = (compiled_rows, now)
-        return compiled_rows
-    return cached[0]
+        index = _build_rule_index(compiled_rows)
+        _cache_by_acc[aid] = (compiled_rows, now, index)
+        return compiled_rows, index
+    if len(cached) > 2:
+        return cached[0], cached[2]
+    index = _build_rule_index(cached[0])
+    _cache_by_acc[aid] = (cached[0], cached[1], index)
+    return cached[0], index
+
+
+def _rules(account_id: int | None = None) -> list[dict]:
+    return _rules_bundle(account_id)[0]
+
+
+def _rule_index(account_id: int | None = None) -> dict:
+    return _rules_bundle(account_id)[1]
 
 
 def invalidate(account_id: int | None = None):
@@ -329,39 +430,73 @@ def _rule_hits(rule: dict, text: str, hl_box: list) -> bool:
 
 
 def _classify_detail(text: str, account_id: int | None = None,
-                     channel: str | None = None) -> tuple[str, str, str, int | None]:
+                     channel: str | None = None,
+                     collect: list | None = None) -> tuple[str, str, str, int | None]:
     """返回 (category, matched_pattern, match_source, match_priority)。
 
-    判定顺序：#标签 → 限定频道规则（人工精确覆盖）→ 类型字段推断 → 通用正则规则。
+    判定顺序：#标签 → 限定频道规则（人工精确覆盖）→ 类型字段强信号
+    → 通用正则规则 → 类型字段泛题材词兜底。
     规则可按 scope 选择匹配范围：full=整条消息（默认）；headline=仅标题首个有效行。
     规则配置了 channels 时只对指定频道生效（去 @、忽略大小写）。
+    collect 传入列表时收集所有阶段命中的候选（不提前返回，供规则沙盒展示遮蔽情况）。
     """
     if not text:
         return "", "", "", None
     text = text[:MAX_MATCH_LEN]
+
+    def _add(entry: dict):
+        if collect is not None:
+            collect.append(entry)
+
+    def _hit(entry: dict, rule: dict | None = None):
+        _add(entry)
+        if collect is not None:
+            return None
+        if rule is None:
+            return entry["category"], entry["pattern"], entry["source"], entry["priority"]
+        return rule["category"], rule["pattern"], "rule", rule.get("priority")
+
     cat, tag = _tag_category(text, account_id=account_id)
     if cat:
-        return cat, tag, "tag", None
+        early = _hit({"source": "tag", "category": cat, "pattern": tag,
+                      "priority": None, "rule_kind": "tag"})
+        if early is not None:
+            return early
     ch_norm = _norm_channel(channel)
-    rules = _rules(account_id=account_id)
+    idx = _rule_index(account_id=account_id)
     hl_box: list = [None]
     # ① 限定频道规则：人工针对频道做的精确覆盖，优先于类型字段推断
-    for rule in rules:
-        chans = rule.get("_channels") or set()
-        if not chans or ch_norm not in chans:
-            continue
+    for rule in (idx["by_channel"].get(ch_norm, ()) if ch_norm else ()):
         if _rule_hits(rule, text, hl_box):
-            return rule["category"], rule["pattern"], "rule", rule.get("priority")
-    # ② 类型字段推断（如「类型: 动画, 动作冒险」→ 动漫）
-    t_cat, t_word, _ = _type_category(text)
-    if t_cat:
-        return t_cat, t_word, "type_field", None
+            early = _hit({"source": "rule", "category": rule["category"], "pattern": rule["pattern"],
+                          "priority": rule.get("priority"), "rule_kind": "channel"}, rule)
+            if early is not None:
+                return early
+    # ② 类型字段强信号（动画/纪录片/综艺/少儿/剧种词等）
+    t_cat_s, t_word_s, _ = _type_category(text, strong_only=True)
+    if t_cat_s:
+        early = _hit({"source": "type_field", "category": t_cat_s, "pattern": t_word_s,
+                      "priority": None, "rule_kind": "type_field_strong"})
+        if early is not None:
+            return early
     # ③ 通用正则规则
-    for rule in rules:
-        if rule.get("_channels"):
-            continue
+    for rule in idx["generic"]:
         if _rule_hits(rule, text, hl_box):
-            return rule["category"], rule["pattern"], "rule", rule.get("priority")
+            early = _hit({"source": "rule", "category": rule["category"], "pattern": rule["pattern"],
+                          "priority": rule.get("priority"), "rule_kind": "generic"}, rule)
+            if early is not None:
+                return early
+    # ④ 类型字段泛题材词兜底（如 类型: 剧情, 犯罪 → 电视剧）
+    if not t_cat_s:
+        t_cat_w, t_word_w, _ = _type_category(text, strong_only=False)
+        if t_cat_w:
+            early = _hit({"source": "type_field", "category": t_cat_w, "pattern": t_word_w,
+                          "priority": None, "rule_kind": "type_field_weak"})
+            if early is not None:
+                return early
+    if collect is not None and collect:
+        first = collect[0]
+        return first["category"], first["pattern"], first["source"], first["priority"]
     return "", "", "", None
 
 
@@ -395,33 +530,71 @@ def test_text(text: str, channel: str | None = None, account_id: int | None = No
     from . import extractor, filters, subscribe
     aid = _pan_mgr.resolve_account_id(account_id)
     ch = (channel or "").strip() or None
-    category, pattern, match_source, match_priority = _classify_detail(text, account_id=aid, channel=ch)
+    candidates: list[dict] = []
+    category, pattern, match_source, match_priority = _classify_detail(
+        text, account_id=aid, channel=ch, collect=candidates)
+    match_kind = candidates[0]["rule_kind"] if candidates else ""
     type_words = parse_type_field(text)
     type_enabled = type_field_enabled()
-    type_cat, type_word = _map_type_words(type_words) if (type_words and type_enabled) else ("", "")
+    if type_words and type_enabled:
+        type_cat, type_word = _map_type_words(type_words, strong_only=True)
+        if type_cat:
+            type_strength = "strong"
+        else:
+            type_cat, type_word = _map_type_words(type_words, strong_only=False)
+            type_strength = "weak" if type_cat else ""
+    else:
+        type_cat, type_word, type_strength = "", "", ""
     blocked, rule_type, rule_value = filters.check_message(text, channel=ch, account_id=aid)
     allow_matched = filters.match_allow(text, account_id=aid)
     unclassified_action = db.get_account_setting(aid, "unclassified_action", "skip")
-    tag_route_missing = bool(match_source == "tag" and category and category not in _known_categories(aid))
-    if not category:
-        target = "" if unclassified_action == "skip" else str(unclassified_action)
-        skipped = unclassified_action == "skip"
-    else:
-        target = resolve_target(category, account_id=aid)
-        skipped = target == ""
-    # 消息中出现的、当前被功能开关关闭的链接类型
-    disabled_kinds = []
+    route_missing = bool(category and category not in _known_categories(aid))
+    tag_route_missing = bool(match_source == "tag" and route_missing)
+    # 链接类型：分享/云下载分别解析目标目录，避免「分享目录跳过、云下载有目录」时误判整体跳过
     links = extractor.extract(text)
     kinds = {l.get("kind", "share") for l in links}
+    share_cnt = sum(1 for l in links if l.get("kind", "share") != "offline")
+    offline_cnt = sum(1 for l in links if l.get("kind", "share") == "offline")
+    target_kind = "offline" if "offline" in kinds else ("share" if kinds else "")
+    if not category:
+        act = "" if unclassified_action == "skip" else str(unclassified_action)
+        share_target = offline_target = act
+        share_skipped = offline_skipped = unclassified_action == "skip"
+        share_skip_reason = offline_skip_reason = (
+            "未分类，且「未分类动作」设为跳过" if unclassified_action == "skip" else "")
+    else:
+        share_target = resolve_target(category, kind="share", account_id=aid)
+        offline_target = resolve_target(category, kind="offline", account_id=aid)
+        share_skipped = share_target == ""
+        offline_skipped = offline_target == ""
+        share_skip_reason = offline_skip_reason = ""
+        if share_skipped or offline_skipped:
+            route_row = db.query(
+                "SELECT target_dir, offline_dir FROM routes WHERE account_id=? AND category=?",
+                (aid, category), one=True)
+            if route_row is None:
+                msg = f"分类「{category}」未配置目录映射（请到「转存整理」添加或修改标签）"
+                share_skip_reason = offline_skip_reason = msg
+            else:
+                if share_skipped:
+                    share_skip_reason = f"分类「{category}」的分享转存目录设为跳过"
+                if offline_skipped:
+                    offline_skip_reason = f"分类「{category}」的云下载目录设为跳过"
+    if kinds:
+        relevant = []
+        if share_cnt:
+            relevant.append(share_skipped)
+        if offline_cnt:
+            relevant.append(offline_skipped)
+        skipped = bool(relevant) and all(relevant)
+    else:
+        skipped = share_skipped
+    # 消息中出现的、当前被功能开关关闭的链接类型
+    disabled_kinds = []
     if "share" in kinds and not db.get_account_setting(aid, "enable_share_transfer", True):
         disabled_kinds.append("分享转存")
     if "offline" in kinds and not db.get_account_setting(aid, "enable_offline_download", True):
         disabled_kinds.append("云下载")
-    # 云下载目标（消息含 ED2K/磁力时显示；未分类时跟随 unclassified_action）
-    if category:
-        offline_target = resolve_target(category, kind="offline", account_id=aid)
-    else:
-        offline_target = "" if unclassified_action == "skip" else str(unclassified_action)
     matched_subs = [s["keyword"] for s in subscribe.match_all(text, account_id=aid) if s.get("keyword")]
     sub_only = bool(db.get_setting("subscription_only", False))
     if ch:
@@ -431,44 +604,49 @@ def test_text(text: str, channel: str | None = None, account_id: int | None = No
     sub_only_skipped = bool(sub_only and not matched_subs)
     if sub_only_skipped:
         skipped = True
-    share_cnt = sum(1 for l in links if l.get("kind", "share") != "offline")
-    offline_cnt = sum(1 for l in links if l.get("kind", "share") == "offline")
-    target_kind = "offline" if "offline" in kinds else ("share" if kinds else "")
     skip_reason = ""
     if not blocked and skipped:
         if sub_only_skipped:
             skip_reason = "仅订阅频道未命中订阅关键词，不入队"
         elif not category:
             skip_reason = "未分类，且「未分类动作」设为跳过"
+        elif not kinds:
+            skip_reason = share_skip_reason or offline_skip_reason
+        elif share_cnt and offline_cnt:
+            skip_reason = "；".join(x for x in (share_skip_reason, offline_skip_reason) if x) \
+                or f"分类「{category}」的目录均设为跳过"
+        elif target_kind == "offline":
+            skip_reason = offline_skip_reason
         else:
-            route_row = db.query(
-                "SELECT target_dir, offline_dir FROM routes WHERE account_id=? AND category=?",
-                (aid, category), one=True)
-            if route_row is None:
-                skip_reason = f"分类「{category}」未配置目录映射（请到「转存整理」添加或修改标签）"
-            elif target_kind == "offline":
-                skip_reason = f"分类「{category}」的云下载目录设为跳过"
-            else:
-                skip_reason = f"分类「{category}」的分享转存目录设为跳过"
+            skip_reason = share_skip_reason
     return {
         "text": text,
         "channel": ch or "",
         "category": category,
         "matched_rule": pattern,
         "match_source": match_source,
+        "match_kind": match_kind,
         "match_priority": match_priority,
+        "matched_rules": candidates,
+        "shadowed_count": max(0, len(candidates) - 1),
         "type_words": type_words,
         "type_category": type_cat,
         "type_word": type_word,
+        "type_strength": type_strength,
         "type_field_enabled": type_enabled,
+        "route_missing": route_missing,
         "tag_route_missing": tag_route_missing,
         "blocked": blocked,
         "block_rule_type": rule_type,
         "block_rule_value": rule_value,
         "allow_matched": allow_matched,
-        "target_dir": target,
+        "target_dir": share_target,
         "target_kind": target_kind,
         "offline_target_dir": offline_target,
+        "share_skipped": share_skipped,
+        "offline_skipped": offline_skipped,
+        "share_skip_reason": share_skip_reason,
+        "offline_skip_reason": offline_skip_reason,
         "skipped": skipped,
         "skip_reason": skip_reason,
         "sub_only_skipped": sub_only_skipped,
@@ -477,4 +655,5 @@ def test_text(text: str, channel: str | None = None, account_id: int | None = No
         "extracted_links": len(links),
         "share_links": share_cnt,
         "offline_links": offline_cnt,
+        "inherit_dir_enabled": bool(db.get_setting("share_update_inherit_dir", True)),
     }
