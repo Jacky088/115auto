@@ -27,6 +27,16 @@
           </span>
         </div>
       </el-form-item>
+      <el-form-item label="转存分类">
+        <div style="display: flex; flex-direction: column; gap: 6px; width: 100%">
+          <el-select v-model="newRuleForm.category" clearable placeholder="不限（不按转存分类筛选）" style="width: 100%">
+            <el-option v-for="c in categories" :key="c" :label="c" :value="c" />
+          </el-select>
+          <div class="tip-box" style="font-size: var(--fs-caption); line-height: 1.5">
+            可选：仅归档转存记录分类为该分类的文件（如 动漫 / 电视剧），用于同名剧跨库区分；不选则不限分类。
+          </div>
+        </div>
+      </el-form-item>
       <el-form-item label="云下载模式">
         <div style="display: flex; flex-direction: column; gap: 6px; width: 100%">
           <div class="feature-switch-pill" :class="{ 'is-active': newRuleForm.dir_match, 'is-disabled': !sourceIsCloudDir }">
@@ -132,6 +142,10 @@ const props = defineProps({
   cloudDirs: {
     type: Array,
     default: () => []
+  },
+  categories: {
+    type: Array,
+    default: () => []
   }
 })
 
@@ -149,6 +163,7 @@ const newRuleForm = ref({
   keyword: '',
   mode: 'default',
   media_type: 'auto',
+  category: '',
   dir_match: false,
   allow_english: false,
 })
@@ -164,6 +179,7 @@ const onOpen = () => {
     keyword: '',
     mode: 'default',
     media_type: 'auto',
+    category: '',
     dir_match: false,
     allow_english: false,
   }
@@ -231,6 +247,7 @@ const confirmAddMoveRule = async () => {
       keyword: newRuleForm.value.keyword || extractKeyword(newRuleForm.value.target_dir),
       mode: newRuleForm.value.mode || 'default',
       media_type: newRuleForm.value.media_type || 'auto',
+      category: newRuleForm.value.category || '',
       dir_match: !!newRuleForm.value.dir_match,
       allow_english: !!newRuleForm.value.allow_english,
     })

@@ -28,13 +28,14 @@ def scan_candidate_files(source_cid: int, scan_subdirs: bool, max_depth: int, ca
     """受控 BFS 扫描源目录（默认最多穿透 2 层：源目录 -> 剧名目录 -> Season X，并设总目录请求配额防风控）。"""
     effective_depth = 0 if not scan_subdirs else max(1, min(int(max_depth or 2), 3))
     candidate_files: list[dict] = []
-    # 队列元素: (cid, 深度, 紧邻父目录名, 顶级任务目录名)——顶级名供云下载目录模式按目录名匹配
-    scan_queue: list[tuple[int, int, str, str]] = [(source_cid, 0, "", "")]
+    # 队列元素: (cid, 深度, 紧邻父目录名, 顶级任务目录名, 顶级条目 id)
+    # 顶级任务目录名供云下载目录模式按目录名匹配；顶级条目 id 供「转存分类联动」反查所属转存记录
+    scan_queue: list[tuple[int, int, str, str, str]] = [(source_cid, 0, "", "", "")]
     visited_scan_cids: set[int] = set()
     scanned_subdirs = 0
 
     while scan_queue:
-        cur_cid, cur_depth, cur_folder_name, cur_top_name = scan_queue.pop(0)
+        cur_cid, cur_depth, cur_folder_name, cur_top_name, cur_top_id = scan_queue.pop(0)
         if cur_cid in visited_scan_cids:
             continue
         visited_scan_cids.add(cur_cid)
@@ -66,6 +67,7 @@ def scan_candidate_files(source_cid: int, scan_subdirs: bool, max_depth: int, ca
                     "_parent_cid": cur_cid,
                     "_parent_folder_name": cur_folder_name,
                     "_top_folder_name": cur_top_name,
+                    "_top_id": cur_top_id or str(e.get("id") or ""),
                 })
             elif cur_depth < effective_depth and scanned_subdirs < _pan()._AUTO_MOVE_SCAN_MAX_DIRS:
                 dname = str(e.get("name") or "").strip()
@@ -78,9 +80,10 @@ def scan_candidate_files(source_cid: int, scan_subdirs: bool, max_depth: int, ca
                 if sub_cid in visited_scan_cids:
                     continue
                 scanned_subdirs += 1
-                # 深度 1 的目录自己就是"顶级任务目录"；更深层继承顶级名
+                # 深度 1 的目录自己就是"顶级任务目录"；更深层继承顶级名与顶级条目 id
                 scan_queue.append((sub_cid, cur_depth + 1, dname,
-                                   dname if cur_depth == 0 else cur_top_name))
+                                   dname if cur_depth == 0 else cur_top_name,
+                                   str(e["id"]) if cur_depth == 0 else cur_top_id))
 
     return candidate_files
 

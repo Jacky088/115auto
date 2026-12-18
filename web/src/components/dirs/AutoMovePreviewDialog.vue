@@ -66,7 +66,7 @@
     :page-size="previewPageSize"
     v-model:current-page="previewPage"
   />
-  <div v-if="previewData?.rules?.some((r) => r.skip_ep > 0 || r.skip_movie > 0 || r.skip_ambiguous > 0 || r.skip_junk > 0 || r.error)" style="margin-top: 10px">
+  <div v-if="previewData?.rules?.some((r) => r.skip_ep > 0 || r.skip_movie > 0 || r.skip_ambiguous > 0 || r.skip_junk > 0 || r.skip_category > 0 || r.error)" style="margin-top: 10px">
     <div v-for="r in previewData.rules" :key="r.rule_id" style="font-size: var(--fs-caption); color: var(--saas-text-sub); line-height: 1.7">
       <span v-if="r.skip_ep > 0">「{{ r.target_dir }}」按季集查重将跳过 {{ r.skip_ep }} 个文件{{ r.skip_ep_samples?.length ? `（如 ${r.skip_ep_samples.slice(0, 2).join('、')}）` : '' }}；</span>
       <span v-if="r.skip_movie > 0">「{{ r.target_dir }}」电影库规则跳过 {{ r.skip_movie }} 个带集数标识的文件（留给剧集规则）；</span>
@@ -74,6 +74,7 @@
         「{{ r.target_dir }}」同名歧义跳过 {{ r.skip_ambiguous }} 个文件（多库同名且无集数标识，留源目录待手动处理）{{ r.skip_ambiguous_samples?.length ? `（如 ${r.skip_ambiguous_samples.slice(0, 2).join('、')}）` : '' }}；
       </span>
       <span v-if="r.skip_junk > 0">「{{ r.target_dir }}」云下载垃圾过滤跳过 {{ r.skip_junk }} 个文件（广告域名/微小体积）；</span>
+      <span v-if="r.skip_category > 0">「{{ r.target_dir }}」转存分类条件跳过 {{ r.skip_category }} 个文件（分类不符/未知或由同源目录的分类规则认领）{{ r.skip_category_samples?.length ? `（如 ${r.skip_category_samples.slice(0, 2).join('、')}）` : '' }}；</span>
       <span v-if="r.error" style="color: var(--el-color-danger)">「{{ r.target_dir }}」{{ r.error }}；</span>
     </div>
   </div>
@@ -182,7 +183,7 @@ const previewRows = computed(() => {
   const rows = []
   for (const r of (previewData.value?.rules || [])) {
     for (const it of (r.planned || [])) {
-      rows.push({ rule_label: `${r.source_dir} ➔ ${r.target_dir}`, ...it })
+      rows.push({ rule_label: `${r.source_dir} ➔ ${r.target_dir}${r.rule_category ? `（仅${r.rule_category}）` : ''}`, ...it })
     }
   }
   return rows

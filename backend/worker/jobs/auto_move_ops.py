@@ -9,6 +9,12 @@ from ...core import logstream, transfer_gate
 from ...pan115 import client as pan
 from ...pan115 import manager as pan_mgr
 from .. import scan_index
+from .auto_move_category import (
+    build_transfer_category_map,
+    claimed_categories_by_source,
+    norm_move_dir,
+    rule_category_args,
+)
 
 
 def _am():
@@ -60,6 +66,9 @@ async def preview_auto_move(rule_ids: list[int] | None = None, ctx=None, account
         scan_subdirs, global_mode, season_folder, fuzzy_t2s, dedup_by_episode = \
             await asyncio.to_thread(_load_move_opts)
         scan_cache: dict = {}
+        # 转存分类联动：与正式执行同口径（始终基于全部启用规则计算显式分类认领）
+        claimed_by_source = claimed_categories_by_source(all_enabled_rules)
+        cat_maps: dict[str, dict[str, str]] = {}
 
         # 跨规则同名歧义预检（始终基于全部启用规则，与正式执行同口径）
         lib_targets = []
@@ -90,10 +99,18 @@ async def preview_auto_move(rule_ids: list[int] | None = None, ctx=None, account
             rule_mode = r.get("mode") or "default"
             effective_mode = rule_mode if rule_mode in ("library", "exact") else global_mode
             kw = (r.get("keyword", "") or pan.extract_target_folder_name(t_dir)).strip()
+            rule_cat, exclude_cats = rule_category_args(r, claimed_by_source)
+            cat_map: dict[str, str] = {}
+            if rule_cat or exclude_cats:
+                src_key = norm_move_dir(s_dir)
+                if src_key not in cat_maps:
+                    cat_maps[src_key] = build_transfer_category_map(aid, s_dir)
+                cat_map = cat_maps[src_key]
             entry = {"rule_id": r["id"], "source_dir": s_dir, "target_dir": t_dir,
-                     "mode": effective_mode, "keyword": kw,
+                     "mode": effective_mode, "keyword": kw, "rule_category": rule_cat,
                      "planned": [], "skip_ep": 0, "skip_ep_samples": [],
-                     "skip_movie": 0, "skip_ambiguous": 0, "skip_ambiguous_samples": [], "error": ""}
+                     "skip_movie": 0, "skip_ambiguous": 0, "skip_ambiguous_samples": [],
+                     "skip_category": 0, "skip_category_samples": [], "error": ""}
 
             ok_root, root_msg = scan_index.validate_scan_root(s_dir)
             if not ok_root:
@@ -127,6 +144,9 @@ async def preview_auto_move(rule_ids: list[int] | None = None, ctx=None, account
                     ambiguous_kws=ambiguous_kws,
                     match_by_dir=bool(r.get("dir_match")),
                     allow_english=bool(r.get("allow_english")),
+                    rule_category=rule_cat,
+                    category_by_top_id=cat_map,
+                    exclude_categories=exclude_cats,
                 )
                 if isinstance(plan, dict):
                     entry["planned"] = plan.get("items", [])
@@ -137,6 +157,8 @@ async def preview_auto_move(rule_ids: list[int] | None = None, ctx=None, account
                     entry["skip_ambiguous_samples"] = list(plan.get("skip_ambiguous_samples") or [])
                     entry["skip_junk"] = int(plan.get("skip_junk") or 0)
                     entry["skip_dedup"] = int(plan.get("skip_dedup") or 0)
+                    entry["skip_category"] = int(plan.get("skip_category") or 0)
+                    entry["skip_category_samples"] = list(plan.get("skip_category_samples") or [])
                 total_planned += len(entry["planned"])
                 log_parts = [f"计划移动 {len(entry['planned'])} 个文件"]
                 if entry["skip_ep"]:

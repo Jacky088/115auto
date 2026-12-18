@@ -1,0 +1,272 @@
+"""自动归档「转存分类联动」测试集。
+
+覆盖：
+- scan_candidate_files 记录文件所属顶层条目 id（分类反查依据）
+- 转存记录 dest_ids/category → 顶层条目分类映射（含多记录新者优先、目录过滤）
+- 限定分类规则只认领对应分类文件、未知分类不误移、分类消歧绕过同名歧义拦截
+- 未限定分类规则自动避开同源目录显式分类规则认领的分类（与规则顺序无关）
+- 自动归档执行 / 预览向引擎透传分类参数；规则 API 保存/校验分类
+"""
+import asyncio
+import json
+import os
+import sys
+import tempfile
+import time
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+os.environ["DATA_DIR"] = tempfile.mkdtemp(prefix="autosave_test_amcat_")
+
+from backend import database as db
+from backend.core import transfer_gate
+from backend.pan115 import auto_move_exec
+from backend.pan115 import client as pan
+from backend.worker import jobs
+from backend.worker.jobs import auto_move_category as amc
+from backend.api import manage
+
+AID = 1
+
+
+@pytest.fixture(autouse=True)
+def _init_db():
+    db.init()
+    yield
+
+
+def _cleanup():
+    db.execute("DELETE FROM auto_move_rules")
+    db.execute("DELETE FROM transfers WHERE share_code LIKE 'amcat%'")
+    db.execute("DELETE FROM organized_records WHERE action='auto_move'")
+
+
+def _seed_transfer(code, category, dest_ids, target_dir="/最近接收", finished_at=None, aid=AID):
+    now = time.time()
+    db.execute(
+        "INSERT INTO transfers(account_id,kind,share_code,title,category,target_dir,status,"
+        "dest_ids,created_at,finished_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+        (aid, "share", code, "雪中悍刀行", category, target_dir, "success",
+         json.dumps(dest_ids), now, finished_at if finished_at is not None else now),
+    )
+
+
+def test_scan_candidate_files_records_top_id():
+    """根目录文件用自身 id；子目录内文件继承一级目录（顶层条目）id。"""
+    tree = {
+        100: [
+            {"id": "r1", "name": "雪中悍刀行.mkv", "is_dir": False},
+            {"id": "500", "name": "雪中悍刀行 (2026)", "is_dir": True},
+        ],
+        500: [
+            {"id": "f1", "name": "雪中悍刀行.S01E01.mkv", "is_dir": False},
+            {"id": "600", "name": "Season 1", "is_dir": True},
+        ],
+        600: [
+            {"id": "f2", "name": "雪中悍刀行.S01E02.mkv", "is_dir": False},
+        ],
+    }
+
+    def fake_entries(cid, limit=2000, sleep_sec=0.0):
+        return tree.get(cid, [])
+
+    files = auto_move_exec.scan_candidate_files(100, True, 2, fake_entries)
+    by_name = {f["name"]: f for f in files}
+    assert by_name["雪中悍刀行.mkv"]["_top_id"] == "r1"
+    assert by_name["雪中悍刀行.S01E01.mkv"]["_top_id"] == "500"
+    assert by_name["雪中悍刀行.S01E02.mkv"]["_top_id"] == "500"
+
+
+def test_build_category_map_and_claimed_helpers():
+    _cleanup()
+    try:
+        _seed_transfer("amcat1", "动漫", ["9001"], finished_at=1000.0)
+        _seed_transfer("amcat2", "电视剧", ["9002"], finished_at=900.0)
+        _seed_transfer("amcat3", "电影", ["9003"], target_dir="/其他", finished_at=1100.0)
+        _seed_transfer("amcat4", "", ["9004"], finished_at=1200.0)
+        # 同一顶层条目在更新记录中改判分类：新记录优先
+        _seed_transfer("amcat5", "综艺", ["9001"], finished_at=2000.0)
+
+        cmap = amc.build_transfer_category_map(AID, "/最近接收/")
+        assert cmap == {"9001": "综艺", "9002": "电视剧"}
+
+        claimed = amc.claimed_categories_by_source([
+            {"source_dir": "/最近接收", "category": "动漫"},
+            {"source_dir": "/最近接收/", "category": ""},
+            {"source_dir": "/下载", "category": "电影"},
+        ])
+        assert claimed == {"/最近接收": {"动漫"}, "/下载": {"电影"}}
+        assert amc.rule_category_args({"source_dir": "/最近接收", "category": ""}, claimed) == ("", {"动漫"})
+        assert amc.rule_category_args({"source_dir": "/最近接收", "category": "动漫"}, claimed) == ("动漫", set())
+    finally:
+        _cleanup()
+
+
+def _engine_harness():
+    """两库同名场景：/电视剧 与 /动漫 下均有「雪中悍刀行」；源目录下有一个转存文件夹 9001。"""
+    mock_client = MagicMock()
+    mock_client.fs_move.return_value = {"state": True}
+
+    def fake_entries(cid, limit=2000):
+        if cid == 100:
+            return [{"id": "9001", "name": "雪中悍刀行 (2026)", "is_dir": True}]
+        if cid == 9001:
+            return [
+                {"id": "9101", "name": "雪中悍刀行.S01E01.mkv", "is_dir": False},
+                {"id": "9102", "name": "雪中悍刀行.mkv", "is_dir": False},
+            ]
+        if cid == 200:
+            return [{"id": "201", "name": "雪中悍刀行", "is_dir": True}]
+        if cid == 210:
+            return [{"id": "211", "name": "雪中悍刀行", "is_dir": True}]
+        return []
+
+    def fake_mkdirs(path):
+        return {"/最近接收": 100, "/电视剧": 200, "/动漫": 210}.get(path, 0)
+
+    return mock_client, fake_entries, fake_mkdirs
+
+
+def _run_rule(target_dir, **kwargs):
+    mock_client, fake_entries, fake_mkdirs = _engine_harness()
+    moved: list = []
+    skips: dict = {}
+    with patch.object(pan, "_get_client", return_value=mock_client), \
+         patch.object(pan, "mkdirs", side_effect=fake_mkdirs), \
+         patch.object(pan, "list_file_names", return_value=set()), \
+         patch.object(pan, "list_entries", side_effect=fake_entries), \
+         patch.object(pan, "pace_factor", return_value=1), \
+         patch("time.sleep", return_value=None):
+        mock_client.fs_move.reset_mock()
+        cnt, _samples = pan.move_matched_files_for_rule(
+            "/最近接收", target_dir, mode="library", scan_subdirs=True,
+            season_folder=False, dedup_by_episode=False,
+            moved_out=moved, skip_stats_out=skips, **kwargs)
+    return cnt, moved, skips, mock_client
+
+
+def test_rule_category_matches_only_its_category_and_bypasses_ambiguity():
+    cmap = {"9001": "动漫"}
+    amb = {"雪中悍刀行"}
+
+    # 电视剧规则（分类=电视剧）：动漫文件全部跳过，不误入电视剧库
+    cnt, moved, skips, _ = _run_rule(
+        "/电视剧", rule_category="电视剧", category_by_top_id=cmap, ambiguous_kws=amb)
+    assert cnt == 0 and moved == []
+    assert skips.get("category") == 2
+
+    # 动漫规则（分类=动漫）：两类文件都命中动漫库；无集数裸文件也因分类消歧不再被同名歧义拦截
+    cnt, moved, skips, _ = _run_rule(
+        "/动漫", rule_category="动漫", category_by_top_id=cmap, ambiguous_kws=amb)
+    assert cnt == 2
+    assert {m["id"] for m in moved} == {"9101", "9102"}
+    assert all(m["dest_cid"] == 211 for m in moved)
+    assert skips.get("ambiguous", 0) == 0
+
+    # 未知分类（无落盘记录/来源不明）：限定分类规则不移动，留在源目录
+    cnt, moved, skips, _ = _run_rule(
+        "/动漫", rule_category="动漫", category_by_top_id={}, ambiguous_kws=amb)
+    assert cnt == 0 and skips.get("category") == 2
+
+
+def test_unfiltered_rule_excludes_categories_claimed_by_explicit_rules():
+    cmap = {"9001": "动漫"}
+    cnt, moved, skips, _ = _run_rule(
+        "/电视剧", rule_category="", category_by_top_id=cmap, exclude_categories={"动漫"})
+    assert cnt == 0 and skips.get("category") == 2
+
+    # 无任何分类联动参数时保持历史行为：带集数文件移动、无集数裸文件触发同名歧义拦截
+    cnt, moved, skips, _ = _run_rule("/电视剧", ambiguous_kws={"雪中悍刀行"})
+    assert cnt == 1 and [m["id"] for m in moved] == ["9101"]
+    assert skips.get("ambiguous") == 1
+
+
+def test_execute_auto_move_passes_category_context():
+    _cleanup()
+    try:
+        db.execute(
+            "INSERT OR IGNORE INTO routes(account_id,category,target_dir,offline_dir) VALUES(1,'动漫','/媒体库/动漫','')")
+        db.insert(
+            "INSERT INTO auto_move_rules(source_dir,target_dir,keyword,mode,category,enabled,created_at,last_run_at,last_moved_count)"
+            " VALUES('/最近接收','/电视剧','','library','电视剧',1,?,NULL,0)", (time.time(),))
+        db.insert(
+            "INSERT INTO auto_move_rules(source_dir,target_dir,keyword,mode,category,enabled,created_at,last_run_at,last_moved_count)"
+            " VALUES('/最近接收','/动漫','','library','动漫',1,?,NULL,0)", (time.time(),))
+        db.insert(
+            "INSERT INTO auto_move_rules(source_dir,target_dir,keyword,mode,category,enabled,created_at,last_run_at,last_moved_count)"
+            " VALUES('/最近接收','/电影','','library','',1,?,NULL,0)", (time.time(),))
+        _seed_transfer("amcat9", "动漫", ["9001"])
+
+        db.set_setting("running", True)
+        db.set_account_setting(AID, "auto_move_enabled", True)
+        db.set_setting("auto_move_notify", False)
+
+        calls: list[dict] = []
+
+        def fake_move(*args, **kwargs):
+            calls.append({"args": args, "kwargs": kwargs})
+            return 0, []
+
+        async def fake_drain(*args, **kwargs):
+            return True
+
+        async def scenario():
+            with patch.object(transfer_gate, "try_begin_exclusive", return_value=(True, "")), \
+                 patch.object(transfer_gate, "prepare_and_drain_transfers", fake_drain), \
+                 patch.object(pan, "move_matched_files_for_rule", side_effect=fake_move), \
+                 patch.object(jobs, "notify", new=lambda *a, **k: None):
+                return await jobs.execute_auto_move(trigger="manual", account_id=AID)
+
+        res = asyncio.run(scenario())
+        assert res.get("ok") is True, res
+        assert len(calls) == 3
+        by_target = {c["args"][1]: c["kwargs"] for c in calls}
+
+        assert by_target["/电视剧"]["rule_category"] == "电视剧"
+        assert by_target["/电视剧"]["exclude_categories"] == set()
+        assert by_target["/动漫"]["rule_category"] == "动漫"
+        assert by_target["/电影"]["rule_category"] == ""
+        assert by_target["/电影"]["exclude_categories"] == {"电视剧", "动漫"}
+        for kw in by_target.values():
+            assert kw["category_by_top_id"] == {"9001": "动漫"}
+    finally:
+        db.set_setting("running", False)
+        db.set_account_setting(AID, "auto_move_enabled", False)
+        _cleanup()
+
+
+def test_auto_move_rule_api_saves_and_validates_category():
+    _cleanup()
+    try:
+        db.execute(
+            "INSERT OR IGNORE INTO routes(account_id,category,target_dir,offline_dir) VALUES(1,'动漫','/媒体库/动漫','')")
+        res = manage.save_auto_move_rule({
+            "source_dir": "/最近接收", "target_dir": "/动漫", "mode": "library",
+            "category": "动漫",
+        })
+        assert res.get("ok") is True
+        data = manage.get_auto_move_rules()
+        assert "动漫" in data["categories"]
+        rule = [r for r in data["rules"] if r["target_dir"] == "/动漫"][-1]
+        assert rule["category"] == "动漫"
+
+        # 更新规则：清空分类 → 回退不限
+        manage.save_auto_move_rule({
+            "id": rule["id"], "source_dir": "/最近接收", "target_dir": "/动漫",
+            "mode": "library", "category": "",
+        })
+        rule2 = [r for r in manage.get_auto_move_rules()["rules"] if r["id"] == rule["id"]][0]
+        assert rule2["category"] == ""
+
+        # 不存在的分类被拒绝
+        from fastapi import HTTPException
+        with pytest.raises(HTTPException) as ei:
+            manage.save_auto_move_rule({
+                "source_dir": "/最近接收", "target_dir": "/动漫", "mode": "library",
+                "category": "不存在的分类",
+            })
+        assert ei.value.status_code == 400
+    finally:
+        _cleanup()

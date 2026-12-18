@@ -199,6 +199,7 @@
       :rules="moveRules"
       :move-settings="moveSettings"
       :cloud-dirs="cloudDirs"
+      :categories="categories"
       @add="openAddMoveRule"
       @pick-dir="onTablePickDir"
       @save-rule="saveMoveRule"
@@ -216,6 +217,7 @@
     v-model="dialogVisible"
     :move-settings="moveSettings"
     :cloud-dirs="cloudDirs"
+    :categories="categories"
     @created="loadAutoMove"
   />
 
@@ -267,6 +269,7 @@ const systemRunning = ref(false)
 const runningMove = ref(false)
 const dialogVisible = ref(false)
 const cloudDirs = ref([])
+const categories = ref([])
 
 const onToggleAutoMove = () => {
   if (moveSettings.value.auto_move_enabled) {
@@ -311,6 +314,7 @@ const loadAutoMove = async () => {
     }
     moveRules.value = data.rules || []
     cloudDirs.value = data.cloud_dirs || []
+    categories.value = data.categories || []
     if (data.settings) {
       moveSettings.value = { ...moveSettings.value, ...data.settings }
     }

@@ -62,6 +62,9 @@ def move_matched_files_for_rule(source_dir: str, target_dir: str,
                                 ambiguous_kws: set | frozenset | None = None,
                                 match_by_dir: bool = False,
                                 allow_english: bool = False,
+                                rule_category: str = "",
+                                category_by_top_id: dict | None = None,
+                                exclude_categories: set | frozenset | None = None,
                                 skip_stats_out: dict | None = None,
                                 include_ids: set[str] | None = None) -> tuple:
     """按映射规则排队移动满足条件的文件（做好 115 严格风控）：
@@ -93,6 +96,12 @@ def move_matched_files_for_rule(source_dir: str, target_dir: str,
     - ambiguous_kws：跨规则同名预检得到的剧名关键词集合（出现在 ≥2 个总库的目录名）。
       命中这些关键词且**无集数标识**的裸文件名不自动处理（两库同名无法判别，留给用户手动判断）
     - 两者均默认关闭（'auto' / None），行为与历史版本一致
+
+    转存分类联动（rule_category / category_by_top_id / exclude_categories）：
+    - category_by_top_id：源目录顶层条目 id → 转存分类（来自成功转存记录的 dest_ids/category），
+      文件按所属顶层条目反查分类，无记录/来源不明时为空；rule_category 仅认领分类一致的文件
+      （不符或未知跳过，未知分类留在源目录防误归档；分类一致时视为已消歧，跳过 ambiguous_kws 拦截）；
+      exclude_categories 为同源目录显式分类规则认领的分类，未限定规则自动避开（显式优先，与顺序无关）
 
     云下载目录模式（match_by_dir=True，配合规则上的 dir_match 开关）：
     中文标题只出现在「下载任务目录名」上、目录内文件多为纯英文名的场景。匹配对象从
@@ -135,9 +144,20 @@ def move_matched_files_for_rule(source_dir: str, target_dir: str,
     dir_junk_cnt = 0
     dir_junk_samples: list[str] = []
     dedup_skip_cnt = 0
+    cat_skip_cnt = 0
+    cat_skip_samples: list[str] = []
 
     def _result(count, items):
         """统一出口：dry_run 返回 (计划数, 统计 dict)，正常模式返回 (移动数, 样例名)。"""
+        if skip_stats_out is not None:
+            skip_stats_out.update({
+                "ep": ep_skipped_cnt,
+                "movie": movie_skip_cnt,
+                "ambiguous": ambiguous_cnt,
+                "junk": dir_junk_cnt,
+                "dedup": dedup_skip_cnt,
+                "category": cat_skip_cnt,
+            })
         if dry_run:
             return count, {
                 "items": plan_items,
@@ -150,6 +170,8 @@ def move_matched_files_for_rule(source_dir: str, target_dir: str,
                 "skip_junk": dir_junk_cnt,
                 "skip_junk_samples": list(dir_junk_samples)[:5],
                 "skip_dedup": dedup_skip_cnt,
+                "skip_category": cat_skip_cnt,
+                "skip_category_samples": list(cat_skip_samples)[:5],
             }
         return count, items
 
@@ -310,6 +332,15 @@ def move_matched_files_for_rule(source_dir: str, target_dir: str,
         if any(extra in fname_lower for extra in _EXTRA_KEYWORDS):
             continue
 
+        # 转存分类联动：按文件所属顶层条目反查转存分类，做规则分类限定与显式规则优先隔离
+        file_cat = (category_by_top_id or {}).get(str(f.get("_top_id") or ""), "")
+        if ((rule_category and file_cat != rule_category)
+                or (exclude_categories and file_cat in exclude_categories)):
+            cat_skip_cnt += 1
+            if len(cat_skip_samples) < 5:
+                cat_skip_samples.append(fname)
+            continue
+
         # 媒体类型守卫 / 同名歧义判别都需要集数标识信息（按需解析，正则开销极低）
         ep_marker = False
         if rule_media_type == "movie" or ambiguous_kws or match_by_dir:
@@ -358,7 +389,9 @@ def move_matched_files_for_rule(source_dir: str, target_dir: str,
 
         # 同名歧义拦截：命中的剧名关键词同时出现在 ≥2 个总库，且文件无集数标识
         # （如「斗罗大陆.mkv」在电影库和电视剧库都有同名目录）→ 不自动处理，留源目录交用户手动判断
-        if ambiguous_kws and not ep_marker and matched_drama["norm_kw"] in ambiguous_kws:
+        # 例外：规则限定分类与文件转存分类一致时，分类本身已完成消歧，不再拦截
+        if (ambiguous_kws and not ep_marker and matched_drama["norm_kw"] in ambiguous_kws
+                and not (rule_category and file_cat == rule_category)):
             ambiguous_cnt += 1
             if len(ambiguous_samples) < 5:
                 ambiguous_samples.append(fname)
@@ -509,6 +542,9 @@ def move_matched_files_for_rule(source_dir: str, target_dir: str,
                 f"云下载垃圾过滤跳过 {dir_junk_cnt} 个文件（广告域名/微小体积）："
                 f"{'、'.join(dir_junk_samples[:3])}",
             )
+        if cat_skip_cnt > 0:
+            logstream.info("auto_move", f"转存分类条件跳过 {cat_skip_cnt} 个文件（分类不符/未知或由同源目录的分类规则认领）："
+                          f"{'、'.join(cat_skip_samples[:3])}")
     if dry_run:
         plan_items = []
         for x in files_to_move:
@@ -534,14 +570,6 @@ def move_matched_files_for_rule(source_dir: str, target_dir: str,
         moved_out=moved_out, entries_cache=entries_cache,
     )
 
-    if skip_stats_out is not None:
-        skip_stats_out.update({
-            "ep": ep_skipped_cnt,
-            "movie": movie_skip_cnt,
-            "ambiguous": ambiguous_cnt,
-            "junk": dir_junk_cnt,
-            "dedup": dedup_skip_cnt,
-        })
     return _result(moved_count, sample_names[:5])
 
 

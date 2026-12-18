@@ -10,6 +10,12 @@ from ... import database as db
 from ...core import logstream, transfer_gate
 from ...pan115 import client as pan, manager as pan_mgr
 from .. import scan_index
+from .auto_move_category import (
+    build_transfer_category_map,
+    claimed_categories_by_source,
+    norm_move_dir,
+    rule_category_args,
+)
 
 def _jobs():
     """延迟获取 jobs 包门面，避免循环导入并保证测试 patch 透明生效。"""
@@ -241,6 +247,9 @@ async def _execute_auto_move_inner(
             wanted_ids = {str(x) for x in include_ids} if include_ids is not None else None
             risk_aborted = False
             scan_cache: dict = {}
+            # 转存分类联动：限定分类规则按文件所属转存记录分类认领；未限定规则避开已被认领的分类
+            claimed_by_source = claimed_categories_by_source(rules)
+            cat_maps: dict[str, dict[str, str]] = {}
 
             # 跨规则同名歧义预检：≥2 个总库规则时，收集被多库共有的剧名关键词。
             # 复用 scan_cache——预检列过的库根目录，移动阶段零重复请求
@@ -277,6 +286,13 @@ async def _execute_auto_move_inner(
                 rule_mode = r.get("mode") or "default"
                 effective_mode = rule_mode if rule_mode in ("library", "exact") else global_mode
                 kw = (r.get("keyword", "") or pan.extract_target_folder_name(t_dir)).strip()
+                rule_cat, exclude_cats = rule_category_args(r, claimed_by_source)
+                cat_map: dict[str, str] = {}
+                if rule_cat or exclude_cats:
+                    src_key = norm_move_dir(s_dir)
+                    if src_key not in cat_maps:
+                        cat_maps[src_key] = build_transfer_category_map(aid, s_dir)
+                    cat_map = cat_maps[src_key]
 
                 if effective_mode == "exact" and not kw:
                     msg = f"规则 #{r['id']} 目标目录「{t_dir}」未能提取有效文件夹名称，跳过"
@@ -314,6 +330,9 @@ async def _execute_auto_move_inner(
                         ambiguous_kws=ambiguous_kws,
                         match_by_dir=bool(r.get("dir_match")),
                         allow_english=bool(r.get("allow_english")),
+                        rule_category=rule_cat,
+                        category_by_top_id=cat_map,
+                        exclude_categories=exclude_cats,
                         skip_stats_out=moved_skip,
                         include_ids=wanted_ids,
                     )
@@ -346,7 +365,8 @@ async def _execute_auto_move_inner(
                     mode_label = "总库分流" if effective_mode == "library" else f"精确匹配({kw})"
                     details.append({
                         "id": r["id"], "source_dir": s_dir, "target_dir": t_dir,
-                        "keyword": kw, "mode": effective_mode, "moved": moved_count, "sample_names": sample_names,
+                        "keyword": kw, "mode": effective_mode, "category": rule_cat,
+                        "moved": moved_count, "sample_names": sample_names,
                         "skips": moved_skip,
                     })
                     if moved_count > 0:
@@ -417,19 +437,22 @@ async def _execute_auto_move_inner(
                         skip_parts.append(f"垃圾过滤 {sk['junk']}")
                     if sk.get("dedup"):
                         skip_parts.append(f"同名同内容查重 {sk['dedup']}")
+                    if sk.get("category"):
+                        skip_parts.append(f"分类条件跳过 {sk['category']}")
                     skip_txt = ("；" + "、".join(skip_parts)) if skip_parts else ""
+                    cat_part = f"，分类: {d['category']}" if d.get("category") else ""
                     if d.get("error"):
                         lines.append(f"• {d['target_dir']}：❌ 执行失败（{d['error'][:50]}）")
                     elif d.get("moved", 0) > 0:
                         samples = "、".join(d.get("sample_names", [])[:2])
                         extra = f"（如 {samples} 等）" if samples else ""
-                        lines.append(f"• {d['target_dir']}（关键词: {d['keyword']}）："
+                        lines.append(f"• {d['target_dir']}（关键词: {d['keyword']}{cat_part}）："
                                      f"移动 {d['moved']} 个文件{extra}{skip_txt}")
                     elif skip_parts:
-                        lines.append(f"• {d['target_dir']}（关键词: {d['keyword']}）："
+                        lines.append(f"• {d['target_dir']}（关键词: {d['keyword']}{cat_part}）："
                                      f"无新移动（{'、'.join(skip_parts)}）")
                     else:
-                        lines.append(f"• {d['target_dir']}（关键词: {d['keyword']}）：无新文件")
+                        lines.append(f"• {d['target_dir']}（关键词: {d['keyword']}{cat_part}）：无新文件")
                 lines.append("")
                 # 提示行按规则形态区分：云下载模式按任务目录名匹配，与普通规则口径不同
                 if any(r.get("dir_match") for r in rules):

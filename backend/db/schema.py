@@ -162,6 +162,7 @@ CREATE TABLE IF NOT EXISTS auto_move_rules(
     keyword TEXT NOT NULL,
     mode TEXT NOT NULL DEFAULT 'default',
     media_type TEXT NOT NULL DEFAULT 'auto',   -- auto | movie | tv：movie 规则跳过带集数标识文件
+    category TEXT NOT NULL DEFAULT '',         -- 限定转存分类（空=不限）：按转存记录分类认领文件，解同名剧跨库冲突
     dir_match INTEGER NOT NULL DEFAULT 0,      -- 1=按父目录名匹配（云下载目录专用，仅任务子目录参与）
     enabled INTEGER NOT NULL DEFAULT 1,
     created_at REAL NOT NULL,

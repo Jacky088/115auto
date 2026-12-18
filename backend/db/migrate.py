@@ -105,6 +105,9 @@ def _migrate(conn=None):
         conn.execute("ALTER TABLE auto_move_rules ADD COLUMN mode TEXT NOT NULL DEFAULT 'default'")
     if "allow_english" not in am_cols:
         conn.execute("ALTER TABLE auto_move_rules ADD COLUMN allow_english INTEGER NOT NULL DEFAULT 0")
+    # 归档规则限定转存分类（空=不限；旧库补列后默认行为与历史一致）
+    if "category" not in am_cols:
+        conn.execute("ALTER TABLE auto_move_rules ADD COLUMN category TEXT NOT NULL DEFAULT ''")
 
     # 活动任务唯一性：同一账户下同一分享码同时最多一个 排队/转存中/已提交 任务。
     # 先清理历史竞态产生的重复活动行（保留优先级最高、最早入队的一条），再建部分唯一索引；

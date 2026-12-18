@@ -59,6 +59,8 @@ def get_auto_move_rules(_=Depends(require_user)):
     return {
         "system_running": str(db.get_setting("running", False)).lower() == "true",
         "rules": rules,
+        "categories": [str(r["category"]) for r in db.query(
+            "SELECT DISTINCT category FROM routes WHERE account_id=? ORDER BY category", (aid,)) if r["category"]],
         "cloud_dirs": jobs.cloud_download_dirs(),
         "settings": {
             "auto_move_enabled": bool(db.get_account_setting(aid, "auto_move_enabled", False)),
@@ -129,21 +131,31 @@ def save_auto_move_rule(body: dict, _=Depends(require_user)):
 
     allow_english = 1 if body.get("allow_english") else 0
     enabled = 1 if body.get("enabled", True) else 0
+    # 限定转存分类（空=不限）：按转存记录的 category 认领文件，解同名剧跨库冲突
+    category = str(body.get("category", "") or "").strip()
+    if len(category) > 40:
+        raise HTTPException(400, "转存分类名称过长（最多 40 个字符）")
+    if category:
+        known = {str(r["category"]) for r in db.query(
+            "SELECT DISTINCT category FROM routes WHERE account_id=?", (aid,))}
+        if category not in known:
+            raise HTTPException(400, f"转存分类「{category}」不存在，请先在分类路由中添加该分类")
     rule_id = body.get("id")
     if rule_id:
         db.execute(
-            "UPDATE auto_move_rules SET source_dir=?, target_dir=?, keyword=?, mode=?, media_type=?, dir_match=?, allow_english=?, enabled=? WHERE id=? AND account_id=?",
-            (source_dir, target_dir, keyword, mode, media_type, dir_match, allow_english, enabled, rule_id, aid)
+            "UPDATE auto_move_rules SET source_dir=?, target_dir=?, keyword=?, mode=?, media_type=?, category=?, dir_match=?, allow_english=?, enabled=? WHERE id=? AND account_id=?",
+            (source_dir, target_dir, keyword, mode, media_type, category, dir_match, allow_english, enabled, rule_id, aid)
         )
     else:
         db.execute(
-            "INSERT INTO auto_move_rules(account_id, source_dir, target_dir, keyword, mode, media_type, dir_match, allow_english, enabled, created_at, last_run_at, last_moved_count) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,NULL,0)",
-            (aid, source_dir, target_dir, keyword, mode, media_type, dir_match, allow_english, enabled, time.time())
+            "INSERT INTO auto_move_rules(account_id, source_dir, target_dir, keyword, mode, media_type, category, dir_match, allow_english, enabled, created_at, last_run_at, last_moved_count) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL,0)",
+            (aid, source_dir, target_dir, keyword, mode, media_type, category, dir_match, allow_english, enabled, time.time())
         )
     mode_desc = "总库分流" if mode == "library" else ("精确匹配" if mode == "exact" else "跟随全局")
     type_desc = {"movie": "，电影库", "tv": "，剧集库"}.get(media_type, "")
-    logstream.info("auto_move", f"已保存整理规则 [{source_dir} ➔ {target_dir} / {mode_desc}{type_desc}] (关键词: {keyword or '自动'})")
+    cat_desc = f"，仅分类「{category}」" if category else ""
+    logstream.info("auto_move", f"已保存整理规则 [{source_dir} ➔ {target_dir} / {mode_desc}{type_desc}{cat_desc}] (关键词: {keyword or '自动'})")
     if not enabled:
         auto_disable_if_no_rules(aid, "已无启用的整理规则")
     return {"ok": True}
