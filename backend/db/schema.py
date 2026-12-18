@@ -44,7 +44,9 @@ CREATE TABLE IF NOT EXISTS rules(
     category TEXT NOT NULL,
     priority INTEGER NOT NULL DEFAULT 100,
     enabled INTEGER NOT NULL DEFAULT 1,
-    note TEXT DEFAULT ''
+    note TEXT DEFAULT '',
+    scope TEXT NOT NULL DEFAULT 'full',  -- full=匹配整条消息 | headline=仅匹配标题首行
+    channels TEXT NOT NULL DEFAULT ''    -- 限定生效频道（JSON 数组，空=全部频道）
 );
 CREATE TABLE IF NOT EXISTS routes(
     account_id INTEGER NOT NULL DEFAULT 1,
@@ -361,6 +363,7 @@ DEFAULT_SETTINGS = {
     # ---- 转存增强 ----
     "dedup_by_name": True,            # 转存前检查目标目录已有同名内容，命中判重跳过
     "share_update_enabled": True,     # 分享追更：同一分享链接新增集数时自动增量转存（只存新文件）
+    "share_update_inherit_dir": True, # 追更沿用历史目录：沿用该分享上次成功记录的分类与目标目录（关闭后按当前规则重新分类）
     "organize_enabled": False,        # 转存后把剧集文件归入 Season N 子目录
     # ---- 订阅质量策略与洗版（默认全关，空策略时行为与旧版完全一致）----
     "quality_policy_enabled": False,  # 质量策略总开关：按画质择优/过滤低画质

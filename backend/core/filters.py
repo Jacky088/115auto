@@ -1,4 +1,4 @@
-"""黑名单过滤：频道 / 关键词 / 文件名正则 / 体积下限，命中写 blacklist_hits。"""
+"""黑名单过滤：频道 / 关键词 / 文件名正则 / 体积下限 / 放行词，命中写 blacklist_hits。"""
 import re
 import time
 
@@ -21,7 +21,7 @@ def _blacklist(account_id: int | None = None) -> dict:
     cached = _cache_by_acc.get(aid)
     if cached is None or now - cached[1] > _CACHE_TTL:
         rows = db.query("SELECT * FROM blacklist WHERE account_id=?", (aid,))
-        data: dict[str, list] = {"channel": [], "keyword": [], "file_pattern": []}
+        data: dict[str, list] = {"channel": [], "keyword": [], "file_pattern": [], "allow": []}
         for r in rows:
             t = r["type"]
             if t == "file_pattern":
@@ -50,8 +50,25 @@ def _norm_channel(s: str) -> str:
     return (s or "").strip().lstrip("@").lower()
 
 
+def match_allow(text: str, account_id: int | None = None) -> str:
+    """消息级放行词：标题/正文包含任一放行词则跳过频道/关键词黑名单。
+
+    返回命中的放行词（未命中返回空串）；文件级黑名单与体积下限仍照常生效。
+    """
+    low = (text or "")[:4000].lower()
+    if not low:
+        return ""
+    for kw in _blacklist(account_id)["allow"]:
+        hit = kw.strip().lower() if kw else ""
+        if hit and hit in low:
+            return kw
+    return ""
+
+
 def check_message(text: str, channel: str | None = None, account_id: int | None = None) -> tuple[bool, str, str]:
-    """消息级检查：频道黑名单 + 标题关键词。返回 (blocked, rule_type, rule_value)。"""
+    """消息级检查：放行词 → 频道黑名单 → 标题关键词。返回 (blocked, rule_type, rule_value)。"""
+    if match_allow(text, account_id=account_id):
+        return False, "", ""
     bl = _blacklist(account_id)
     if channel:
         ch_norm = _norm_channel(channel)

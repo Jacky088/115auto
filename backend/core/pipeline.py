@@ -100,7 +100,7 @@ def _process_message_for_account(
     elif force_category:
         category, matched = force_category, "直发分类"
     else:
-        category, matched = classifier.classify(text or "", account_id=aid)
+        category, matched = classifier.classify(text or "", account_id=aid, channel=channel)
     display_title = classifier.headline(text or "") or (text or "")[:300]
 
     sub_hits = subscribe.match_all(f"{display_title}\n{text or ''}", account_id=aid)
@@ -140,6 +140,9 @@ def _process_message_for_account(
     q_sub_id = int(sub_hits[0]["id"]) if len(sub_hits) == 1 else 0
     wash_on = bool(db.get_setting("wash_enabled", False)) and bool(
         str(db.get_setting("wash_archive_dir", "") or "").strip())
+    # 追更沿用历史目录：默认开启（防止同剧不同帖标题格式漂移导致目录分裂）；
+    # 关闭后追更任务按当前分类与目录路由重新解析（历史记录仍用于判重与增量标记）
+    inherit_dir = bool(db.get_setting("share_update_inherit_dir", True))
 
     for link in links:
         code = link["share_code"]
@@ -155,13 +158,14 @@ def _process_message_for_account(
                 " AND status='success' ORDER BY id DESC LIMIT 1", (aid, code), one=True)
             if r:
                 prev_row = dict(r)
-        cat_i = anchor_cat or (str((prev_row or {}).get("category") or "") if prev_row else "") \
+        inherited = bool(inherit_dir and prev_row)
+        cat_i = anchor_cat or (str((prev_row or {}).get("category") or "") if inherited else "") \
             or category
         if force_target:
             base_dir = force_target
         elif anchor_dir:
             base_dir = anchor_dir
-        elif prev_row and str((prev_row or {}).get("target_dir") or ""):
+        elif inherited and str((prev_row or {}).get("target_dir") or ""):
             base_dir = str(prev_row["target_dir"])
         else:
             base_dir = classifier.resolve_target(cat_i, kind=kind, account_id=aid) if cat_i else ""
@@ -247,6 +251,15 @@ def _process_message_for_account(
 
         flag = 0 if wash_from else (1 if (increment or prev_done) else 0)
         status = "skipped" if skip_reason else ("queued" if target else "skipped")
+        skip_detail = skip_reason
+        if not skip_detail and not target:
+            if not cat_i:
+                skip_detail = "未分类，且动作设为「跳过」"
+            else:
+                route_row = db.query(
+                    "SELECT 1 FROM routes WHERE account_id=? AND category=?", (aid, cat_i), one=True)
+                skip_detail = (f"分类「{cat_i}」未配置目录映射（已跳过）" if route_row is None
+                               else f"「{cat_i}」的目录设为「跳过」")
         try:
             db.execute(
                 "INSERT INTO transfers(account_id,kind,share_code,receive_code,share_url,title,channel,message_id,"
@@ -254,7 +267,7 @@ def _process_message_for_account(
                 "sub_id,episode_key,quality_score,quality_tag,wash,wash_from,created_at)"
                 " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (aid, kind, code, link["receive_code"], link["share_url"], display_title,
-                 channel, message_id, cat_i, target, status, skip_reason,
+                 channel, message_id, cat_i, target, status, skip_detail,
                  1 if bypass else 0, flag, priority,
                  q_sub_id if kind == "share" else 0, q_ep_key if kind == "share" else "",
                  q_info["score"] if kind == "share" else 0,
@@ -285,13 +298,14 @@ def _process_message_for_account(
             suffix = "（将只转存目标目录里没有的新文件）" if flag else ""
             if wash_from:
                 suffix = f"（洗版：成功后旧版 #{wash_from} 移入归档目录）"
+            elif inherited and not force_target and not anchor_dir \
+                    and str((prev_row or {}).get("target_dir") or ""):
+                suffix += "（沿用历史目录）"
             logstream.info("pipeline",
                            f"[{channel}] {label}: {code} → {cat_i or '未分类'} → {target}{suffix}")
         else:
-            reason = skip_reason or (
-                "未分类，且动作设为「跳过」" if not cat_i else f"「{cat_i}」的目录设为「跳过」")
             result["skipped"] += 1
-            logstream.info("pipeline", f"[{channel}] 跳过 {code}（{reason}）")
+            logstream.info("pipeline", f"[{channel}] 跳过 {code}（{skip_detail or '无可用目标目录'}）")
 
     # 4.7 订阅进度：命中即更新「最近命中」；只有本次真实处理（入队/重复记录）才推进
     # 追更进度并推送通知，避免被跳过的内容把进度推到前面导致后续漏报

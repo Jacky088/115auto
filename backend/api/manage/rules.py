@@ -1,4 +1,5 @@
 """分类匹配规则、目录映射路由与黑名单管理。"""
+import json
 import time
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -11,13 +12,68 @@ from ._common import _clean_dir_action
 
 router = APIRouter()
 
+_BLACKLIST_TYPES = ("channel", "keyword", "file_pattern", "allow")
+_BLACKLIST_LABELS = {"keyword": "关键词", "channel": "频道", "file_pattern": "文件名正则", "allow": "放行词"}
+
+
+def _channels_list(raw) -> list[str]:
+    """规则限定频道：存储值为 JSON 数组串，接口统一返回数组。"""
+    s = str(raw or "").strip()
+    if not s:
+        return []
+    try:
+        parsed = json.loads(s)
+        if isinstance(parsed, list):
+            return [str(x).strip() for x in parsed if str(x).strip()]
+    except Exception:
+        pass
+    return [x.strip() for x in s.split(",") if x.strip()]
+
+
+def _norm_rule_channels(raw) -> str:
+    """校验并归一化规则限定频道（去 @、小写、去重），返回 JSON 数组串（空=全部频道）。"""
+    if raw is None:
+        items = []
+    elif isinstance(raw, (list, tuple)):
+        items = list(raw)
+    elif isinstance(raw, str):
+        s = raw.strip()
+        if not s:
+            items = []
+        else:
+            try:
+                parsed = json.loads(s)
+                items = parsed if isinstance(parsed, list) else s.split(",")
+            except Exception:
+                items = s.split(",")
+    else:
+        raise HTTPException(400, "限定频道格式不正确（应为频道名数组）")
+    out: list[str] = []
+    for x in items:
+        name = str(x or "").strip().lstrip("@").lower()
+        if not name:
+            continue
+        if len(name) > 120:
+            raise HTTPException(400, "限定频道名不能超过 120 个字符")
+        if name not in out:
+            out.append(name)
+    if len(out) > 100:
+        raise HTTPException(400, "单条规则最多限定 100 个频道")
+    return json.dumps(out, ensure_ascii=False) if out else ""
+
 
 # ---------- rules & routes ----------
 @router.get("/rules")
 def get_rules(_=Depends(require_user)):
     aid = pan_mgr.resolve_account_id(None)
+    rules_out = []
+    for r in db.query("SELECT * FROM rules WHERE account_id=? ORDER BY priority, id", (aid,)):
+        item = dict(r)
+        item["channels"] = _channels_list(item.get("channels"))
+        item.setdefault("scope", "full")
+        rules_out.append(item)
     return {
-        "rules": [dict(r) for r in db.query("SELECT * FROM rules WHERE account_id=? ORDER BY priority, id", (aid,))],
+        "rules": rules_out,
         "routes": [dict(r) for r in db.query("SELECT * FROM routes WHERE account_id=? ORDER BY category", (aid,))],
         "unclassified_action": db.get_account_setting(aid, "unclassified_action", "skip"),
     }
@@ -59,7 +115,12 @@ def save_rules(body: dict, _=Depends(require_user)):
             if priority > 9999:
                 raise HTTPException(400, f"第 {i + 1} 条规则的优先级不能超过 9999")
             note = str(r.get("note") or "").strip()[:120]
-            cleaned_rules.append((aid, pattern, category, priority, 1 if r.get("enabled", 1) else 0, note))
+            scope = str(r.get("scope") or "full").strip().lower()
+            if scope not in ("full", "headline"):
+                raise HTTPException(400, f"第 {i + 1} 条规则的匹配范围无效（仅支持 full / headline）")
+            channels = _norm_rule_channels(r.get("channels"))
+            cleaned_rules.append((aid, pattern, category, priority, 1 if r.get("enabled", 1) else 0,
+                                  note, scope, channels))
 
     if "routes" in body:
         routes = body["routes"]
@@ -89,8 +150,9 @@ def save_rules(body: dict, _=Depends(require_user)):
         with db.transaction() as con:
             if cleaned_rules is not None:
                 con.execute("DELETE FROM rules WHERE account_id=?", (aid,))
-                con.executemany("INSERT INTO rules(account_id,pattern,category,priority,enabled,note) VALUES(?,?,?,?,?,?)",
-                                cleaned_rules)
+                con.executemany(
+                    "INSERT INTO rules(account_id,pattern,category,priority,enabled,note,scope,channels)"
+                    " VALUES(?,?,?,?,?,?,?,?)", cleaned_rules)
                 saved_rules = len(cleaned_rules)
             if cleaned_routes is not None:
                 con.execute("DELETE FROM routes WHERE account_id=?", (aid,))
@@ -204,7 +266,7 @@ def restore_blacklist_defaults(_=Depends(require_user)):
 @router.get("/blacklist/{btype}")
 def get_blacklist(btype: str, _=Depends(require_user)):
     aid = pan_mgr.resolve_account_id(None)
-    if btype not in ("channel", "keyword", "file_pattern"):
+    if btype not in _BLACKLIST_TYPES:
         raise HTTPException(404, "未知黑名单类型")
     return [dict(r) for r in db.query(
         "SELECT * FROM blacklist WHERE account_id=? AND type=? ORDER BY id DESC", (aid, btype))]
@@ -213,7 +275,7 @@ def get_blacklist(btype: str, _=Depends(require_user)):
 @router.post("/blacklist/{btype}")
 def add_blacklist(btype: str, body: dict, _=Depends(require_user)):
     aid = pan_mgr.resolve_account_id(None)
-    if btype not in ("channel", "keyword", "file_pattern"):
+    if btype not in _BLACKLIST_TYPES:
         raise HTTPException(404, "未知黑名单类型")
     value = (body.get("value") or "").strip()
     if not value:
@@ -229,9 +291,9 @@ def add_blacklist(btype: str, body: dict, _=Depends(require_user)):
     for line in lines:
         db.execute("INSERT OR IGNORE INTO blacklist(account_id,type,value,note,created_at) VALUES(?,?,?,?,?)",
                    (aid, btype, line[:500], (body.get("note") or "")[:200], time.time()))
-    label = {"keyword": "关键词", "channel": "频道", "file_pattern": "文件名正则"}[btype]
+    label = _BLACKLIST_LABELS[btype]
     filters.invalidate(aid)
-    logstream.info("blacklist", f"添加{label}黑名单: {lines[0][:40]}"
+    logstream.info("blacklist", f"添加{label}: {lines[0][:40]}"
                                 f"{' 等' if len(lines) > 1 else ''}")
     return {"ok": True}
 
@@ -239,7 +301,7 @@ def add_blacklist(btype: str, body: dict, _=Depends(require_user)):
 @router.delete("/blacklist/{btype}/{item_id}")
 def del_blacklist(btype: str, item_id: int, _=Depends(require_user)):
     aid = pan_mgr.resolve_account_id(None)
-    if btype not in ("channel", "keyword", "file_pattern"):
+    if btype not in _BLACKLIST_TYPES:
         raise HTTPException(404, "未知黑名单类型")
     row = db.query("SELECT value FROM blacklist WHERE id=? AND account_id=? AND type=?", (item_id, aid, btype), one=True)
     db.execute("DELETE FROM blacklist WHERE id=? AND account_id=? AND type=?", (item_id, aid, btype))

@@ -38,6 +38,11 @@ def _migrate(conn=None):
     rule_cols = {r["name"] for r in conn.execute("PRAGMA table_info(rules)")}
     if "note" not in rule_cols:
         conn.execute("ALTER TABLE rules ADD COLUMN note TEXT DEFAULT ''")
+    # 规则匹配范围（full 全文 / headline 仅标题首行）与限定频道（JSON 数组，空=全部频道）
+    if "scope" not in rule_cols:
+        conn.execute("ALTER TABLE rules ADD COLUMN scope TEXT NOT NULL DEFAULT 'full'")
+    if "channels" not in rule_cols:
+        conn.execute("ALTER TABLE rules ADD COLUMN channels TEXT NOT NULL DEFAULT ''")
     # 频道级订阅模式开关（旧库无此列，默认全盘转存）
     ccols = {r["name"] for r in conn.execute("PRAGMA table_info(channels)")}
     if "sub_only" not in ccols:
