@@ -171,21 +171,30 @@ class ScanContext:
 
 _JOBS: dict[str, dict] = {}
 _JOBS_LOCK = threading.Lock()
-_ACTIVE_JOB_ID: str | None = None
+# 按账号隔离的活跃扫描槽位：owner(账号 id) -> job_id
+_ACTIVE_JOB_IDS: dict[int, str] = {}
 
 
-def start_job(kind: str, runner) -> dict:
+def _owner_key(account_id: int | None) -> int:
+    """未显式传入账号时归属默认工作区（账号 1），兼容旧调用与单账号场景。"""
+    try:
+        return int(account_id) if account_id else 1
+    except (TypeError, ValueError):
+        return 1
+
+
+def start_job(kind: str, runner, account_id: int | None = None) -> dict:
     """启动一个后台扫描任务。runner 为 async callable(ctx) -> dict。"""
-    global _ACTIVE_JOB_ID
+    owner = _owner_key(account_id)
     cd = client.risk_cooldown_remaining()
     if cd > 0:
         return {"ok": False, "msg": f"115 风控冷却中，请 {cd} 秒后再试"}
-    if transfer_gate.is_exclusive_busy():
-        mode_label = transfer_gate.get_active_mode_label()
+    if transfer_gate.is_exclusive_busy(account_id=owner):
+        mode_label = transfer_gate.get_active_mode_label(account_id=owner)
         return {"ok": False, "msg": f"当前有互斥写任务（{mode_label}）正在执行，写任务优先，"
                                      f"请待整理/转存结束后再扫描"}
     with _JOBS_LOCK:
-        cur = _JOBS.get(_ACTIVE_JOB_ID or "")
+        cur = _JOBS.get(_ACTIVE_JOB_IDS.get(owner, ""))
         if cur and cur["state"] == "running":
             kind_label = {
                 "organize_preview": "目录整理预览",
@@ -204,8 +213,9 @@ def start_job(kind: str, runner) -> dict:
             "ctx": ctx,
             "result": None,
             "error": "",
+            "account_id": owner,
         }
-        _ACTIVE_JOB_ID = job_id
+        _ACTIVE_JOB_IDS[owner] = job_id
         _prune_jobs_locked()
     try:
         loop = asyncio.get_running_loop()
@@ -228,7 +238,6 @@ def _prune_jobs_locked() -> None:
 
 
 def _finish_job(job_id: str, state: str, result: dict | None, error: str = "") -> None:
-    global _ACTIVE_JOB_ID
     with _JOBS_LOCK:
         job = _JOBS.get(job_id)
         if job:
@@ -237,8 +246,9 @@ def _finish_job(job_id: str, state: str, result: dict | None, error: str = "") -
             job["error"] = error
             job["finished_at"] = time.time()
             job["state"] = state
-        if _ACTIVE_JOB_ID == job_id:
-            _ACTIVE_JOB_ID = None
+            owner = job.get("account_id", 1)
+            if _ACTIVE_JOB_IDS.get(owner) == job_id:
+                _ACTIVE_JOB_IDS.pop(owner, None)
 
 
 async def _run_job(job_id: str, runner, ctx: ScanContext) -> None:
@@ -280,10 +290,12 @@ def _run_job_sync(job_id: str, runner, ctx: ScanContext) -> None:
                     error=str(e)[:500])
 
 
-def job_status(job_id: str) -> dict:
+def job_status(job_id: str, account_id: int | None = None) -> dict:
+    owner = _owner_key(account_id)
     with _JOBS_LOCK:
         job = _JOBS.get(str(job_id or ""))
-    if not job:
+    # 归属校验：非本工作区发起的任务一律按「不存在」处理，避免跨账号读取扫描结果/取消任务
+    if not job or job.get("account_id", 1) != owner:
         return {"ok": False, "msg": "扫描任务不存在或已过期，请重新发起"}
     ctx: ScanContext = job["ctx"]
     out = {"ok": True, "job_id": job["job_id"], "kind": job["kind"], "state": job["state"]}
@@ -295,10 +307,11 @@ def job_status(job_id: str) -> dict:
     return out
 
 
-def cancel_job(job_id: str) -> dict:
+def cancel_job(job_id: str, account_id: int | None = None) -> dict:
+    owner = _owner_key(account_id)
     with _JOBS_LOCK:
         job = _JOBS.get(str(job_id or ""))
-    if not job:
+    if not job or job.get("account_id", 1) != owner:
         return {"ok": False, "msg": "扫描任务不存在或已过期"}
     if job["state"] != "running":
         return {"ok": True, "msg": "扫描任务已结束"}

@@ -584,6 +584,9 @@ def restore_db_snapshot(
                     if new_dir != mt["local_meta_dir"]:
                         _db()._conn.execute("UPDATE media_tasks SET local_meta_dir=? WHERE id=?", (new_dir, mt["id"]))
 
+            # 注意：恢复备份只覆盖数据库记录，不会删除本机已有的本地元数据目录。
+            # 若备份中缺少某些已完成刮削任务，本机遗留的旧元数据目录不会被自动清理；
+            # 如需清理，可在恢复后对相关刮削规则执行一次对账/重新刮削，由 meta_gc 自动回收孤儿目录。
             _db()._conn.commit()
             counts = _collect_conn_counts(_db()._conn)
         # 锁外补发迁移告警日志（锁内写日志经 db.execute 会重入 _lock 导致死锁）

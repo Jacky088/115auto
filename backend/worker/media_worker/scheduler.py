@@ -103,6 +103,9 @@ _last_media_fixed_trigger_minute = ""
 _pending_scheduled_organize = False
 _scheduled_ready_at = 0.0
 
+# 事件驱动自动增量刮削的内存态防抖队列（仅进程内保存，不落库）：
+# 进程重启后未触发的防抖事件会丢失，由定时整理/手动刮削/下次转存入库兜底补齐；
+# 重启恢复时不应把这里当作可靠任务队列使用。
 _AUTO_SCRAPE_LOCK = threading.Lock()
 _auto_scrape_first_at: float = 0.0
 _auto_scrape_deadline: float = 0.0
@@ -111,8 +114,12 @@ _auto_scrape_paths_by_account: dict[int, set[str]] = {}
 _auto_scrape_accounts: set[int] = set()
 
 
-def notify_new_media_for_scrape(target_path: str = "", old_replaced_file_id: str = "", account_id: int | None = None):
-    """转存、洗版、云下载或目录整理产生新影片后唤醒防抖自动刮削，并顺手清理被洗版淘汰的旧元数据。"""
+def notify_new_media_for_scrape(target_path: str | list[str] | set[str] = "", old_replaced_file_id: str = "",
+                                account_id: int | None = None):
+    """转存、洗版、云下载或目录整理产生新影片后唤醒防抖自动刮削，并顺手清理被洗版淘汰的旧元数据。
+
+    target_path 可为单个路径或路径集合（如整理落盘后的多个目标目录），用于把增量刮削限定到命中规则的目录。
+    """
     from ...pan115 import manager as _pan_mgr
     aid = _pan_mgr.resolve_account_id(account_id)
     if old_replaced_file_id:
@@ -125,14 +132,16 @@ def notify_new_media_for_scrape(target_path: str = "", old_replaced_file_id: str
         return
     global _auto_scrape_first_at, _auto_scrape_deadline
     now = time.monotonic()
-    tp = str(target_path or "").strip().rstrip("/")
+    raw_paths = target_path if isinstance(target_path, (list, set, tuple)) else [target_path]
+    tps = [str(x or "").strip().rstrip("/") for x in raw_paths]
+    tps = [x for x in tps if x]
     with _AUTO_SCRAPE_LOCK:
         if _auto_scrape_first_at <= 0.0:
             _auto_scrape_first_at = now
         _auto_scrape_deadline = min(_auto_scrape_first_at + 300.0, now + 45.0)
         _auto_scrape_accounts.add(aid)
-        if tp:
-            _auto_scrape_paths_by_account.setdefault(aid, set()).add(tp)
+        if tps:
+            _auto_scrape_paths_by_account.setdefault(aid, set()).update(tps)
 
 
 def _match_scrape_rule_ids(paths: set[str], account_id: int | None = None) -> list[int] | None:
@@ -177,7 +186,11 @@ async def media_organize_loop():
     while True:
         try:
             await asyncio.sleep(15)
-            transfer_gate.check_exclusive_watchdog()
+            # 看门狗按启用账户逐一巡检，避免多工作区时只复位默认账号而其他账号长期卡死
+            wd_accs = await asyncio.to_thread(db.list_accounts, True)
+            wd_aids = [int(a["id"]) for a in wd_accs] if wd_accs else [1]
+            for wd_aid in (wd_aids or [1]):
+                transfer_gate.check_exclusive_watchdog(account_id=wd_aid)
             if not is_system_running():
                 continue
 

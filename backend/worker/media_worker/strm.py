@@ -27,6 +27,17 @@ def _redact_api_key(text: str) -> str:
     return re.sub(r"(api_key=)[^&\s\"']+", r"\1***", str(text or ""), flags=re.I)
 
 
+def _prune_strm_logs(account_id: int) -> None:
+    try:
+        db.execute(
+            "DELETE FROM media_strm_logs WHERE account_id=? AND id NOT IN "
+            "(SELECT id FROM media_strm_logs WHERE account_id=? ORDER BY id DESC LIMIT 2000)",
+            (account_id, account_id),
+        )
+    except Exception:
+        pass
+
+
 def record_strm_log(
     action: str,
     title: str = "",
@@ -35,8 +46,13 @@ def record_strm_log(
     emby_status: str = "",
     detail: str = "",
     account_id: int | None = None,
+    prune: bool = True,
 ) -> None:
-    """写入 STRM 生成/重建/替换/清理审计账本，并自动滚动保留最近 2000 条。"""
+    """写入 STRM 生成/重建/替换/清理审计账本，并自动滚动保留最近 2000 条。
+
+    批量写入（如 write_strm_files 逐文件写账本）可传 prune=False，循环结束后统一调用
+    _prune_strm_logs 裁剪一次，避免每个文件都执行一次 DELETE 子查询。
+    """
     aid = _pan_mgr.resolve_account_id(account_id)
     try:
         db.execute(
@@ -53,11 +69,8 @@ def record_strm_log(
                 time.time(),
             ),
         )
-        db.execute(
-            "DELETE FROM media_strm_logs WHERE account_id=? AND id NOT IN "
-            "(SELECT id FROM media_strm_logs WHERE account_id=? ORDER BY id DESC LIMIT 2000)",
-            (aid, aid),
-        )
+        if prune:
+            _prune_strm_logs(aid)
     except Exception:
         pass
 
@@ -176,6 +189,7 @@ def write_strm_files(
 
     meta_dir.mkdir(parents=True, exist_ok=True)
     meta_root_resolved = meta_dir.resolve()
+    aid = _pan_mgr.resolve_account_id(settings.get("account_id"))
     written: list[str] = []
     for item in placed_items or []:
         dest_path = str(item.get("dest_path") or "").strip().rstrip("/")
@@ -205,8 +219,11 @@ def write_strm_files(
             pass
         strm_path.write_text(content, encoding="utf-8")
         written.append(str(strm_path))
-        record_strm_log(action, meta_dir.name, str(strm_path), url, detail=dest_name)
+        log_title = str(item.get("title") or "").strip() or meta_dir.name
+        record_strm_log(action, log_title, str(strm_path), url, detail=dest_name,
+                        account_id=aid, prune=False)
     if written:
+        _prune_strm_logs(aid)
         logstream.info("strm", f"🎞 已写入 {len(written)} 个 .strm 文件：{meta_dir.name}")
     return written
 
@@ -317,6 +334,7 @@ def rebuild_all_strm(settings: dict, progress_cb=None, cancel_cb=None, account_i
                 "dest_name": clean_name,
                 "season": sn,
                 "ep_stem": os.path.splitext(clean_name)[0],
+                "title": str(row.get("selected_title") or ""),
             }]
 
         written = write_strm_files(meta_dir, kind, placed, local_settings, action="rebuild")
@@ -489,9 +507,10 @@ def notify_emby_refresh(settings: dict) -> dict:
     if not emby_url or not api_key:
         return {"ok": False, "skipped": True, "msg": "未配置 Emby 地址或 API Key"}
     try:
+        # 优先使用请求头传递 API Key，避免出现在 URL/访问日志/代理日志中
         resp = httpx.post(
             f"{emby_url}/emby/Library/Refresh",
-            params={"api_key": api_key},
+            headers={"X-Emby-Token": api_key},
             timeout=8.0,
         )
         if resp.status_code in (200, 204):
@@ -506,9 +525,27 @@ def notify_emby_refresh(settings: dict) -> dict:
         return {"ok": False, "msg": safe_err}
 
 
-def _find_sample_strm(meta_root: Path) -> Path | None:
+def _find_sample_strm(meta_root: Path, account_id: int | None = None) -> Path | None:
     if not meta_root.exists():
         return None
+    # 优先取最近一次生成/重建的 .strm 审计记录（O(1)），避免大元数据目录每次自检都全量 rglob
+    try:
+        aid = _pan_mgr.resolve_account_id(account_id)
+        rows = db.query(
+            "SELECT strm_path FROM media_strm_logs WHERE account_id=? AND strm_path != '' "
+            "ORDER BY id DESC LIMIT 40",
+            (aid,),
+        )
+        root_res = meta_root.resolve()
+        for r in rows:
+            raw = str(r["strm_path"] or "").strip()
+            if not raw:
+                continue
+            p = Path(raw).resolve()
+            if p.suffix.lower() == ".strm" and p.is_relative_to(root_res) and p.is_file():
+                return p
+    except Exception:
+        pass
     for p in meta_root.rglob("*.strm"):
         if p.is_file():
             return p
@@ -519,7 +556,7 @@ def check_strm_pipeline(settings: dict) -> dict:
     """四步自检：本地 STRM、OpenList 内网直链、OpenList 302 重定向、Emby 插件与流接口。"""
     steps: list[dict] = []
     meta_root = _resolve_meta_base(str(settings.get("media_local_meta_dir") or "").strip())
-    sample_file = _find_sample_strm(meta_root)
+    sample_file = _find_sample_strm(meta_root, settings.get("account_id"))
     sample_url = ""
 
     if sample_file:
@@ -620,7 +657,8 @@ def check_strm_pipeline(settings: dict) -> dict:
     else:
         try:
             with httpx.Client(timeout=8.0, follow_redirects=False) as client:
-                rp = client.get(f"{emby_url}/emby/Plugins", params={"api_key": emby_key})
+                emby_headers = {"X-Emby-Token": emby_key}
+                rp = client.get(f"{emby_url}/emby/Plugins", headers=emby_headers)
                 if rp.status_code != 200:
                     steps.append({
                         "key": "emby_302",
@@ -637,7 +675,8 @@ def check_strm_pipeline(settings: dict) -> dict:
                     ]
                     ri = client.get(
                         f"{emby_url}/emby/Items",
-                        params={"Recursive": "true", "IncludeItemTypes": "Movie,Episode", "Fields": "Path", "Limit": "20", "api_key": emby_key},
+                        params={"Recursive": "true", "IncludeItemTypes": "Movie,Episode", "Fields": "Path", "Limit": "20"},
+                        headers=emby_headers,
                     )
                     strm_item = None
                     if ri.status_code == 200:
@@ -650,7 +689,8 @@ def check_strm_pipeline(settings: dict) -> dict:
                     if strm_item and strm_item.get("Id"):
                         rs = client.head(
                             f"{emby_url}/emby/Videos/{strm_item['Id']}/stream",
-                            params={"Static": "true", "api_key": emby_key},
+                            params={"Static": "true"},
+                            headers=emby_headers,
                         )
                         if rs.status_code in (301, 302, 303, 307, 308):
                             stream_302_ok = True

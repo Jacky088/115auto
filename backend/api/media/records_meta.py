@@ -40,11 +40,16 @@ async def undo_records(body: UndoIn):
     return res
 
 
-def _resolve_task_meta_dir(task_id: int) -> Path:
+def _resolve_task_meta_dir(task_id: int, account_id: int | None = None) -> Path:
+    from ...pan115 import manager as _pan_mgr
     row = db.query("SELECT local_meta_dir, account_id FROM media_tasks WHERE id=?", (int(task_id),), one=True)
     if not row or not row["local_meta_dir"]:
         raise HTTPException(404, "该任务尚无本地生成的元数据目录")
     task_aid = int(row["account_id"] or 1)
+    cur_aid = _pan_mgr.resolve_account_id(account_id)
+    # 归属校验：只能查看/读取本工作区任务的本地元数据，跨账号一律按「不存在」处理
+    if task_aid != cur_aid:
+        raise HTTPException(404, "该任务尚无本地生成的元数据目录")
     custom_root = str(db.get_account_setting(task_aid, "media_local_meta_dir", "") or "").strip()
     if custom_root:
         base = Path(custom_root).expanduser().resolve()

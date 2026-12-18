@@ -21,12 +21,22 @@ def stage_task_selection(
     cand_idx: int | None = None,
     manual_cand: dict | None = None,
     source: str = "web",
+    account_id: int | None = None,
 ) -> dict:
-    """网页端原子『暂存候选』操作（只记录选定候选为 `staged`，绝不提交或动 115）。"""
+    """网页端原子『暂存候选』操作（只记录选定候选为 `staged`，绝不提交或动 115）。
+
+    传入 account_id 时校验任务归属，跨工作区按「任务不存在」处理（TG 回调等无上下文入口使用）。
+    """
     now = time.time()
 
     with db.transaction() as conn:
-        row = conn.execute("SELECT * FROM media_tasks WHERE id=?", (int(task_id),)).fetchone()
+        if account_id is not None:
+            row = conn.execute(
+                "SELECT * FROM media_tasks WHERE id=? AND account_id=?",
+                (int(task_id), int(account_id)),
+            ).fetchone()
+        else:
+            row = conn.execute("SELECT * FROM media_tasks WHERE id=?", (int(task_id),)).fetchone()
         if not row:
             return {"ok": False, "code": "not_found", "msg": "该任务已不存在"}
         r = dict(row)
@@ -73,11 +83,17 @@ def stage_task_selection(
     return {"ok": True, "code": "staged", "msg": f"已暂存：{updated['selected_title']}（等待提交队列）", "task": updated}
 
 
-def unstage_task_selection(task_id: int, source: str = "web") -> dict:
+def unstage_task_selection(task_id: int, source: str = "web", account_id: int | None = None) -> dict:
     """撤销暂存：从 `staged` 安全回退到 `need_confirm`。"""
     now = time.time()
     with db.transaction() as conn:
-        row = conn.execute("SELECT * FROM media_tasks WHERE id=?", (int(task_id),)).fetchone()
+        if account_id is not None:
+            row = conn.execute(
+                "SELECT * FROM media_tasks WHERE id=? AND account_id=?",
+                (int(task_id), int(account_id)),
+            ).fetchone()
+        else:
+            row = conn.execute("SELECT * FROM media_tasks WHERE id=?", (int(task_id),)).fetchone()
         if not row:
             return {"ok": False, "code": "not_found", "msg": "该任务已不存在"}
         r = dict(row)
@@ -93,11 +109,17 @@ def unstage_task_selection(task_id: int, source: str = "web") -> dict:
     return {"ok": True, "code": "need_confirm", "msg": "已撤销暂存，恢复待确认", "task": updated}
 
 
-def ignore_task(task_id: int, source: str = "web") -> dict:
+def ignore_task(task_id: int, source: str = "web", account_id: int | None = None) -> dict:
     """将待确认或已暂存条目置为 `ignored`。"""
     now = time.time()
     with db.transaction() as conn:
-        row = conn.execute("SELECT * FROM media_tasks WHERE id=?", (int(task_id),)).fetchone()
+        if account_id is not None:
+            row = conn.execute(
+                "SELECT * FROM media_tasks WHERE id=? AND account_id=?",
+                (int(task_id), int(account_id)),
+            ).fetchone()
+        else:
+            row = conn.execute("SELECT * FROM media_tasks WHERE id=?", (int(task_id),)).fetchone()
         if not row:
             return {"ok": False, "code": "not_found", "msg": "该任务已不存在"}
         r = dict(row)

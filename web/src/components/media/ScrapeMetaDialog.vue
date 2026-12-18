@@ -11,8 +11,8 @@
         存储位置：<code>{{ data.meta_dir }}</code>
       </div>
       <div v-if="data.has_poster || data.has_fanart" class="meta-imgs mb12">
-        <img v-if="data.has_poster" :src="`/api/media/poster/local?task_id=${taskId}&file=poster.jpg`" class="meta-poster" />
-        <img v-if="data.has_fanart" :src="`/api/media/poster/local?task_id=${taskId}&file=fanart.jpg`" class="meta-fanart" />
+        <img v-if="data.has_poster" :src="`/api/media/poster/local?task_id=${taskId}&file=poster.jpg&${aidQuery}`" class="meta-poster" />
+        <img v-if="data.has_fanart" :src="`/api/media/poster/local?task_id=${taskId}&file=fanart.jpg&${aidQuery}`" class="meta-fanart" />
       </div>
       <el-collapse v-if="data.strms && data.strms.length" class="mb12">
         <el-collapse-item :title="`STRM 直链文件（${data.strms.length} 个）`">
@@ -32,10 +32,17 @@
 </template>
 
 <script setup>
+import { computed } from 'vue'
+import { useAccountStore } from '../../composables/accountStore'
+
 defineProps({
   modelValue: Boolean,
   taskId: { type: Number, default: 0 },
   data: { type: Object, default: null },
 })
 defineEmits(['update:modelValue'])
+
+// <img> 请求无法携带 X-Account-Id 请求头，通过查询参数 account_id 让后端按当前工作区校验归属
+const { currentAccountId } = useAccountStore()
+const aidQuery = computed(() => `account_id=${Number(currentAccountId.value || 1)}`)
 </script>

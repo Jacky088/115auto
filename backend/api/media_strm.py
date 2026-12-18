@@ -159,6 +159,11 @@ def save_emby_key(body: EmbyKeyIn):
         url = str(body.media_emby_url or "").strip().rstrip("/")
         if url and not _valid_http_url(url):
             raise HTTPException(400, "Emby 服务地址须为有效的 http:// 或 https:// 地址")
+        if url:
+            try:
+                _validate_safe_http_url(url, "Emby 服务地址", allow_loopback=True)
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
         db.set_account_setting(aid, "media_emby_url", url)
     db.set_account_setting(aid, "media_emby_api_key", key)
     return {"ok": True, "media_emby_api_key_configured": True}

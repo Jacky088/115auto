@@ -18,12 +18,16 @@ _last_action_at: dict[str, float] = {}
 
 
 def _check_throttle(key: str, min_interval: float = 5.0) -> None:
+    """按工作区隔离的操作节流：同一账号重复点击会被限流，不同账号互不影响。"""
+    from ...pan115 import manager as _pan_mgr
+    aid = _pan_mgr.resolve_account_id(None)
+    throttle_key = f"{key}:{aid}"
     now = time.monotonic()
     with _throttle_lock:
-        prev = _last_action_at.get(key, 0.0)
+        prev = _last_action_at.get(throttle_key, 0.0)
         if now - prev < min_interval:
             raise HTTPException(429, "操作过于频繁，请稍后再试")
-        _last_action_at[key] = now
+        _last_action_at[throttle_key] = now
 
 
 class OpenListConfigIn(BaseModel):

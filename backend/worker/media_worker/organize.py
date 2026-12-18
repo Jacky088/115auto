@@ -160,14 +160,16 @@ async def _execute_organize_inner(
 
     try:
         async with lock:
-            transfer_gate.clear_cancel()
-            transfer_gate.set_media_progress({"mode": "organize", "phase": "draining", "current": 0, "total": 0, "label": "等待转存队列消化"})
-            drained = await transfer_gate.prepare_and_drain_transfers(mode="organize")
+            transfer_gate.clear_cancel(account_id=aid)
+            transfer_gate.set_media_progress({"mode": "organize", "phase": "draining", "current": 0, "total": 0, "label": "等待转存队列消化"}, account_id=aid)
+            drained = await transfer_gate.prepare_and_drain_transfers(mode="organize", account_id=aid)
             if drained is False:
                 raise MediaCancelled("排空阶段收到中断或停止信号，目录整理安全中止")
             _check_not_cancelled()
 
-            transfer_gate.set_media_progress({"mode": "organize", "phase": "scanning", "current": 0, "total": 0, "label": "正在扫描待整理目录"})
+            transfer_gate.set_media_progress({"mode": "organize", "phase": "scanning", "current": 0, "total": 0, "label": "正在扫描待整理目录"}, account_id=aid)
+            # 正式执行始终以 ctx=None 做一次实时全量遍历（不走索引/预算截断），确保不漏整理任何文件；
+            # 索引仅用于预览加速，执行阶段不能透传预览预算，否则部分结果会被当成完整清单落盘。
             rules, items = await _mw().client.run_pan_thread(
                 _mw()._scan_rules_sync, rule_ids, "organize_enabled", settings, False, organize_scan_stats)
             if include_ids is not None:
@@ -201,7 +203,7 @@ async def _execute_organize_inner(
                     transfer_gate.set_media_progress({
                         "mode": "organize", "phase": "running",
                         "current": idx, "total": total, "label": f"正在整理: {it['orig_name']}",
-                    })
+                    }, account_id=aid)
 
                     now = time.time()
                     tid = await asyncio.to_thread(
@@ -299,6 +301,7 @@ async def _execute_organize_inner(
                 now = time.time()
                 for r in rules:
                     rid_i = int(r["id"])
+                    # 勾选指定文件整理（include_ids）时，未涉及的规则不改写 last_count，避免误导「上次整理 0 条」
                     if include_ids and rid_i not in rule_counts:
                         continue
                     await asyncio.to_thread(
@@ -311,7 +314,15 @@ async def _execute_organize_inner(
                 logstream.info("organize", f"✅ 目录整理完成：成功 {done_cnt}，跳过 {skip_cnt}，失败 {fail_cnt}")
                 if done_cnt > 0:
                     try:
-                        _mw().notify_new_media_for_scrape()
+                        dest_dirs = sorted({
+                            str(d.get("dest_path") or "").strip().rstrip("/")
+                            for d in done_items
+                            if str(d.get("dest_path") or "").strip().rstrip("/")
+                        })
+                        if dest_dirs:
+                            _mw().notify_new_media_for_scrape(dest_dirs, account_id=aid)
+                        else:
+                            _mw().notify_new_media_for_scrape(account_id=aid)
                     except Exception:
                         pass
                 result_payload = {
@@ -341,10 +352,13 @@ async def _execute_organize_inner(
         logstream.error("organize", f"目录整理异常: {logstream.exc(e)}")
         result_payload = {"ok": False, "msg": str(e), "batch_id": batch_id}
     finally:
+        # 清理本账号任务引用（ops.py 以 organize:{aid} 登记），并兼容旧的单账号键
+        if _mw()._ACTIVE_TASK_REF.get(f"organize:{aid}") is asyncio.current_task():
+            _mw()._ACTIVE_TASK_REF[f"organize:{aid}"] = None
         if _mw()._ACTIVE_TASK_REF.get("organize") is asyncio.current_task():
             _mw()._ACTIVE_TASK_REF["organize"] = None
-        transfer_gate.clear_cancel()
-        transfer_gate.resume_all()
+        transfer_gate.clear_cancel(account_id=aid)
+        transfer_gate.resume_all(account_id=aid)
 
     elapsed_sec = int(round(time.monotonic() - started_at))
     all_groups = aggregate_media_groups(done_items)

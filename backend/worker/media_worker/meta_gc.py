@@ -84,10 +84,12 @@ def _remove_task_meta_files(
 
     # 2. 若旧目录与新目录不同，且已无任何有效任务引用该旧目录，则整目录清理
     if not new_resolved or new_resolved != old_dir:
+        # 引用计数按任务所属工作区过滤，避免其他账号恰好同路径元数据目录时互相影响
+        ref_aid = int(task_row.get("account_id") or 1)
         ref = db.query(
-            "SELECT count(*) c FROM media_tasks WHERE id!=? AND local_meta_dir=? "
+            "SELECT count(*) c FROM media_tasks WHERE id!=? AND account_id=? AND local_meta_dir=? "
             "AND status IN ('done','queued','running','staged')",
-            (int(task_row["id"]), old_dir_raw),
+            (int(task_row["id"]), ref_aid, old_dir_raw),
             one=True,
         )
         if not ref or int(ref["c"] or 0) == 0:
@@ -112,6 +114,7 @@ def cleanup_replaced_media_task(
     rows = [
         dict(r)
         for r in db.query(
+            # 115 file_id 全局唯一，这里按 file_id 跨任务匹配即可定位被替换的旧任务
             "SELECT * FROM media_tasks WHERE task_kind='scrape' AND status='done' AND file_id=?",
             (fid,),
         )

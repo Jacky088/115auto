@@ -432,7 +432,8 @@ async def preview_auto_move_start(body: dict | None = None, _=Depends(require_us
     if guard:
         return guard
     res = scan_index.start_job(
-        "auto_move_preview", lambda ctx: jobs.preview_auto_move(rule_ids, ctx, account_id=aid))
+        "auto_move_preview", lambda ctx: jobs.preview_auto_move(rule_ids, ctx, account_id=aid),
+        account_id=aid)
     if not res.get("ok"):
         raise HTTPException(409, res.get("msg") or "扫描任务发起失败")
     return res
@@ -440,12 +441,14 @@ async def preview_auto_move_start(body: dict | None = None, _=Depends(require_us
 
 @router.get("/auto-move/preview/status")
 async def preview_auto_move_status(job_id: str, _=Depends(require_user)):
-    return scan_index.job_status(job_id)
+    aid = pan_mgr.resolve_account_id(None)
+    return scan_index.job_status(job_id, account_id=aid)
 
 
 @router.post("/auto-move/preview/cancel")
 async def preview_auto_move_cancel(body: dict | None = None, _=Depends(require_user)):
-    return scan_index.cancel_job(str((body or {}).get("job_id") or ""))
+    aid = pan_mgr.resolve_account_id(None)
+    return scan_index.cancel_job(str((body or {}).get("job_id") or ""), account_id=aid)
 
 
 @router.get("/auto-move/records")

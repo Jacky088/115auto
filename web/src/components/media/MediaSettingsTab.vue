@@ -457,6 +457,8 @@ const isValidHttpUrl = (val) => {
   }
 }
 
+// 前端仅做明显不合规地址的快速拦截；真正的 SSRF 校验（含 DNS 解析结果检查）以后端
+// backend/core/url_safety.py::validate_outbound_http_url 为准，两处规则需保持同步。
 const isMetadataOrUnspecifiedHost = (val) => {
   try {
     const h = new URL(String(val || '').trim()).hostname.replace(/^\[|\]$/g, '').toLowerCase()

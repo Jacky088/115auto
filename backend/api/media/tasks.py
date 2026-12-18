@@ -21,6 +21,10 @@ _TASK_STATUS_ZH = {
     "ignored": "已忽略", "queued": "排队中", "running": "执行中",
 }
 
+# TMDB 手动搜索节流（进程内）：防止高频刷接口触发 TMDB 限流
+_last_tmdb_search_at: float = 0.0
+_TMDB_SEARCH_MIN_INTERVAL = 0.6
+
 
 def _resolve_aid() -> int:
     from ...pan115 import manager as _pan_mgr
@@ -40,7 +44,20 @@ def _owned_task(task_id: int) -> dict:
 
 
 @router.get("/tasks")
-def list_tasks(status: str = "all", task_kind: str = "all", limit: int = 120):
+def list_tasks(
+    status: str = "all",
+    task_kind: str = "all",
+    limit: int = 120,
+    offset: int = 0,
+    page: int = 0,
+    page_size: int = 0,
+    summary: bool = False,
+):
+    """任务列表。
+
+    默认返回完整任务数组（兼容现有前端）；可选 page/page_size 分页、offset 偏移，
+    以及 summary=true 仅返回轻量字段（省略 parsed / candidates 大 JSON）降低传输体积。
+    """
     from ...pan115 import manager as _pan_mgr
     aid = _pan_mgr.resolve_account_id(None)
     where = ["account_id=?"]
@@ -57,12 +74,22 @@ def list_tasks(status: str = "all", task_kind: str = "all", limit: int = 120):
         params.append(status)
 
     lim = max(1, min(500, int(limit or 120)))
-    sql = f"SELECT * FROM media_tasks WHERE {' AND '.join(where)} ORDER BY CASE status WHEN 'staged' THEN 0 WHEN 'need_confirm' THEN 1 WHEN 'queued' THEN 2 WHEN 'running' THEN 3 ELSE 4 END, id DESC LIMIT ?"
-    params.append(lim)
+    off = max(0, int(offset or 0))
+    if int(page or 0) > 0:
+        ps = max(1, min(200, int(page_size or lim or 50)))
+        lim = ps
+        off = (int(page) - 1) * ps
+    sql = f"SELECT * FROM media_tasks WHERE {' AND '.join(where)} ORDER BY CASE status WHEN 'staged' THEN 0 WHEN 'need_confirm' THEN 1 WHEN 'queued' THEN 2 WHEN 'running' THEN 3 ELSE 4 END, id DESC LIMIT ? OFFSET ?"
+    params.extend([lim, off])
     rows = db.query(sql, tuple(params))
     out = []
     for row in rows:
         d = dict(row)
+        if summary:
+            d.pop("parsed_json", None)
+            d.pop("candidates_json", None)
+            out.append(d)
+            continue
         try:
             d["parsed"] = json.loads(d.pop("parsed_json", "{}") or "{}")
         except Exception:
@@ -145,7 +172,7 @@ async def retry_task(task_id: int):
         )
         if not changed:
             raise HTTPException(409, "任务状态已变化，请刷新后重试")
-        media_worker.schedule_commit_runner_if_idle()
+        media_worker.schedule_commit_runner_if_idle(account_id=int(r.get("account_id") or _resolve_aid()))
         return {"ok": True, "msg": f"任务 #{task_id} 已重新加入提交队列"}
     cands = json.loads(r.get("candidates_json") or "[]")
     if cands:
@@ -262,12 +289,13 @@ async def commit_tasks(body: CommitIn | None = None):
     if not res["ok"]:
         code = 409 if res.get("code") == "mutex_busy" else 400
         raise HTTPException(code, res["msg"])
-    media_worker.schedule_commit_runner_if_idle()
+    media_worker.schedule_commit_runner_if_idle(account_id=_resolve_aid())
     return res
 
 
 @router.delete("/tasks/clear")
 def clear_finished_tasks(scope: str = "finished"):
+    """清理本工作区刮削任务历史记录（仅 task_kind='scrape'，不影响目录整理任务账本）。"""
     aid = _resolve_aid()
     if scope == "failed":
         n = db.execute(
@@ -276,12 +304,12 @@ def clear_finished_tasks(scope: str = "finished"):
         )
     elif scope == "all_history":
         n = db.execute(
-            "DELETE FROM media_tasks WHERE account_id=? AND status IN ('done','skipped','failed','ignored')",
+            "DELETE FROM media_tasks WHERE account_id=? AND task_kind='scrape' AND status IN ('done','skipped','failed','ignored')",
             (aid,),
         )
     else:
         n = db.execute(
-            "DELETE FROM media_tasks WHERE account_id=? AND status IN ('done','skipped','ignored')",
+            "DELETE FROM media_tasks WHERE account_id=? AND task_kind='scrape' AND status IN ('done','skipped','ignored')",
             (aid,),
         )
     return {"ok": True, "deleted": n}
@@ -289,9 +317,14 @@ def clear_finished_tasks(scope: str = "finished"):
 
 @router.get("/tmdb/search")
 async def search_tmdb_manual(q: str, kind: str = "multi", year: str = ""):
-    kw = (q or "").strip()
+    global _last_tmdb_search_at
+    kw = (q or "").strip()[:100]
     if not kw:
         return []
+    now = time.monotonic()
+    if now - _last_tmdb_search_at < _TMDB_SEARCH_MIN_INTERVAL:
+        raise HTTPException(429, "搜索过于频繁，请稍后再试")
+    _last_tmdb_search_at = now
     api_key = str(await asyncio.to_thread(db.get_setting, "tmdb_api_key", "") or "").strip()
     if not api_key:
         raise HTTPException(400, "未配置 TMDB API Key")

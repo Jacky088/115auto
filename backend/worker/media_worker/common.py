@@ -81,6 +81,48 @@ _ACCOUNT_MEDIA_KEYS = frozenset({
 })
 
 
+def _parse_setting_raw(raw):
+    try:
+        return json.loads(raw)
+    except Exception:
+        return raw
+
+
+def _batch_read_settings(aid: int, keys: tuple[str, ...], defaults: dict | None = None) -> dict:
+    """批量读取全局/账号设置（2 次 IN 查询替代 40+ 次逐键查询），语义与 get_setting/get_account_setting 一致。"""
+    from ...db.accounts import INHERIT_GLOBAL_SETTING_KEYS
+    out: dict = {}
+    all_keys = list(dict.fromkeys(keys))
+    account_keys = [k for k in all_keys if k in _ACCOUNT_MEDIA_KEYS]
+    inherit_keys = [k for k in account_keys if k in INHERIT_GLOBAL_SETTING_KEYS]
+    global_keys = list(dict.fromkeys([k for k in all_keys if k not in _ACCOUNT_MEDIA_KEYS] + inherit_keys))
+    global_map: dict = {}
+    if global_keys:
+        ph = ",".join("?" for _ in global_keys)
+        for r in db.query(f"SELECT key, value FROM settings WHERE key IN ({ph})", tuple(global_keys)):
+            global_map[str(r["key"])] = _parse_setting_raw(r["value"])
+    account_map: dict = {}
+    if account_keys:
+        ph = ",".join("?" for _ in account_keys)
+        for r in db.query(
+            f"SELECT key, value FROM account_settings WHERE account_id=? AND key IN ({ph})",
+            (aid, *account_keys),
+        ):
+            account_map[str(r["key"])] = _parse_setting_raw(r["value"])
+    for k in all_keys:
+        default = defaults[k] if (defaults and k in defaults) else db.DEFAULT_SETTINGS.get(k)
+        if k in _ACCOUNT_MEDIA_KEYS:
+            if k in account_map:
+                out[k] = account_map[k]
+            elif k in INHERIT_GLOBAL_SETTING_KEYS and k in global_map:
+                out[k] = global_map[k]
+            else:
+                out[k] = default
+        else:
+            out[k] = global_map[k] if k in global_map else default
+    return out
+
+
 def get_media_settings(account_id: int | None = None) -> dict:
     """读取整理刮削相关全部设置项（STRM 挂载前缀/本地路径等按 account_id 隔离）。"""
     aid = _pan_mgr.resolve_account_id(account_id)
@@ -129,12 +171,7 @@ def get_media_settings(account_id: int | None = None) -> dict:
         "media_organize_fixed_times",
         "wash_archive_dir",
     )
-    out = {}
-    for k in keys:
-        if k in _ACCOUNT_MEDIA_KEYS:
-            out[k] = db.get_account_setting(aid, k, db.DEFAULT_SETTINGS.get(k))
-        else:
-            out[k] = db.get_setting(k, db.DEFAULT_SETTINGS.get(k))
+    out = _batch_read_settings(aid, keys)
     # 多账户默认本地元数据/STRM 目录隔离：1 号账户沿用原 MEDIA_META_DIR，其余账户自动隔离到 acc_{id}
     if aid > 1 and not str(out.get("media_local_meta_dir") or "").strip():
         out["media_local_meta_dir"] = str((Path(config.MEDIA_META_DIR) / f"acc_{aid}").resolve())
@@ -148,11 +185,22 @@ def get_media_settings(account_id: int | None = None) -> dict:
     elif not isinstance(ft_raw, list):
         out["media_organize_fixed_times"] = ["06:00", "12:00", "18:00"]
     # 透出全局 115 防风控只读摘要，供「整理刮削 → 策略与设置」展示与冲突校验
-    out["risk_schedule_enabled"] = bool(db.get_setting("schedule_enabled", False))
-    out["risk_schedule_start"] = str(db.get_setting("schedule_start", "22:00") or "22:00")
-    out["risk_schedule_end"] = str(db.get_setting("schedule_end", "08:00") or "08:00")
-    out["risk_jitter_min"] = int(db.get_setting("schedule_jitter_min", 0) or 0)
-    out["risk_batch_rest_enabled"] = bool(db.get_setting("batch_rest_enabled", True))
+    risk = _batch_read_settings(
+        aid,
+        ("schedule_enabled", "schedule_start", "schedule_end", "schedule_jitter_min", "batch_rest_enabled"),
+        defaults={
+            "schedule_enabled": False,
+            "schedule_start": "22:00",
+            "schedule_end": "08:00",
+            "schedule_jitter_min": 0,
+            "batch_rest_enabled": True,
+        },
+    )
+    out["risk_schedule_enabled"] = bool(risk.get("schedule_enabled", False))
+    out["risk_schedule_start"] = str(risk.get("schedule_start", "22:00") or "22:00")
+    out["risk_schedule_end"] = str(risk.get("schedule_end", "08:00") or "08:00")
+    out["risk_jitter_min"] = int(risk.get("schedule_jitter_min", 0) or 0)
+    out["risk_batch_rest_enabled"] = bool(risk.get("batch_rest_enabled", True))
     return out
 
 
@@ -220,12 +268,44 @@ async def _interruptible_batch_rest(
         await asyncio.sleep(min(0.4, max(0.05, end - time.monotonic())))
 
 
+_HINTS_CACHE: dict[int, tuple[tuple, float, dict[str, dict]]] = {}
+_HINTS_CACHE_TTL = 60.0
+
+
+def _hints_signature(aid: int) -> tuple:
+    """用「条数 + 最大 id」作为轻量指纹：数据新增/状态变化时立即失效，避免同进程读到旧缓存。"""
+    subs = db.query(
+        "SELECT count(*) c, COALESCE(max(id), 0) m FROM subscriptions WHERE account_id=? AND enabled=1",
+        (aid,), one=True,
+    )
+    trs = db.query(
+        "SELECT count(*) c, COALESCE(max(id), 0) m FROM transfers WHERE account_id=? AND status='success' AND title != ''",
+        (aid,), one=True,
+    )
+    return (
+        int(subs["c"] if subs else 0), int(subs["m"] if subs else 0),
+        int(trs["c"] if trs else 0), int(trs["m"] if trs else 0),
+    )
+
+
 def _load_db_transfer_hints(account_id: int | None = None) -> tuple[dict[str, dict], dict[str, dict]]:
     """加载当前账户的已转存记录与追更订阅作为第三层解析线索。
 
     返回 `(by_norm_title, by_sub_id)`，供 `parse_media_context` 快速匹配。
+    结果按账号做 60s 短缓存（带条数/最大 id 指纹，新增或状态变更立即重建），
+    避免批量整理/刮削时反复解析数百条记录。
     """
     aid = _pan_mgr.resolve_account_id(account_id)
+    sig: tuple | None = None
+    try:
+        sig = _hints_signature(aid)
+    except Exception:
+        sig = None
+    now = time.monotonic()
+    if sig is not None:
+        cached = _HINTS_CACHE.get(aid)
+        if cached and cached[0] == sig and (now - cached[1]) < _HINTS_CACHE_TTL:
+            return dict(cached[2]), {}
     by_title: dict[str, dict] = {}
     try:
         subs = db.query(
@@ -281,6 +361,8 @@ def _load_db_transfer_hints(account_id: int | None = None) -> tuple[dict[str, di
             }
     except Exception as e:
         logstream.warn("scrape", f"历史转存记录索引构建失败，本次刮削的同名去重能力下降: {e}")
+    if sig is not None:
+        _HINTS_CACHE[aid] = (sig, now, dict(by_title))
     return by_title, {}
 
 

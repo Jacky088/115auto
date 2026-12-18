@@ -186,7 +186,8 @@ async def preview_start(body: DedupePreviewIn | None = None):
     if guard:
         return guard
     res = scan_index.start_job(
-        "dedupe_preview", lambda ctx: dedupe_worker.preview_dedupe(rids, ctx, account_id=aid))
+        "dedupe_preview", lambda ctx: dedupe_worker.preview_dedupe(rids, ctx, account_id=aid),
+        account_id=aid)
     if not res.get("ok"):
         raise HTTPException(409, res.get("msg") or "扫描任务发起失败")
     return res
@@ -194,12 +195,14 @@ async def preview_start(body: DedupePreviewIn | None = None):
 
 @router.get("/preview/status")
 async def preview_status(job_id: str):
-    return scan_index.job_status(job_id)
+    aid = pan_mgr.resolve_account_id(None)
+    return scan_index.job_status(job_id, account_id=aid)
 
 
 @router.post("/preview/cancel")
 async def preview_cancel(body: dict | None = None):
-    return scan_index.cancel_job(str((body or {}).get("job_id") or ""))
+    aid = pan_mgr.resolve_account_id(None)
+    return scan_index.cancel_job(str((body or {}).get("job_id") or ""), account_id=aid)
 
 
 @router.post("/run")

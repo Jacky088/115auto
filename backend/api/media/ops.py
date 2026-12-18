@@ -56,7 +56,8 @@ async def organize_preview_start(body: RuleIdsIn | None = None):
     if guard:
         return guard
     res = scan_index.start_job(
-        "organize_preview", lambda ctx: media_worker.preview_organize(rids, ctx, account_id=aid))
+        "organize_preview", lambda ctx: media_worker.preview_organize(rids, ctx, account_id=aid),
+        account_id=aid)
     if not res.get("ok"):
         raise HTTPException(409, res.get("msg") or "扫描任务发起失败")
     return res
@@ -64,12 +65,16 @@ async def organize_preview_start(body: RuleIdsIn | None = None):
 
 @router.get("/organize/preview/status")
 async def organize_preview_status(job_id: str):
-    return scan_index.job_status(job_id)
+    from ...pan115 import manager as _pan_mgr
+    aid = _pan_mgr.resolve_account_id(None)
+    return scan_index.job_status(job_id, account_id=aid)
 
 
 @router.post("/organize/preview/cancel")
 async def organize_preview_cancel(body: dict | None = None):
-    return scan_index.cancel_job(str((body or {}).get("job_id") or ""))
+    from ...pan115 import manager as _pan_mgr
+    aid = _pan_mgr.resolve_account_id(None)
+    return scan_index.cancel_job(str((body or {}).get("job_id") or ""), account_id=aid)
 
 
 @router.post("/organize/run")
@@ -138,6 +143,7 @@ def stop_active_media():
     from ...pan115 import manager as _pan_mgr
     aid = _pan_mgr.resolve_account_id(None)
     if not transfer_gate.is_exclusive_busy(account_id=aid):
-        return {"ok": True, "msg": "当前无正在执行的目录整理任务"}
+        return {"ok": True, "msg": "当前无正在执行的目录整理/刮削/STRM/重复清理任务"}
+    mode_label = transfer_gate.get_active_mode_label(account_id=aid)
     transfer_gate.request_cancel(account_id=aid)
-    return {"ok": True, "msg": "已发送安全中断信号：将在当前单个文件处理完成后立即停下并恢复主程序"}
+    return {"ok": True, "msg": f"已向「{mode_label}」发送安全中断信号：将在当前单个文件处理完成后立即停下并恢复主程序"}

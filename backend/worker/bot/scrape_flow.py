@@ -31,6 +31,20 @@ async def _edit_card(client, token: str, chat_id: str, message_id: int, text: st
         pass
 
 
+async def _task_account_id(tid: int) -> int | None:
+    """查询刮削任务所属工作区，供 TG 回调按归属校验后暂存/忽略。"""
+    try:
+        from ... import database as db
+        row = await asyncio.to_thread(
+            db.query, "SELECT account_id FROM media_tasks WHERE id=?", (int(tid),), one=True,
+        )
+        if row is not None:
+            return int(row["account_id"] or 1)
+    except Exception:
+        pass
+    return None
+
+
 async def _handle_scrape_callback(client, token: str, chat_id: str, cq: dict) -> None:
     """处理 TG Bot 刮削待确认快捷审批按钮（m:pick:<tid>:<idx> / m:skip:<tid>）。"""
     from .. import media_worker
@@ -47,12 +61,15 @@ async def _handle_scrape_callback(client, token: str, chat_id: str, cq: dict) ->
         except ValueError:
             await _answer_scrape_cq(client, token, cq_id, "无效的任务参数", show_alert=True)
             return
-        res = await asyncio.to_thread(media_worker.stage_task_selection, tid, idx, None, "tg")
+        task_aid = await _task_account_id(tid)
+        res = await asyncio.to_thread(
+            media_worker.stage_task_selection, tid, idx, None, "tg", account_id=task_aid,
+        )
         if not res.get("ok"):
             await _answer_scrape_cq(client, token, cq_id, res.get("msg") or "操作失败", show_alert=True)
             return
         task_row = res.get("task") or {}
-        task_aid = task_row.get("account_id")
+        task_aid = task_row.get("account_id") or task_aid
         c_res = await asyncio.to_thread(
             media_worker.commit_staged_tasks, [tid], "", "tg", account_id=task_aid,
         )
@@ -72,7 +89,8 @@ async def _handle_scrape_callback(client, token: str, chat_id: str, cq: dict) ->
         except ValueError:
             await _answer_scrape_cq(client, token, cq_id, "无效的任务参数", show_alert=True)
             return
-        res = await asyncio.to_thread(media_worker.ignore_task, tid, "tg")
+        task_aid = await _task_account_id(tid)
+        res = await asyncio.to_thread(media_worker.ignore_task, tid, "tg", account_id=task_aid)
         if not res.get("ok"):
             await _answer_scrape_cq(client, token, cq_id, res.get("msg") or "忽略失败", show_alert=True)
             return

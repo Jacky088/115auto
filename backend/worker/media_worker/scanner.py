@@ -474,9 +474,14 @@ def _apply_media_placement_sync(
             if not better:
                 return {"status": "skipped", "in_place": False, "reason": f"目标已有同名且新版本画质未更优({item['parsed'].resolution or '未知'})",
                         "dest_path": full_dest_dir, "dest_name": final_name}
-            archive_dir = str(settings.get("wash_archive_dir") or db.get_setting("wash_archive_dir", "") or "").strip()
-            if not archive_dir:
-                return {"status": "skipped", "in_place": False, "reason": "目标已有同名且未配置旧版归档目录，已跳过替换",
+            archive_dir = "/" + str(settings.get("wash_archive_dir") or db.get_setting("wash_archive_dir", "") or "").strip().strip("/")
+            if archive_dir == "/":
+                return {"status": "skipped", "in_place": False, "reason": "目标已有同名且未配置有效的旧版归档目录，已跳过替换",
+                        "dest_path": full_dest_dir, "dest_name": final_name}
+            # 防御性校验：归档目录不能等于或位于目标整理目录内（否则旧版本仍在媒体库内会被 Emby 重新扫入）
+            dest_norm = "/" + str(full_dest_dir or "").strip("/")
+            if dest_norm != "/" and (archive_dir == dest_norm or archive_dir.startswith(dest_norm + "/")):
+                return {"status": "skipped", "in_place": False, "reason": f"旧版归档目录 {archive_dir} 不能位于目标整理目录 {dest_norm} 内，已跳过替换",
                         "dest_path": full_dest_dir, "dest_name": final_name}
             arch_cid = int(_mw().client.mkdirs(archive_dir) or 0)
             if not arch_cid:
@@ -555,6 +560,7 @@ def _apply_media_placement_sync(
                 continue
             try:
                 if sub_target in dest_names:
+                    logstream.info("organize", f"配套字幕 {sub['name']} 目标同名已存在（{sub_target}），跳过随动")
                     continue
                 sub_action = _move_and_rename_single_sync(
                     file_id=str(sub["id"]),
@@ -602,7 +608,11 @@ def _apply_media_placement_sync(
 
 
 def _clean_empty_dirs_sync(candidate_cids: list[str], protect_cids: set[str]) -> int:
-    """在批末安全清理已搬空的子目录（绝不删除规则根目录自身，收集后统一 30 项分批删）。"""
+    """在批末安全清理已搬空的子目录（绝不删除规则根目录自身，收集后统一 30 项分批删）。
+
+    说明：目录列表与批量删除之间存在时间窗，若期间有并发转存重新写入文件，
+    删除请求可能因目录非空失败（整体捕获并仅告警，不影响整理结果），属可接受的最终一致。
+    """
     empty_cids: list[str] = []
     seen: set[str] = set()
     for cid in candidate_cids:

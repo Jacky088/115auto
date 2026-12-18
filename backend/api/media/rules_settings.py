@@ -124,6 +124,23 @@ def list_rules():
     return [dict(r) for r in db.query("SELECT * FROM media_rules WHERE account_id=? ORDER BY id ASC", (aid,))]
 
 
+def _rule_name(raw: str, src: str) -> str:
+    """规则名称统一截断到 80 字符，避免前端超长输入写入数据库。"""
+    name = (raw or "").strip()[:80]
+    return name or src.rsplit("/", 1)[-1][:80]
+
+
+def _has_active_media_task(aid: int) -> bool:
+    """当前工作区是否有目录整理/媒体刮削任务正在执行（含门禁占用与活跃协程引用）。"""
+    if transfer_gate.get_active_mode(account_id=aid) in ("organize", "scrape"):
+        return True
+    for key in (f"organize:{aid}", f"scrape:{aid}", "organize", "scrape"):
+        t = media_worker._ACTIVE_TASK_REF.get(key)
+        if t is not None and not t.done():
+            return True
+    return False
+
+
 @router.post("/rules")
 def create_rule(body: RuleIn):
     from ...pan115 import manager as _pan_mgr
@@ -136,7 +153,7 @@ def create_rule(body: RuleIn):
         "VALUES(?,?,?,?,?,?,?,?,?)",
         (
             aid,
-            (body.name or "").strip() or src.rsplit("/", 1)[-1],
+            _rule_name(body.name, src),
             src, tgt, mt,
             1 if body.organize_enabled else 0,
             1 if body.scrape_enabled else 0,
@@ -144,7 +161,15 @@ def create_rule(body: RuleIn):
             time.time(),
         ),
     )
-    return {"ok": True, "id": rid}
+    dup = db.query(
+        "SELECT id FROM media_rules WHERE account_id=? AND source_dir=? AND id!=? LIMIT 1",
+        (aid, src, rid),
+        one=True,
+    )
+    out: dict = {"ok": True, "id": rid}
+    if dup:
+        out["warning"] = f"该源监控目录已存在其他规则（#{dup['id']}），重复扫描同一目录可能产生重复候选"
+    return out
 
 
 @router.put("/rules/{rule_id}")
@@ -161,7 +186,7 @@ def update_rule(rule_id: int, body: RuleIn):
         "UPDATE media_rules SET name=?, source_dir=?, target_dir=?, media_type=?, "
         "organize_enabled=?, scrape_enabled=?, enabled=? WHERE id=? AND account_id=?",
         (
-            (body.name or "").strip() or src.rsplit("/", 1)[-1],
+            _rule_name(body.name, src),
             src, tgt, mt,
             1 if body.organize_enabled else 0,
             1 if body.scrape_enabled else 0,
@@ -170,13 +195,23 @@ def update_rule(rule_id: int, body: RuleIn):
         ),
     )
     _sync_media_rule_schedules(aid)
-    return {"ok": True}
+    dup = db.query(
+        "SELECT id FROM media_rules WHERE account_id=? AND source_dir=? AND id!=? LIMIT 1",
+        (aid, src, rule_id),
+        one=True,
+    )
+    out: dict = {"ok": True}
+    if dup:
+        out["warning"] = f"该源监控目录已存在其他规则（#{dup['id']}），重复扫描同一目录可能产生重复候选"
+    return out
 
 
 @router.delete("/rules/{rule_id}")
 def delete_rule(rule_id: int):
     from ...pan115 import manager as _pan_mgr
     aid = _pan_mgr.resolve_account_id(None)
+    if _has_active_media_task(aid):
+        raise HTTPException(409, "有目录整理/媒体刮削任务正在执行，请等待结束后再删除规则")
     db.execute("DELETE FROM media_rules WHERE id=? AND account_id=?", (rule_id, aid))
     _sync_media_rule_schedules(aid)
     return {"ok": True}
@@ -195,6 +230,12 @@ def get_settings():
 
 @router.put("/settings")
 def save_settings(body: MediaSettingsIn):
+    """保存媒体中心策略设置。
+
+    说明：前端「策略与设置」页为降低误配置成本，保存时会固定写本地 NFO、下载海报并清空自定义
+    元数据目录（由后端按工作区自动隔离到 MEDIA_META_DIR/acc_{id}）；这些默认值在此不做强制覆盖，
+    以保留 API 直接调用时的显式配置能力。
+    """
     data = body.model_dump(exclude_none=True)
     if "media_conflict_policy" in data and data["media_conflict_policy"] not in ("skip", "replace_if_better", "keep_both"):
         raise HTTPException(400, "非法冲突处理策略")

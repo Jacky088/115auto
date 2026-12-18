@@ -21,8 +21,17 @@ from . import scan_index
 MAX_SCAN_DEPTH = 8
 DELETE_BATCH_SIZE = 30
 _SKIP_DIR_NAMES = {"@eadir", ".ds_store", "__macosx", "_待清理旧版"}
-_ACTIVE_TASK_REF: dict[str, asyncio.Task | None] = {"dedupe": None}
-_TASK_LOCK = asyncio.Lock()
+# 任务引用与互斥锁均按工作区账户隔离，避免多账号下互相误判「正在执行」或误清对方状态
+_ACTIVE_TASK_REF: dict[str, asyncio.Task | None] = {}
+_TASK_LOCKS: dict[int, asyncio.Lock] = {}
+
+
+def _get_task_lock(aid: int) -> asyncio.Lock:
+    lock = _TASK_LOCKS.get(int(aid))
+    if lock is None:
+        lock = asyncio.Lock()
+        _TASK_LOCKS[int(aid)] = lock
+    return lock
 
 
 class DedupeCancelled(Exception):
@@ -224,9 +233,11 @@ def start_dedupe(rule_ids: int | list[int], delete_items: list[dict], account_id
         cd = client.risk_cooldown_remaining(account_id=aid)
         if cd > 0:
             return {"ok": False, "msg": f"115 风控冷却中，请 {cd} 秒后再试"}
-        if _TASK_LOCK.locked():
+        lock = _get_task_lock(aid)
+        ref_key = f"dedupe:{aid}"
+        if lock.locked():
             return {"ok": False, "msg": "重复清理正在执行中，请勿重复发起"}
-        t = _ACTIVE_TASK_REF.get("dedupe")
+        t = _ACTIVE_TASK_REF.get(ref_key)
         if t and not t.done():
             return {"ok": False, "msg": "重复清理已在执行中，请等待当前批次结束"}
         ok, busy_msg = transfer_gate.try_begin_exclusive("dedupe")
@@ -239,7 +250,7 @@ def start_dedupe(rule_ids: int | list[int], delete_items: list[dict], account_id
             transfer_gate.clear_cancel()
             transfer_gate.resume_all()
             raise
-        _ACTIVE_TASK_REF["dedupe"] = task
+        _ACTIVE_TASK_REF[ref_key] = task
         return {"ok": True, "batch_id": batch_id, "msg": "已发起重复文件清理：正在排空转存队列后移入回收站"}
     finally:
         _pan_mgr.current_account_id.reset(tok)
@@ -311,7 +322,9 @@ async def _run_dedupe_inner(
     batch_id: str,
     gate_acquired: bool = False,
 ) -> dict:
-    if _TASK_LOCK.locked():
+    lock = _get_task_lock(aid)
+    ref_key = f"dedupe:{aid}"
+    if lock.locked():
         if gate_acquired:
             transfer_gate.clear_cancel()
             transfer_gate.resume_all()
@@ -342,7 +355,7 @@ async def _run_dedupe_inner(
     started_at = time.monotonic()
 
     try:
-        async with _TASK_LOCK:
+        async with lock:
             transfer_gate.clear_cancel()
             transfer_gate.set_media_progress({
                 "mode": "dedupe", "phase": "draining", "current": 0, "total": 0,
@@ -440,8 +453,8 @@ async def _run_dedupe_inner(
         outcome_msg = str(e)
         logstream.error("dedupe", f"重复清理异常: {logstream.exc(e)}")
     finally:
-        if _ACTIVE_TASK_REF.get("dedupe") is asyncio.current_task():
-            _ACTIVE_TASK_REF["dedupe"] = None
+        if _ACTIVE_TASK_REF.get(ref_key) is asyncio.current_task():
+            _ACTIVE_TASK_REF[ref_key] = None
         transfer_gate.clear_cancel()
         transfer_gate.resume_all()
 

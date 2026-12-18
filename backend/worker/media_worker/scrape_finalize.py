@@ -176,6 +176,7 @@ async def _finalize_scraped_task(
                 "dest_name": dname,
                 "season": season_num,
                 "ep_stem": os.path.splitext(dname)[0],
+                "title": title,
             })
 
         if g_idx + 1 < len(work_items) and placement.get("status") == "done":

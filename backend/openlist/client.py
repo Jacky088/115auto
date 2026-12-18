@@ -36,7 +36,10 @@ def read_admin_password() -> str:
 
 
 def write_admin_password(password: str) -> None:
-    """将管理员密码以 0600 权限落盘，绝不写入数据库或日志。"""
+    """将管理员密码以 0600 权限落盘，绝不写入数据库或日志。
+
+    注意：Windows 上 `os.chmod` 对文件 ACL 近似无效果（见 config.secure_file），
+    裸跑 Windows 部署请自行收紧 data/ 目录权限，或使用 Docker（Linux 权限模型）。"""
     p = config.OPENLIST_ADMIN_FILE
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(str(password or ""), encoding="utf-8")
@@ -130,6 +133,7 @@ def validate_internal_url(url: str) -> str:
         str(url or "").strip().rstrip("/"),
         label="OpenList 内部地址",
         allow_loopback=True,
+        allow_unresolved=True,  # 容器服务名（如 openlist:5244）仅在 Docker 网络内可解析
     ).rstrip("/")
 
 
@@ -182,13 +186,19 @@ class OpenListClient:
         return self._fail_streak >= 5
 
     def _throttle_and_backoff(self) -> None:
+        """限频与退避等待：锁内只计算并预占时间片，实际 sleep 在锁外执行。
+
+        这样等待中的线程不会阻塞其他线程读取 token / 记录状态；预占 `_last_call_at`
+        可保证并发调用仍按最小间隔串行发出，不会同时穿透限频。
+        """
         now = time.monotonic()
-        if now < self._backoff_until:
-            time.sleep(min(2.0, self._backoff_until - now))
-        elapsed = time.monotonic() - self._last_call_at
-        if elapsed < 1.0:
-            time.sleep(1.0 - elapsed)
-        self._last_call_at = time.monotonic()
+        with self._lock:
+            backoff_wait = max(0.0, self._backoff_until - now)
+            interval_wait = max(0.0, 1.0 - (now - self._last_call_at))
+            wait = max(min(2.0, backoff_wait), interval_wait)
+            self._last_call_at = now + wait
+        if wait > 0:
+            time.sleep(wait)
 
     def _record_ok(self) -> None:
         self._fail_streak = 0
@@ -230,8 +240,7 @@ class OpenListClient:
 
     def ping(self) -> str:
         """检查 OpenList `/ping` 连通性。"""
-        with self._lock:
-            self._throttle_and_backoff()
+        self._throttle_and_backoff()
         try:
             r = self._client.get(f"{self.base_url}/ping")
             if r.status_code != 200:
@@ -250,8 +259,7 @@ class OpenListClient:
         """登录 OpenList 换取 JWT Token。"""
         if not self._password:
             raise OpenListAuthError("尚未配置 OpenList 管理员密码")
-        with self._lock:
-            self._throttle_and_backoff()
+        self._throttle_and_backoff()
         body: dict[str, Any] = {"username": self.username, "password": self._password}
         if otp_code:
             body["otp_code"] = str(otp_code).strip()
@@ -282,8 +290,8 @@ class OpenListClient:
         if need_login:
             self.login()
         for attempt in range(2):
+            self._throttle_and_backoff()
             with self._lock:
-                self._throttle_and_backoff()
                 tok = self._token
             try:
                 res = self._http_call(method, path, json_body=json_body, token=tok)
@@ -329,8 +337,7 @@ class OpenListClient:
         rel = str(virtual_path or "").strip().lstrip("/")
         encoded = "/".join(quote(seg, safe="") for seg in rel.split("/") if seg)
         url = f"{self.base_url}/d/{encoded}"
-        with self._lock:
-            self._throttle_and_backoff()
+        self._throttle_and_backoff()
         try:
             r = self._client.head(url)
             if r.status_code == 405:

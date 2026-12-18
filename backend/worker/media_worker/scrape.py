@@ -115,7 +115,7 @@ async def _execute_scrape_inner(
     if lock.locked():
         return {"ok": False, "msg": "媒体刮削任务正在执行中，请勿重复发起"}
 
-    ok, busy_msg = transfer_gate.try_begin_exclusive("scrape")
+    ok, busy_msg = transfer_gate.try_begin_exclusive("scrape", account_id=aid)
     if not ok:
         return {"ok": False, "msg": busy_msg}
 
@@ -138,9 +138,9 @@ async def _execute_scrape_inner(
 
     try:
         async with lock:
-            transfer_gate.clear_cancel()
-            transfer_gate.set_media_progress({"mode": "scrape", "phase": "draining", "current": 0, "total": 0, "label": "等待转存队列消化"})
-            drained = await transfer_gate.prepare_and_drain_transfers(mode="scrape")
+            transfer_gate.clear_cancel(account_id=aid)
+            transfer_gate.set_media_progress({"mode": "scrape", "phase": "draining", "current": 0, "total": 0, "label": "等待转存队列消化"}, account_id=aid)
+            drained = await transfer_gate.prepare_and_drain_transfers(mode="scrape", account_id=aid)
             if drained is False:
                 raise MediaCancelled("排空阶段收到中断或停止信号，媒体刮削安全中止")
             _check_not_cancelled()
@@ -158,6 +158,8 @@ async def _execute_scrape_inner(
             scan_stats: dict = {}
             if mode == "scan_and_run":
                 transfer_gate.set_media_progress({"mode": "scrape", "phase": "scanning", "current": 0, "total": 0, "label": "扫描待刮削媒体目录"})
+                # 正式刮削执行使用实时扫描（ctx=None，不做索引预算截断），避免漏扫目录造成元数据缺失；
+                # 预览/试算接口才会走索引加速与请求预算限制。
                 rules, items = await _mw().client.run_pan_thread(
                     _mw()._scan_rules_sync, rule_ids, "scrape_enabled", settings, False, scan_stats, None, scan_paths,
                 )
@@ -510,9 +512,10 @@ async def _execute_scrape_inner(
                 strm_rep = build_scrape_strm_report(auto_items, int(round(time.monotonic() - started_at)), emby_status)
                 if strm_rep:
                     await asyncio.to_thread(db.set_account_setting, aid, "media_strm_last_report", strm_rep)
-                logstream.info("scrape", f"✅ 媒体刮削批次结束：完成 {auto_cnt}，待确认 {confirm_cnt}，失败 {fail_cnt}")
+                logstream.info("scrape", f"✅ 媒体刮削批次结束（mode={mode}）：完成 {auto_cnt}，待确认 {confirm_cnt}，失败 {fail_cnt}")
                 result_payload = {
                     "ok": True,
+                    "mode": mode,
                     "batch_id": run_batch_id,
                     "auto": auto_cnt,
                     "need_confirm": confirm_cnt,
@@ -524,17 +527,17 @@ async def _execute_scrape_inner(
         outcome = "risk_aborted"
         outcome_msg = str(rc)
         logstream.error("scrape", f"🛑 {rc}")
-        result_payload = {"ok": False, "risk_aborted": True, "msg": str(rc), "auto": auto_cnt, "need_confirm": confirm_cnt, "failed": fail_cnt}
+        result_payload = {"ok": False, "mode": mode, "risk_aborted": True, "msg": str(rc), "auto": auto_cnt, "need_confirm": confirm_cnt, "failed": fail_cnt}
     except MediaCancelled as mc:
         outcome = "cancelled"
         outcome_msg = str(mc)
         logstream.warn("scrape", f"⏸ {mc}")
-        result_payload = {"ok": False, "cancelled": True, "msg": str(mc), "auto": auto_cnt, "need_confirm": confirm_cnt, "failed": fail_cnt}
+        result_payload = {"ok": False, "mode": mode, "cancelled": True, "msg": str(mc), "auto": auto_cnt, "need_confirm": confirm_cnt, "failed": fail_cnt}
     except Exception as e:
         outcome = "error"
         outcome_msg = str(e)
         logstream.error("scrape", f"媒体刮削异常: {logstream.exc(e)}")
-        result_payload = {"ok": False, "msg": str(e)}
+        result_payload = {"ok": False, "mode": mode, "msg": str(e)}
     finally:
         # 主程序转存与云下载先于通知立即恢复运行（同步调用防门闸复位竞态，口径同 organize）
         transfer_gate.clear_cancel(account_id=aid)

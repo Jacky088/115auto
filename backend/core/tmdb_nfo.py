@@ -190,19 +190,41 @@ def save_local_metadata(
     if download_poster:
         pp = str(detail.get("poster_path") or "").strip()
         bp = str(detail.get("backdrop_path") or "").strip()
+
+        def _img_cached(img_path: Path, src_rel: str, sidecar: Path) -> bool:
+            """图片已存在且来源路径未变化时跳过重复下载（.src 边车文件记录来源路径）。"""
+            try:
+                if not img_path.is_file() or img_path.stat().st_size <= 0:
+                    return False
+                return sidecar.is_file() and sidecar.read_text(encoding="utf-8").strip() == src_rel
+            except OSError:
+                return False
+
         if pp:
             p_file = meta_root_dir / "poster.jpg"
-            img_bytes = _ts().tmdb_download_image(pp, size="w500")
-            if img_bytes:
-                p_file.write_bytes(img_bytes)
+            p_src = meta_root_dir / ".poster.src"
+            if not _img_cached(p_file, pp, p_src):
+                img_bytes = _ts().tmdb_download_image(pp, size="w500")
+                if img_bytes:
+                    p_file.write_bytes(img_bytes)
+                    try:
+                        p_src.write_text(pp, encoding="utf-8")
+                    except OSError:
+                        pass
             if p_file.exists() and p_file.stat().st_size > 0:
                 saved_files.append(str(p_file))
                 poster_rel = str(p_file)
         if bp:
             b_file = meta_root_dir / "fanart.jpg"
-            bg_bytes = _ts().tmdb_download_image(bp, size="w780")
-            if bg_bytes:
-                b_file.write_bytes(bg_bytes)
+            b_src = meta_root_dir / ".fanart.src"
+            if not _img_cached(b_file, bp, b_src):
+                bg_bytes = _ts().tmdb_download_image(bp, size="w780")
+                if bg_bytes:
+                    b_file.write_bytes(bg_bytes)
+                    try:
+                        b_src.write_text(bp, encoding="utf-8")
+                    except OSError:
+                        pass
             if b_file.exists() and b_file.stat().st_size > 0:
                 saved_files.append(str(b_file))
 
