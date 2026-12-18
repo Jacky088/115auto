@@ -4,13 +4,14 @@
       <div class="toolbar" style="margin-bottom: 0">
         <span>黑名单</span>
         <span style="color: var(--text-muted); font-size: var(--fs-caption)">
-          频道/关键词命中会在提取链接前拦截；文件名正则与分享体积下限在转存前复核，命中记录可复核放行
+          频道/关键词命中会在提取链接前拦截；命中放行词可跳过频道/关键词黑名单；文件名正则与分享体积下限在转存前复核，命中记录可复核放行
         </span>
       </div>
     </template>
 
     <el-tabs v-model="blTab">
       <el-tab-pane label="关键词" name="keyword" />
+      <el-tab-pane label="放行词" name="allow" />
       <el-tab-pane label="频道" name="channel" />
       <el-tab-pane label="文件名正则" name="file_pattern" />
       <el-tab-pane label="命中记录" name="hits" />
@@ -208,12 +209,12 @@ import { alertWarning, confirmAction } from '../../composables/confirmDialog'
 import { usePersistedTab } from '../../composables/usePersistedTab'
 
 const PAGE_SIZE = 15
-const blTab = usePersistedTab('blacklist', ['keyword', 'channel', 'file_pattern', 'hits'], 'keyword')
+const blTab = usePersistedTab('blacklist', ['keyword', 'allow', 'channel', 'file_pattern', 'hits'], 'keyword')
 const blItems = ref([])
 const blHits = ref([])
 const blHitsLoading = ref(false)
 const blNewValue = ref('')
-const blSearchMap = reactive({ keyword: '', channel: '', file_pattern: '' })
+const blSearchMap = reactive({ keyword: '', allow: '', channel: '', file_pattern: '' })
 const blSearch = computed({
   get: () => blSearchMap[blTab.value] || '',
   set: (v) => {
@@ -229,24 +230,27 @@ const regexHelpVisible = ref(false)
 
 const blPlaceholderMap = {
   keyword: '标题包含即拦截，如：预告、枪版（可一次粘贴多行批量添加）',
+  allow: '标题包含即放行，如：预告片花（可一次粘贴多行批量添加）',
   channel: '频道名，如：some_channel',
   file_pattern: '正则表达式，如：.*\\.txt$',
 }
 const blPlaceholder = computed(() => blPlaceholderMap[blTab.value] || blPlaceholderMap.keyword)
 const blSearchPlaceholderMap = {
   keyword: '搜索关键词…',
+  allow: '搜索放行词…',
   channel: '搜索频道名…',
   file_pattern: '搜索文件名正则…',
 }
 const blSearchPlaceholder = computed(() => blSearchPlaceholderMap[blTab.value] || '搜索黑名单内容…')
 const blHints = {
   keyword: '消息标题或正文命中关键词 → 整条消息丢弃（含所有链接）；内置已覆盖预告/花絮/枪版/抢先版/解说/广告/引流等，误拦可到「命中记录」放行',
+  allow: '消息标题或正文包含任一放行词 → 跳过频道/关键词黑名单（适合给易误伤的词做例外，如「预告片花」放行）；文件名正则与分享体积下限仍照常生效',
   channel: '频道黑名单 → 该频道的所有消息直接忽略',
   file_pattern: '分享内文件名命中正则 → 该分享整体跳过（转存前检查）',
 }
 const blHint = computed(() => blHints[blTab.value] || blHints.keyword)
 const RULE_TYPE_LABEL = {
-  keyword: '关键词', channel: '频道', file_pattern: '文件名正则',
+  keyword: '关键词', channel: '频道', file_pattern: '文件名正则', allow: '放行词',
   min_size: '分享体积下限', size_limit: '分享体积下限', category: '分类',
 }
 const ruleTypeLabel = (t) => RULE_TYPE_LABEL[t] || t || '-'

@@ -41,9 +41,16 @@
             </div>
             <el-switch v-model="f.dedup_by_name" :disabled="!f.enable_share_transfer" />
           </div>
+          <div class="feature-switch-pill" :class="{ 'is-active': f.share_update_inherit_dir }">
+            <div class="feature-meta">
+              <span class="feature-name">追更沿用历史目录</span>
+              <span class="feature-hint">同链接追更沿用上次成功的分类与目录；关闭后按当前规则重新分类</span>
+            </div>
+            <el-switch v-model="f.share_update_inherit_dir" :disabled="!f.enable_share_transfer || !f.share_update_enabled" />
+          </div>
         </div>
         <div v-if="!f.enable_share_transfer" class="tip-box is-warn mt8" style="width: 100%">
-          ⚠️ 「分享追更」与「按文件名去重」需先在上方开启「115 分享转存」总开关后方可启用。
+          ⚠️ 「分享追更」「追更沿用历史目录」与「按文件名去重」需先在上方开启「115 分享转存」总开关后方可启用。
         </div>
       </el-form-item>
     </div>

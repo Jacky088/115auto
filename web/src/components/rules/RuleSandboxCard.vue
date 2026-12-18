@@ -42,6 +42,9 @@
           <el-tag v-else-if="testResult.match_source === 'rule'" size="small" type="info">
             正则规则命中{{ testResult.match_priority ? `（优先级 ${testResult.match_priority}）` : '' }}
           </el-tag>
+          <el-tag v-if="testResult.tag_route_missing" size="small" type="warning" style="margin-left: 6px">
+            该分类尚未配置目录映射
+          </el-tag>
         </template>
         <span v-else style="color: var(--text-muted)">（未命中规则，将按「未分类动作」处理）</span>
       </el-descriptions-item>
@@ -52,7 +55,12 @@
         <el-tag v-if="testResult.blocked" type="danger" size="small">
           拦截（{{ ruleTypeLabel(testResult.block_rule_type) }}：{{ testResult.block_rule_value }}）
         </el-tag>
-        <el-tag v-else type="success" size="small">通过</el-tag>
+        <template v-else>
+          <el-tag type="success" size="small">通过</el-tag>
+          <el-tag v-if="testResult.allow_matched" type="info" size="small" style="margin-left: 6px">
+            放行词命中「{{ testResult.allow_matched }}」，已跳过频道/关键词黑名单
+          </el-tag>
+        </template>
       </el-descriptions-item>
       <el-descriptions-item label="订阅命中">
         <template v-if="testResult.matched_subscriptions && testResult.matched_subscriptions.length">
@@ -77,7 +85,7 @@
       <el-descriptions-item label="目标目录">
         <template v-if="testResult.blocked">-</template>
         <template v-else-if="testResult.skipped">
-          <span>{{ testResult.sub_only_skipped ? '跳过（仅订阅模式未命中订阅，不入队）' : '跳过（未配置目录或设为跳过）' }}</span>
+          <span>{{ testResult.skip_reason || (testResult.sub_only_skipped ? '跳过（仅订阅模式未命中订阅，不入队）' : '跳过（未配置目录或设为跳过）') }}</span>
         </template>
         <template v-else-if="testResult.share_links > 0 && testResult.offline_links > 0">
           <span>分享：{{ testResult.target_dir || '跳过' }}；云下载：{{ testResult.offline_target_dir || '跳过' }}</span>
@@ -111,7 +119,7 @@ import { alertWarning } from '../../composables/confirmDialog'
 defineEmits(['create-rule', 'add-blacklist'])
 
 const RULE_TYPE_LABEL = {
-  keyword: '关键词', channel: '频道', file_pattern: '文件名正则',
+  keyword: '关键词', channel: '频道', file_pattern: '文件名正则', allow: '放行词',
   min_size: '分享体积下限', size_limit: '分享体积下限', category: '分类',
 }
 const ruleTypeLabel = (t) => RULE_TYPE_LABEL[t] || t || '-'

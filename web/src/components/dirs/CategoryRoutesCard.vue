@@ -37,6 +37,7 @@
     <p class="page-tip">
       本页设置各分类的转存位置（分享转存 / 云下载可分目录）。资源如何被判定为某个分类，
       由频道消息自带的标签（#电影 / #剧集 等）与「匹配规则」页的正则规则共同决定；黑名单只负责拦截，不参与分类。
+      云下载目录留空时跟随分享转存目录；若分享目录设为「跳过」，云下载也会跟随跳过，需要云下载时请单独选择云下载目录。
     </p>
     <el-table :data="routes" size="small">
       <el-table-column prop="category" label="分类" width="120" />
@@ -51,10 +52,10 @@
       </el-table-column>
       <el-table-column label="云下载目录" min-width="220">
         <template #default="{ row }">
-          <el-button class="dir-btn" :class="{ 'dir-empty': !row.offline_dir }"
+          <el-button class="dir-btn" :class="{ 'dir-empty': !row.offline_dir, 'dir-skip': isSkip(row.target_dir) && !row.offline_dir }"
                      @click="openPicker(row, 'offline')">
             <el-icon><FolderOpened /></el-icon>
-            <span>{{ row.offline_dir || '留空 = 跟随分享转存' }}</span>
+            <span>{{ offlineLabel(row) }}</span>
           </el-button>
         </template>
       </el-table-column>
@@ -156,6 +157,11 @@ const load = async () => {
 }
 
 const isSkip = (d) => d === 'skip'
+
+const offlineLabel = (row) => {
+  if (row.offline_dir) return row.offline_dir
+  return isSkip(row.target_dir) ? '留空 = 跟随跳过（云下载不处理）' : '留空 = 跟随分享转存'
+}
 
 const openPicker = (row, kind) => {
   pickerRow = row
