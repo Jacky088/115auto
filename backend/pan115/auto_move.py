@@ -64,7 +64,9 @@ def move_matched_files_for_rule(source_dir: str, target_dir: str,
                                 allow_english: bool = False,
                                 rule_category: str = "",
                                 category_by_top_id: dict | None = None,
+                                category_by_folder: dict | None = None,
                                 exclude_categories: set | frozenset | None = None,
+                                dir_match_root_files: bool = False,
                                 skip_stats_out: dict | None = None,
                                 include_ids: set[str] | None = None) -> tuple:
     """按映射规则排队移动满足条件的文件（做好 115 严格风控）：
@@ -99,7 +101,8 @@ def move_matched_files_for_rule(source_dir: str, target_dir: str,
 
     转存分类联动（rule_category / category_by_top_id / exclude_categories）：
     - category_by_top_id：源目录顶层条目 id → 转存分类（来自成功转存记录的 dest_ids/category），
-      文件按所属顶层条目反查分类，无记录/来源不明时为空；rule_category 仅认领分类一致的文件
+      文件按所属顶层条目反查分类，无记录/来源不明时为空；category_by_folder 为一级子目录名 → 分类
+      （转存目录是规则源目录的直接子目录时兜底反查）；rule_category 仅认领分类一致的文件
       （不符或未知跳过，未知分类留在源目录防误归档；分类一致时视为已消歧，跳过 ambiguous_kws 拦截）；
       exclude_categories 为同源目录显式分类规则认领的分类，未限定规则自动避开（显式优先，与顺序无关）
 
@@ -107,8 +110,9 @@ def move_matched_files_for_rule(source_dir: str, target_dir: str,
     中文标题只出现在「下载任务目录名」上、目录内文件多为纯英文名的场景。匹配对象从
     文件名换成任务子目录名（剥除含 www/http 的【…】广告括号段后做两级匹配），目录内
     文件继承目录的归属；集数标识取「文件名或目录名任一」。三重垃圾过滤防广告文件混入：
-    文件名含 www./http、视频体积 < 10MB、扩展名白名单；源目录根部散落的文件不参与；
-    字幕等非视频扩展不跟移（留给整理刮削配对）。仅推荐在云下载目录的规则上开启。
+    文件名含 www./http、视频体积 < 10MB、扩展名白名单；源目录根部散落的文件默认不参与
+    （dir_match_root_files=True 时根部单文件回落按文件名匹配）；字幕等非视频扩展不跟移
+    （留给整理刮削配对）。仅推荐在云下载目录的规则上开启。
 
     防风控与安全原则：
     1. 只移动文件，文件夹绝不移动（is_dir == False），忽略 BDMV/花絮/字幕独立文件夹
@@ -309,12 +313,18 @@ def move_matched_files_for_rule(source_dir: str, target_dir: str,
         fname = f.get("name", "")
         if not fid or not fname or fid in seen_ids:
             continue
-        # 云下载目录模式：身份由顶级任务目录名承载（目录未命中规则的目录直接整组跳过）
+        # 云下载目录模式：身份由顶级任务目录名承载（目录未命中规则的目录直接整组跳过）；
+        # 根部散落单文件默认跳过，开启 dir_match_root_files 后回落按文件名匹配
         dctx = None
+        root_fallback = False
         if match_by_dir:
-            dctx = dir_ctx.get(str(f.get("_top_folder_name") or ""))
-            if dctx is None or dctx["drama"] is None:
-                continue
+            top_name = str(f.get("_top_folder_name") or "")
+            if not top_name and dir_match_root_files:
+                root_fallback = True
+            else:
+                dctx = dir_ctx.get(top_name)
+                if dctx is None or dctx["drama"] is None:
+                    continue
 
         # 扩展名白名单校验
         ext = os.path.splitext(fname)[1].lower()
@@ -332,8 +342,11 @@ def move_matched_files_for_rule(source_dir: str, target_dir: str,
         if any(extra in fname_lower for extra in _EXTRA_KEYWORDS):
             continue
 
-        # 转存分类联动：按文件所属顶层条目反查转存分类，做规则分类限定与显式规则优先隔离
-        file_cat = (category_by_top_id or {}).get(str(f.get("_top_id") or ""), "")
+        # 转存分类联动：按文件所属顶层条目反查转存分类（一级子目录名兜底），做规则分类限定与显式规则优先隔离
+        top_id = str(f.get("_top_id") or "")
+        file_cat = (category_by_top_id or {}).get(top_id, "")
+        if not file_cat and category_by_folder:
+            file_cat = category_by_folder.get(str(f.get("_top_folder_name") or ""), "")
         if ((rule_category and file_cat != rule_category)
                 or (exclude_categories and file_cat in exclude_categories)):
             cat_skip_cnt += 1
@@ -343,9 +356,9 @@ def move_matched_files_for_rule(source_dir: str, target_dir: str,
 
         # 媒体类型守卫 / 同名歧义判别都需要集数标识信息（按需解析，正则开销极低）
         ep_marker = False
-        if rule_media_type == "movie" or ambiguous_kws or match_by_dir:
+        if rule_media_type == "movie" or ambiguous_kws or (match_by_dir and not root_fallback):
             ep_marker = parse_episode(fname)[1] is not None
-            if match_by_dir and dctx["has_marker"]:
+            if match_by_dir and dctx and dctx["has_marker"]:
                 ep_marker = True  # 文件名或任务目录名任一携带集数标识即视为剧集
         # 电影库规则：跳过一切带集数标识的文件（剧集交给 tv/auto 规则认领，与规则顺序无关）
         if rule_media_type == "movie" and ep_marker:
@@ -363,7 +376,7 @@ def move_matched_files_for_rule(source_dir: str, target_dir: str,
                 continue
 
         # 软化标题比对（支持中英文混合双层匹配）；云下载模式直接继承目录级匹配结果
-        if match_by_dir:
+        if match_by_dir and not root_fallback:
             matched_drama = dctx["drama"]
         else:
             norm_name = normalize_title(fname, fuzzy_t2s=fuzzy_t2s)

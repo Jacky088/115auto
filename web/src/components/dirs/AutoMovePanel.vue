@@ -71,6 +71,20 @@
       </div>
     </div>
 
+    <el-alert
+      v-if="mixedSources.length"
+      type="warning"
+      show-icon
+      :closable="false"
+      style="margin-bottom: 12px"
+      :title="`源目录 ${mixedSources.join('、')} 下同时存在「限定分类」与「未限定分类」的启用规则`"
+    >
+      <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
+        <span>未限定分类的规则会自动避开已被限定分类规则认领的分类；建议给同源目录所有规则都设置分类，避免同名剧被总库规则误认领。</span>
+        <el-button size="small" type="warning" plain @click="openBatchCat">批量补全分类</el-button>
+      </div>
+    </el-alert>
+
     <!-- 整理参数控制面板：2栏响应式卡片布局 -->
     <div class="organize-config-grid">
       <!-- 卡片 A：分流模式与匹配规则 -->
@@ -151,6 +165,14 @@
             <el-switch v-model="moveSettings.auto_move_dedup_by_episode" @change="saveMoveSettings" />
           </div>
 
+          <div class="feature-switch-pill" :class="{ 'is-active': moveSettings.auto_move_dir_match_root_files }">
+            <div class="feature-meta">
+              <span class="feature-name">云下载根目录单文件</span>
+              <span class="feature-hint">云下载任务直接落在根目录的单文件也按文件名匹配（默认关闭）</span>
+            </div>
+            <el-switch v-model="moveSettings.auto_move_dir_match_root_files" @change="saveMoveSettings" />
+          </div>
+
           <div class="feature-switch-pill" :class="{ 'is-active': moveSettings.auto_move_notify }">
             <div class="feature-meta">
               <span class="feature-name">推送通知</span>
@@ -200,6 +222,7 @@
       :move-settings="moveSettings"
       :cloud-dirs="cloudDirs"
       :categories="categories"
+      :route-dirs="routeDirs"
       @add="openAddMoveRule"
       @pick-dir="onTablePickDir"
       @save-rule="saveMoveRule"
@@ -222,6 +245,28 @@
   />
 
   <AutoMovePreviewDialog ref="previewDlgRef" @started="onPreviewStarted" />
+
+  <el-dialog v-model="batchCatVisible" title="批量补全归档规则分类" width="min(460px, calc(100vw - 36px))" align-center>
+    <el-form label-width="90px" size="small">
+      <el-form-item label="源目录">
+        <el-select v-model="batchCatForm.source_dir" style="width: 100%" placeholder="选择源目录">
+          <el-option v-for="s in mixedSources" :key="s" :label="s" :value="s" />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="转存分类">
+        <el-select v-model="batchCatForm.category" style="width: 100%" clearable placeholder="选择分类（清空=不限）">
+          <el-option v-for="c in categories" :key="c" :label="c" :value="c" />
+        </el-select>
+      </el-form-item>
+      <div class="tip-box" style="font-size: var(--fs-caption); line-height: 1.5">
+        仅修改该源目录下「未限定分类」的规则；已设置分类的规则保持不变。
+      </div>
+    </el-form>
+    <template #footer>
+      <el-button @click="batchCatVisible = false">取消</el-button>
+      <el-button type="primary" :loading="batchCatSaving" :disabled="!batchCatForm.source_dir" @click="applyBatchCat">确定</el-button>
+    </template>
+  </el-dialog>
   </div>
 </template>
 
@@ -258,6 +303,7 @@ const moveSettings = ref({
   auto_move_mode: 'library',
   auto_move_season_folder: true,
   auto_move_fuzzy_t2s: true,
+  auto_move_dir_match_root_files: false,
 })
 const gateState = ref('idle')
 const activeMode = ref('none')
@@ -270,6 +316,34 @@ const runningMove = ref(false)
 const dialogVisible = ref(false)
 const cloudDirs = ref([])
 const categories = ref([])
+const routeDirs = ref([])
+const mixedSources = ref([])
+const batchCatVisible = ref(false)
+const batchCatSaving = ref(false)
+const batchCatForm = ref({ source_dir: '', category: '' })
+
+const openBatchCat = () => {
+  batchCatForm.value = { source_dir: mixedSources.value[0] || '', category: categories.value[0] || '' }
+  batchCatVisible.value = true
+}
+
+const applyBatchCat = async () => {
+  if (!batchCatForm.value.source_dir) return
+  batchCatSaving.value = true
+  try {
+    const { data } = await api.post('/api/auto-move/rules/batch-category', {
+      source_dir: batchCatForm.value.source_dir,
+      category: batchCatForm.value.category || '',
+    })
+    batchCatVisible.value = false
+    saveOk('已批量补全规则分类', `更新 ${data.updated || 0} 条未限定分类的规则`)
+    await loadAutoMove()
+  } catch (e) {
+    ElMessage.error(errMsg(e))
+  } finally {
+    batchCatSaving.value = false
+  }
+}
 
 const onToggleAutoMove = () => {
   if (moveSettings.value.auto_move_enabled) {
@@ -315,6 +389,8 @@ const loadAutoMove = async () => {
     moveRules.value = data.rules || []
     cloudDirs.value = data.cloud_dirs || []
     categories.value = data.categories || []
+    routeDirs.value = data.route_dirs || []
+    mixedSources.value = data.mixed_sources || []
     if (data.settings) {
       moveSettings.value = { ...moveSettings.value, ...data.settings }
     }
@@ -345,6 +421,10 @@ const movePoll = usePolling(async () => {
     exclusiveBusy.value = !!data.exclusive_busy
     drainStatus.value = data.drain_status || { unfinished: 0, queued: 0, retrying: 0, running: 0, submitted: 0 }
     nextRuns.value = data.next_runs || []
+    if (data.categories) categories.value = data.categories
+    if (data.cloud_dirs) cloudDirs.value = data.cloud_dirs
+    if (data.route_dirs) routeDirs.value = data.route_dirs
+    if (data.mixed_sources) mixedSources.value = data.mixed_sources
     if (gateState.value === 'idle') {
       stopAutoMovePolling()
       runningMove.value = false
@@ -477,8 +557,9 @@ const removeFixedTime = (t) => {
 
 const saveMoveRule = async (rule) => {
   try {
-    await api.post('/api/auto-move/rules', rule)
+    const { data } = await api.post('/api/auto-move/rules', rule)
     saveOk('归档规则已更新')
+    if (data?.warning) ElMessage.warning({ message: data.warning, duration: 6000 })
     await loadAutoMove()
   } catch (e) {
     ElMessage.error(errMsg(e))

@@ -31,6 +31,7 @@ from ._common import (
 )
 from .auth_routes import change_pwd, login, logout, me
 from .auto_move import (
+    batch_set_auto_move_category,
     delete_auto_move_rule,
     get_auto_move_rules,
     list_auto_move_records,
@@ -112,10 +113,12 @@ from .system import (
 )
 from .transfers import (
     backfill_episodes,
+    backfill_transfer_dest_ids,
     batch_delete_transfers,
     cancel_transfer,
     list_transfers,
     manual_transfer,
+    reclassify_transfer,
     retry_all_failed,
     retry_transfer,
 )
@@ -160,6 +163,7 @@ __all__ = [
     "add_channel",
     "add_subscription",
     "backfill_episodes",
+    "backfill_transfer_dest_ids",
     "backup_bundle_estimate",
     "backup_bundle_export",
     "backup_bundle_preview",
@@ -169,6 +173,7 @@ __all__ = [
     "backup_preview",
     "backup_restore",
     "batch_delete_transfers",
+    "batch_set_auto_move_category",
     "cancel_transfer",
     "change_pwd",
     "channel_messages",
@@ -201,6 +206,7 @@ __all__ = [
     "preview_auto_move_status",
     "put_settings",
     "recent_transfers",
+    "reclassify_transfer",
     "release_hit",
     "require_user",
     "reset_channel",

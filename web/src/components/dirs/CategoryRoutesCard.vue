@@ -40,7 +40,17 @@
       云下载目录留空时跟随分享转存目录；若分享目录设为「跳过」，云下载也会跟随跳过，需要云下载时请单独选择云下载目录。
     </p>
     <el-table :data="routes" size="small">
-      <el-table-column prop="category" label="分类" width="120" />
+      <el-table-column label="分类" width="150">
+        <template #default="{ row }">
+          <div style="display: flex; align-items: center; gap: 4px; flex-wrap: wrap">
+            <span>{{ row.category }}</span>
+            <el-tooltip v-if="amRefCount(row.category)" placement="top"
+                        :content="`有 ${amRefCount(row.category)} 条归档规则按该分类限定认领文件；删除或改名时这些规则会同步清空/改名`">
+              <el-tag size="small" type="warning" effect="plain">归档 {{ amRefCount(row.category) }}</el-tag>
+            </el-tooltip>
+          </div>
+        </template>
+      </el-table-column>
       <el-table-column label="分享转存目录" min-width="220">
         <template #default="{ row }">
           <el-button class="dir-btn" :class="{ 'dir-skip': isSkip(row.target_dir) }"
@@ -93,6 +103,7 @@ const emit = defineEmits(['saved'])
 // ---------- 分类转存目录 ----------
 const routes = ref([])
 const unclassifiedAction = ref('skip')
+const amCats = ref({})
 let unclassifiedSaved = 'skip'
 
 // 说明文案跟随当前选择：跳过 / 待整理 / 用户自定义目录分别给出对应描述
@@ -148,6 +159,7 @@ const load = async () => {
     const { data } = await api.get('/api/rules')
     suppressWatch = true
     routes.value = data.routes || []
+    amCats.value = data.auto_move_categories || {}
     unclassifiedAction.value = data.unclassified_action || 'skip'
     unclassifiedSaved = unclassifiedAction.value
     await nextTick()
@@ -157,6 +169,7 @@ const load = async () => {
 }
 
 const isSkip = (d) => d === 'skip'
+const amRefCount = (cat) => Number(amCats.value?.[cat] || 0)
 
 const offlineLabel = (row) => {
   if (row.offline_dir) return row.offline_dir
@@ -179,9 +192,12 @@ const onPickDir = (val) => {
 }
 
 const removeRoute = async (idx) => {
+  const cat = routes.value[idx]?.category
+  const refs = amRefCount(cat)
   if (!await confirmAction({
     title: '删除这条分类映射？',
-    message: '删除后需点「保存目录映射」才生效；该分类资源之后将按「未分类动作」处理。',
+    message: `删除后需点「保存目录映射」才生效；该分类资源之后将按「未分类动作」处理。`
+      + (refs ? `当前有 ${refs} 条归档规则按该分类限定，保存后将自动清空这些规则的分类（回退为不限分类）。` : ''),
     confirmText: '删除',
     danger: true,
   })) return
@@ -204,13 +220,21 @@ const addRoute = () => {
 
 const saveRoutes = async () => {
   try {
-    await api.put('/api/rules', {
+    const { data } = await api.put('/api/rules', {
       routes: routes.value,
       unclassified_action: unclassifiedAction.value,
     })
     dirtyRoutes.value = false
     unclassifiedSaved = unclassifiedAction.value
-    saveOk('目录映射已保存', '分类目录更改已生效')
+    const sync = data?.auto_move_sync || {}
+    const parts = []
+    for (const x of (sync.renamed || [])) parts.push(`分类「${x.from}」改名为「${x.to}」，已同步 ${x.rules} 条归档规则`)
+    for (const x of (sync.cleared || [])) parts.push(`分类「${x.category}」已删除，${x.rules} 条归档规则分类已清空`)
+    if (parts.length) {
+      saveOk('目录映射已保存', parts.join('；'))
+    } else {
+      saveOk('目录映射已保存', '分类目录更改已生效')
+    }
     emit('saved')
   } catch (e) { ElMessage.error(errMsg(e)) }
 }

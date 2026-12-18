@@ -36,7 +36,7 @@ const props = defineProps({
 const emit = defineEmits(['changed', 'backfill', 'canceled'])
 
 const btnSize = computed(() => (props.compact ? 'small' : 'default'))
-const canReclassify = computed(() => props.row.kind === 'share'
+const canReclassify = computed(() => ['share', 'offline'].includes(props.row.kind)
   && !['queued', 'running', 'submitted'].includes(props.row.status)
   && Boolean(props.row.title || props.row.share_code))
 
@@ -69,21 +69,25 @@ const forceRetry = async () => {
   } catch (e) { ElMessage.error(errMsg(e)) }
 }
 
-// 沿用历史目录后规则已改：按当前规则重新分类并更新该分享历史记录（后续追更沿用新目录）
+// 沿用历史目录后规则已改：按当前规则重新分类并更新该分享/云下载链接历史记录（后续追更沿用新目录）
 const reclassify = async () => {
+  const isOffline = props.row.kind === 'offline'
   if (!await confirmAction({
-    title: '按当前规则改判这条分享？',
-    message: `将用当前分类规则重新判定「${props.row.title || props.row.share_code}」，并更新该分享全部历史记录的分类与目标目录，后续追更会沿用新目录。注意：已转存的旧文件不会自动移动，请先把旧目录里的文件移动到新目录，否则下次追更按新目录比对时可能把旧集数当成新增重新转存。`,
+    title: isOffline ? '按当前规则改判这条云下载记录？' : '按当前规则改判这条分享？',
+    message: isOffline
+      ? `将用当前分类规则重新判定云下载记录「${props.row.title || props.row.share_code}」，并更新同一链接全部历史记录的分类与目标目录（云下载目录）。注意：已下载的旧文件不会自动移动，请先把旧目录里的文件移动到新目录，否则下次追更/整理按新目录比对时可能把旧文件当成新增。`
+      : `将用当前分类规则重新判定「${props.row.title || props.row.share_code}」，并更新该分享全部历史记录的分类与目标目录，后续追更会沿用新目录。注意：已转存的旧文件不会自动移动，请先把旧目录里的文件移动到新目录，否则下次追更按新目录比对时可能把旧集数当成新增重新转存。`,
     confirmText: '按当前规则改判',
     cancelText: '取消',
     type: 'warning',
   })) return
   try {
     const { data } = await api.post(`/api/transfers/${props.row.id}/reclassify`)
+    const linkLabel = isOffline ? '同链接' : '同分享'
     if (data.old_category === data.category && data.old_target_dir === data.target_dir) {
       saveOk('无需改判', `当前规则仍判为「${data.category}」→ ${data.target_dir}`)
     } else {
-      saveOk('已按当前规则改判', `「${data.category}」→ ${data.target_dir}（${data.affected} 条同分享记录已更新）`)
+      saveOk('已按当前规则改判', `「${data.category}」→ ${data.target_dir}（${data.affected} 条${linkLabel}记录已更新）`)
     }
     emit('changed')
   } catch (e) {

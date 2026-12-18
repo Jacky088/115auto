@@ -10,7 +10,7 @@ from ...pan115 import client as pan
 from ...pan115 import manager as pan_mgr
 from .. import scan_index
 from .auto_move_category import (
-    build_transfer_category_map,
+    build_transfer_category_context,
     claimed_categories_by_source,
     norm_move_dir,
     rule_category_args,
@@ -61,14 +61,17 @@ async def preview_auto_move(rule_ids: list[int] | None = None, ctx=None, account
                 bool(db.get_setting("auto_move_season_folder", True)),
                 bool(db.get_setting("auto_move_fuzzy_t2s", True)),
                 bool(db.get_setting("auto_move_dedup_by_episode", True)),
+                bool(db.get_setting("auto_move_dir_match_root_files", False)),
             )
 
-        scan_subdirs, global_mode, season_folder, fuzzy_t2s, dedup_by_episode = \
-            await asyncio.to_thread(_load_move_opts)
+        (scan_subdirs, global_mode, season_folder, fuzzy_t2s, dedup_by_episode,
+         dir_match_root_files) = await asyncio.to_thread(_load_move_opts)
         scan_cache: dict = {}
+        cd_dirs = await asyncio.to_thread(am.cloud_download_dirs, aid)
         # 转存分类联动：与正式执行同口径（始终基于全部启用规则计算显式分类认领）
-        claimed_by_source = claimed_categories_by_source(all_enabled_rules)
-        cat_maps: dict[str, dict[str, str]] = {}
+        claimed_by_source = claimed_categories_by_source(
+            all_enabled_rules, cloud_dirs=cd_dirs, global_mode=global_mode)
+        cat_maps: dict[str, tuple[dict[str, str], dict[str, str]]] = {}
 
         # 跨规则同名歧义预检（始终基于全部启用规则，与正式执行同口径）
         lib_targets = []
@@ -82,7 +85,6 @@ async def preview_auto_move(rule_ids: list[int] | None = None, ctx=None, account
         if len(lib_targets) >= 2:
             ambiguous_kws = await pan.run_pan_thread(
                 pan.collect_library_keyword_conflicts, lib_targets, fuzzy_t2s, scan_cache, False)
-        cd_dirs = await asyncio.to_thread(am.cloud_download_dirs, aid)
 
         out_rules: list[dict] = []
         total_planned = 0
@@ -101,11 +103,12 @@ async def preview_auto_move(rule_ids: list[int] | None = None, ctx=None, account
             kw = (r.get("keyword", "") or pan.extract_target_folder_name(t_dir)).strip()
             rule_cat, exclude_cats = rule_category_args(r, claimed_by_source)
             cat_map: dict[str, str] = {}
+            folder_map: dict[str, str] = {}
             if rule_cat or exclude_cats:
                 src_key = norm_move_dir(s_dir)
                 if src_key not in cat_maps:
-                    cat_maps[src_key] = build_transfer_category_map(aid, s_dir)
-                cat_map = cat_maps[src_key]
+                    cat_maps[src_key] = build_transfer_category_context(aid, s_dir)
+                cat_map, folder_map = cat_maps[src_key]
             entry = {"rule_id": r["id"], "source_dir": s_dir, "target_dir": t_dir,
                      "mode": effective_mode, "keyword": kw, "rule_category": rule_cat,
                      "planned": [], "skip_ep": 0, "skip_ep_samples": [],
@@ -146,7 +149,9 @@ async def preview_auto_move(rule_ids: list[int] | None = None, ctx=None, account
                     allow_english=bool(r.get("allow_english")),
                     rule_category=rule_cat,
                     category_by_top_id=cat_map,
+                    category_by_folder=folder_map,
                     exclude_categories=exclude_cats,
+                    dir_match_root_files=dir_match_root_files,
                 )
                 if isinstance(plan, dict):
                     entry["planned"] = plan.get("items", [])

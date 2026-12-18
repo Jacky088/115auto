@@ -54,6 +54,7 @@
             <el-icon><Plus /></el-icon>手动转存
           </el-button>
           <el-button type="warning" plain :loading="retrying" @click="retryAll">批量重试失败任务</el-button>
+          <el-button :loading="backfilling" @click="backfillDestIds">补全落盘记录</el-button>
         </div>
 
         <el-alert v-if="loadError" type="error" :title="loadError" :closable="false" show-icon
@@ -181,6 +182,10 @@
             <el-option v-for="b in ledgerBatches" :key="b.batch_id" :value="b.batch_id"
                        :label="`${fmtTime(b.t0)} · ${b.c} 个文件`" />
           </el-select>
+          <el-select v-model="ledgerFilter.category" placeholder="分类" clearable style="width: 110px"
+                     @change="loadLedgerFromFirstPage">
+            <el-option v-for="c in ledgerCategories" :key="c" :label="c" :value="c" />
+          </el-select>
           <el-input v-model="ledgerFilter.keyword" placeholder="搜索文件名 / 目标路径" clearable style="width: 220px"
                     @keyup.enter="loadLedgerFromFirstPage" @clear="loadLedgerFromFirstPage">
             <template #prefix><el-icon><Search /></el-icon></template>
@@ -204,6 +209,12 @@
           <el-table-column prop="orig_name" label="文件名" min-width="200" show-overflow-tooltip />
           <el-table-column prop="orig_path" label="源位置" width="160" show-overflow-tooltip />
           <el-table-column prop="dest_path" label="目标位置" min-width="220" show-overflow-tooltip />
+          <el-table-column label="分类" width="90">
+            <template #default="{ row }">
+              <el-tag v-if="row.category" size="small" effect="plain">{{ row.category }}</el-tag>
+              <span v-else style="color: var(--saas-text-sub)">—</span>
+            </template>
+          </el-table-column>
           <el-table-column prop="rule_label" label="规则" width="170" show-overflow-tooltip />
           <el-table-column label="状态" width="110">
             <template #default="{ row }">
@@ -319,6 +330,7 @@ const page = ref(1)
 const size = ref(50)  // 每页条数：默认 50，可在分页器里切换（20/50/100）
 const loading = ref(false)
 const retrying = ref(false)
+const backfilling = ref(false)
 const filter = reactive({ status: '', category: '', kind: '', search: '' })
 const statusCounts = ref({ all: 0 })
 const QUICK_STATUS_CHIPS = [
@@ -384,7 +396,25 @@ const retryAll = async () => {
 }
 const rowHasActions = (row) => ['failed', 'skipped', 'blocked', 'queued', 'duplicate'].includes(row.status)
   || (row.status === 'success' && row.kind === 'share' && row.channel && row.message_id)
-  || (row.kind === 'share' && !['queued', 'running', 'submitted'].includes(row.status))
+  || (['share', 'offline'].includes(row.kind) && !['queued', 'running', 'submitted'].includes(row.status))
+
+const backfillDestIds = async () => {
+  if (!await confirmAction({
+    title: '补全历史记录的落盘条目？',
+    message: '将扫描已成功但缺少落盘条目的转存/云下载记录，在各自目标目录中按标题匹配顶层文件/文件夹并回填（仅补全有把握的唯一匹配，匹配不确定的会跳过）。补全后自动归档的「转存分类联动」才能反查这些历史文件的分类；操作会读取网盘目录，可能耗时数十秒。',
+    confirmText: '开始补全',
+  })) return
+  backfilling.value = true
+  try {
+    const { data } = await api.post('/api/transfers/backfill-dest-ids', {})
+    if (!data.scanned) {
+      ElMessage.info(data.msg || '没有需要补全的成功记录')
+    } else {
+      saveOk('补全完成', `扫描 ${data.scanned} 条：补全 ${data.updated || 0} 条，未匹配 ${data.unmatched || 0} 条`)
+    }
+    load()
+  } catch (e) { ElMessage.error(errMsg(e)) } finally { backfilling.value = false }
+}
 
 const onActionCanceled = () => {
   if (items.value.length <= 1 && page.value > 1) page.value -= 1
@@ -402,9 +432,10 @@ const ledgerItems = ref([])
 const ledgerTotal = ref(0)
 const ledgerPage = ref(1)
 const ledgerSize = ref(50)
-const ledgerFilter = reactive({ undone: '', rule_id: null, batch_id: '', keyword: '' })
+const ledgerFilter = reactive({ undone: '', rule_id: null, batch_id: '', keyword: '', category: '' })
 const ledgerRules = ref([])
 const ledgerBatches = ref([])
+const ledgerCategories = ref([])
 
 const ledgerBatchAlive = computed(() => {
   const b = ledgerBatches.value.find((x) => x.batch_id === ledgerFilter.batch_id)
@@ -428,6 +459,7 @@ const loadLedger = async () => {
         undone: ['0', '1', 'note'].includes(ledgerFilter.undone) ? ledgerFilter.undone : '',
         rule_id: ledgerFilter.rule_id || 0,
         batch_id: ledgerFilter.batch_id, keyword: ledgerFilter.keyword,
+        category: ledgerFilter.category || '',
         page: ledgerPage.value, size: ledgerSize.value,
       },
     })
@@ -442,6 +474,7 @@ const loadLedger = async () => {
     ledgerItems.value = nextItems
     ledgerTotal.value = nextTotal
     ledgerBatches.value = data.batches || []
+    ledgerCategories.value = data.categories || []
     ledgerLoaded.value = true
   } catch (e) {
     if (seq === ledgerSeq) ElMessage.error(errMsg(e))

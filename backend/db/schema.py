@@ -233,6 +233,7 @@ CREATE TABLE IF NOT EXISTS organized_records(
     dest_path TEXT DEFAULT '',
     dest_name TEXT DEFAULT '',
     action TEXT DEFAULT '',
+    category TEXT NOT NULL DEFAULT '',   -- 自动归档移动时的规则转存分类（空=不限分类）
     status TEXT NOT NULL DEFAULT 'done',
     note TEXT NOT NULL DEFAULT '',
     tmdb_id INTEGER,

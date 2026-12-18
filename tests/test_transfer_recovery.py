@@ -213,9 +213,17 @@ def test_reclassify_updates_records_and_future_inherit(monkeypatch):
     r5 = client.post("/api/transfers/97001/reclassify", headers=h)
     assert r5.status_code == 400 and "排队/转存中" in r5.json()["detail"]
 
-    # 错误分支：云下载记录不支持改判
+    # 云下载记录同样支持按当前规则改判：更新同链接云下载记录，不串改同码分享记录
     db.execute(
         "INSERT INTO transfers(id,account_id,kind,share_code,title,status,created_at)"
-        " VALUES(97104,1,'offline','off001','云下载测试','success',0)")
+        " VALUES(97104,1,'offline','off001',?,'success',0)", (msg_text,))
+    db.execute(
+        "INSERT INTO transfers(id,account_id,kind,share_code,title,status,created_at)"
+        " VALUES(97105,1,'share','off001','凡人修仙传 第05集','success',0)")
     r6 = client.post("/api/transfers/97104/reclassify", headers=h)
-    assert r6.status_code == 400 and "仅分享转存记录" in r6.json()["detail"]
+    assert r6.status_code == 200 and r6.json()["category"] == "动漫"
+    assert r6.json()["target_dir"] == "/媒体库/动漫"
+    off_row = db.query("SELECT category,target_dir FROM transfers WHERE id=97104", one=True)
+    share_row = db.query("SELECT category FROM transfers WHERE id=97105", one=True)
+    assert off_row["category"] == "动漫" and off_row["target_dir"] == "/媒体库/动漫"
+    assert share_row["category"] == ""

@@ -60,6 +60,9 @@ def _migrate(conn=None):
         conn.execute("ALTER TABLE organized_records ADD COLUMN status TEXT NOT NULL DEFAULT 'done'")
     if "note" not in ocols:
         conn.execute("ALTER TABLE organized_records ADD COLUMN note TEXT NOT NULL DEFAULT ''")
+    # 自动归档整理账本记录规则转存分类（旧记录为空，查询时回落规则当前分类）
+    if "category" not in ocols:
+        conn.execute("ALTER TABLE organized_records ADD COLUMN category TEXT NOT NULL DEFAULT ''")
     # 整理规则的媒体类型（movie 规则跳过带集数标识文件，解两库同名错位归档）
     # 与云下载目录模式（按父目录名匹配，仅云下载目录的规则可开启）
     acols = {r["name"] for r in conn.execute("PRAGMA table_info(auto_move_rules)")}

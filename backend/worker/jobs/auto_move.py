@@ -11,7 +11,7 @@ from ...core import logstream, transfer_gate
 from ...pan115 import client as pan, manager as pan_mgr
 from .. import scan_index
 from .auto_move_category import (
-    build_transfer_category_map,
+    build_transfer_category_context,
     claimed_categories_by_source,
     norm_move_dir,
     rule_category_args,
@@ -241,15 +241,19 @@ async def _execute_auto_move_inner(
                     bool(db.get_setting("auto_move_season_folder", True)),
                     bool(db.get_setting("auto_move_fuzzy_t2s", True)),
                     bool(db.get_setting("auto_move_dedup_by_episode", True)),
+                    bool(db.get_setting("auto_move_dir_match_root_files", False)),
                 )
 
-            scan_subdirs, global_mode, season_folder, fuzzy_t2s, dedup_by_episode = await asyncio.to_thread(_load_move_opts)
+            (scan_subdirs, global_mode, season_folder, fuzzy_t2s, dedup_by_episode,
+             dir_match_root_files) = await asyncio.to_thread(_load_move_opts)
             wanted_ids = {str(x) for x in include_ids} if include_ids is not None else None
             risk_aborted = False
             scan_cache: dict = {}
-            # 转存分类联动：限定分类规则按文件所属转存记录分类认领；未限定规则避开已被认领的分类
-            claimed_by_source = claimed_categories_by_source(rules)
-            cat_maps: dict[str, dict[str, str]] = {}
+            # 云下载目录模式运行时兜底：配置漂移（路由里的云下载目录后来改了）则跳过并告警
+            cd_dirs = await asyncio.to_thread(cloud_download_dirs)
+            # 转存分类联动：限定分类规则按文件所属转存记录分类认领；未限定规则避开已被有效规则认领的分类
+            claimed_by_source = claimed_categories_by_source(rules, cloud_dirs=cd_dirs, global_mode=global_mode)
+            cat_maps: dict[str, tuple[dict[str, str], dict[str, str]]] = {}
 
             # 跨规则同名歧义预检：≥2 个总库规则时，收集被多库共有的剧名关键词。
             # 复用 scan_cache——预检列过的库根目录，移动阶段零重复请求
@@ -271,8 +275,6 @@ async def _execute_auto_move_inner(
                         f"{sorted(ambiguous_kws)[:5]}，无集数标识的裸文件名将留源目录交用户手动处理")
 
             # 云下载目录模式运行时兜底：配置漂移（路由里的云下载目录后来改了）则跳过并告警
-            cd_dirs = await asyncio.to_thread(cloud_download_dirs)
-
             for r in rules:
                 s_dir = r.get("source_dir", "").strip()
                 t_dir = r.get("target_dir", "").strip()
@@ -288,11 +290,12 @@ async def _execute_auto_move_inner(
                 kw = (r.get("keyword", "") or pan.extract_target_folder_name(t_dir)).strip()
                 rule_cat, exclude_cats = rule_category_args(r, claimed_by_source)
                 cat_map: dict[str, str] = {}
+                folder_map: dict[str, str] = {}
                 if rule_cat or exclude_cats:
                     src_key = norm_move_dir(s_dir)
                     if src_key not in cat_maps:
-                        cat_maps[src_key] = build_transfer_category_map(aid, s_dir)
-                    cat_map = cat_maps[src_key]
+                        cat_maps[src_key] = build_transfer_category_context(aid, s_dir)
+                    cat_map, folder_map = cat_maps[src_key]
 
                 if effective_mode == "exact" and not kw:
                     msg = f"规则 #{r['id']} 目标目录「{t_dir}」未能提取有效文件夹名称，跳过"
@@ -332,7 +335,9 @@ async def _execute_auto_move_inner(
                         allow_english=bool(r.get("allow_english")),
                         rule_category=rule_cat,
                         category_by_top_id=cat_map,
+                        category_by_folder=folder_map,
                         exclude_categories=exclude_cats,
+                        dir_match_root_files=dir_match_root_files,
                         skip_stats_out=moved_skip,
                         include_ids=wanted_ids,
                     )
@@ -344,20 +349,20 @@ async def _execute_auto_move_inner(
                     # 整理账本：成功移动的文件逐条落记录（撤销与「整理记录」页的数据源）。
                     # 只在移动成功后落账；账本写入失败不回滚移动，只记警告（移动已实际发生）
                     if moved_items:
-                        def _write_ledger(items=moved_items, rid=r["id"], bid=batch_id):
+                        def _write_ledger(items=moved_items, rid=r["id"], bid=batch_id, cat=rule_cat):
                             now = time.time()
                             with db.transaction() as con:
                                 for it in items:
                                     con.execute(
                                         "INSERT INTO organized_records(account_id,task_id,file_id,parent_cid,size,"
-                                        "orig_path,orig_name,dest_cid,dest_path,dest_name,action,"
+                                        "orig_path,orig_name,dest_cid,dest_path,dest_name,action,category,"
                                         "batch_id,undone,undo_note,created_at) "
-                                        "VALUES(?,?,?,?,?,?,?,?,?,?,'auto_move',?,0,'',?)",
+                                        "VALUES(?,?,?,?,?,?,?,?,?,?,'auto_move',?,?,0,'',?)",
                                         (aid, int(rid), str(it["id"]), str(it.get("from_cid") or ""),
                                          int(it.get("size") or 0), str(it.get("from_path") or ""),
                                          str(it["name"]), str(it.get("dest_cid") or ""),
                                          str(it.get("dest_path") or ""), str(it["name"]),
-                                         bid, now))
+                                         cat, bid, now))
                         try:
                             await asyncio.to_thread(_write_ledger)
                         except Exception as le:

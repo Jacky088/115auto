@@ -40,10 +40,18 @@
         </el-table-column>
         <el-table-column label="源目录（扫描位置）" min-width="190">
           <template #default="{ row }">
-            <el-button class="dir-btn" @click="$emit('pick-dir', { row, kind: 'move_source' })">
-              <el-icon><FolderOpened /></el-icon>
-              <span>{{ row.source_dir || '请选择源目录' }}</span>
-            </el-button>
+            <div style="display: flex; align-items: center; gap: 4px">
+              <el-button class="dir-btn" style="flex: 1; min-width: 0" @click="$emit('pick-dir', { row, kind: 'move_source' })">
+                <el-icon><FolderOpened /></el-icon>
+                <span>{{ row.source_dir || '请选择源目录' }}</span>
+              </el-button>
+              <el-tooltip placement="top" :disabled="sourceInRoutes(row)"
+                          content="该源目录不是任何分类的转存/云下载目录（分类路由未把文件落盘到这里）：按分类限定的规则可能匹配不到转存记录，请核对分类路由目录">
+                <el-icon v-if="!sourceInRoutes(row)" style="color: var(--el-color-warning); flex-shrink: 0">
+                  <WarningFilled />
+                </el-icon>
+              </el-tooltip>
+            </div>
           </template>
         </el-table-column>
         <el-table-column label="目标目录（移入位置）" min-width="190">
@@ -82,16 +90,25 @@
             </span>
           </template>
           <template #default="{ row }">
-            <el-select
-              v-model="row.category"
-              size="small"
-              clearable
-              placeholder="不限"
-              style="width: 100px"
-              @change="$emit('save-rule', row)"
-            >
-              <el-option v-for="c in categories" :key="c" :label="c" :value="c" />
-            </el-select>
+            <div style="display: flex; align-items: center; gap: 2px">
+              <el-tooltip placement="top" :disabled="!isStaleCategory(row)"
+                          :content="`转存分类「${row.category}」已不在分类路由中（可能已改名或删除）：本规则将不会认领任何文件，请重新选择分类或清空`">
+                <el-select
+                  v-model="row.category"
+                  size="small"
+                  clearable
+                  placeholder="不限"
+                  style="width: 100px"
+                  @change="$emit('save-rule', row)"
+                >
+                  <el-option v-for="c in categories" :key="c" :label="c" :value="c" />
+                  <el-option v-if="isStaleCategory(row)" :label="`${row.category}（已失效）`" :value="row.category" />
+                </el-select>
+              </el-tooltip>
+              <el-icon v-if="isStaleCategory(row)" style="color: var(--el-color-warning); flex-shrink: 0">
+                <WarningFilled />
+              </el-icon>
+            </div>
           </template>
         </el-table-column>
         <el-table-column width="120">
@@ -218,10 +235,16 @@ const props = defineProps({
   categories: {
     type: Array,
     default: () => []
+  },
+  routeDirs: {
+    type: Array,
+    default: () => []
   }
 })
 
 defineEmits(['add', 'pick-dir', 'save-rule', 'delete-rule', 'toggle-dir-match', 'preview-rule'])
 
 const cloudValid = (row) => (props.cloudDirs || []).includes(normPath(row.source_dir))
+const isStaleCategory = (row) => !!row.category && !(props.categories || []).includes(row.category)
+const sourceInRoutes = (row) => !row.source_dir || (props.routeDirs || []).includes(normPath(row.source_dir))
 </script>

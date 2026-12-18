@@ -1,6 +1,8 @@
 """转存任务列表、重试、手动入队、批量删除与向前补全路由。"""
 import asyncio
+import re
 import time
+from urllib.parse import unquote
 
 from fastapi import APIRouter, Depends, HTTPException
 
@@ -83,7 +85,7 @@ def retry_transfer(t_id: int, force: bool = False, _=Depends(require_user)):
 
 @router.post("/transfers/{t_id}/reclassify")
 def reclassify_transfer(t_id: int, _=Depends(require_user)):
-    """按当前分类规则重新判定该分享的分类与目标目录，并更新同分享全部记录。
+    """按当前分类规则重新判定该分享/云下载记录的分类与目标目录，并更新同链接全部记录。
 
     后续追更沿用历史目录时读取最新成功记录，因此改判后新集数会进入新目录。
     已转存的旧文件不会自动移动：建议先把旧目录里的文件移动到新目录再改判，
@@ -93,40 +95,71 @@ def reclassify_transfer(t_id: int, _=Depends(require_user)):
     row = db.query("SELECT * FROM transfers WHERE id=? AND account_id=?", (t_id, aid), one=True)
     if not row:
         raise HTTPException(404, "记录不存在")
-    if row["kind"] != "share":
-        raise HTTPException(400, "仅分享转存记录支持按当前规则改判")
+    kind = str(row["kind"] or "share")
+    if kind not in ("share", "offline"):
+        raise HTTPException(400, "仅分享转存与云下载记录支持按当前规则改判")
     if row["status"] in ("queued", "running", "submitted"):
         raise HTTPException(400, "该任务正在排队或转存中，请等待结束后再改判")
     code = row["share_code"]
     active = db.query(
-        "SELECT id FROM transfers WHERE account_id=? AND share_code=? AND kind='share'"
-        " AND status IN ('queued','running','submitted') LIMIT 1", (aid, code), one=True)
+        "SELECT id FROM transfers WHERE account_id=? AND share_code=? AND kind=?"
+        " AND status IN ('queued','running','submitted') LIMIT 1", (aid, code, kind), one=True)
     if active:
-        raise HTTPException(400, f"该分享已有排队/转存中的任务 #{active['id']}，请等待结束后再改判")
-    msg = db.query(
-        "SELECT text FROM messages WHERE account_id=? AND channel=? AND message_id=?",
-        (aid, row["channel"] or "", row["message_id"] or 0), one=True)
-    text = str((msg["text"] if msg else "") or row["title"] or "").strip()
+        raise HTTPException(400, f"该链接已有排队/转存中的任务 #{active['id']}，请等待结束后再改判")
+    if kind == "offline":
+        text = str(row["title"] or "").strip()
+        if not text:
+            m_dn = re.search(r"dn=([^&]+)", unquote(str(row["share_url"] or "")))
+            text = unquote(m_dn.group(1)).strip() if m_dn else ""
+        channel = None
+    else:
+        msg = db.query(
+            "SELECT text FROM messages WHERE account_id=? AND channel=? AND message_id=?",
+            (aid, row["channel"] or "", row["message_id"] or 0), one=True)
+        text = str((msg["text"] if msg else "") or row["title"] or "").strip()
+        channel = row["channel"] or None
     if not text:
-        raise HTTPException(400, "缺少原始消息文本，无法按当前规则改判")
-    cat, matched = classifier.classify(text, account_id=aid, channel=row["channel"] or None)
+        raise HTTPException(400, "缺少标题或原始消息文本，无法按当前规则改判")
+    cat, matched = classifier.classify(text, account_id=aid, channel=channel)
     if not cat:
         raise HTTPException(400, "当前规则未命中任何分类，请先在「匹配规则」测试并补充规则后再改判")
-    new_dir = classifier.resolve_target(cat, kind="share", account_id=aid)
+    new_dir = classifier.resolve_target(cat, kind=kind, account_id=aid)
     if not new_dir:
-        raise HTTPException(400, f"当前规则判为「{cat}」，但该分类未配置目录映射或设为跳过，请先到「转存整理」配置")
+        label = "云下载目录" if kind == "offline" else "目录映射"
+        raise HTTPException(400, f"当前规则判为「{cat}」，但该分类未配置{label}或设为跳过，请先到「转存整理」配置")
     old_cat = str(row["category"] or "")
     old_dir = str(row["target_dir"] or "")
     n = db.execute(
         "UPDATE transfers SET category=?, target_dir=?, inherit_note=''"
-        " WHERE account_id=? AND share_code=? AND kind='share'",
-        (cat, new_dir, aid, code))
+        " WHERE account_id=? AND share_code=? AND kind=?",
+        (cat, new_dir, aid, code, kind))
+    link_label = "同链接" if kind == "offline" else "同分享"
     logstream.info(
         "transfer",
         f"任务 #{t_id} 按当前规则改判：{old_cat or '-'} → {cat}（{matched or '规则'}），"
-        f"目标目录 {old_dir or '-'} → {new_dir}（共更新 {n} 条同分享记录，后续追更沿用新目录）")
+        f"目标目录 {old_dir or '-'} → {new_dir}（共更新 {n} 条{link_label}记录，后续追更沿用新目录）")
     return {"ok": True, "category": cat, "target_dir": new_dir, "matched": matched,
-            "old_category": old_cat, "old_target_dir": old_dir, "affected": n}
+            "old_category": old_cat, "old_target_dir": old_dir, "affected": n, "kind": kind}
+
+
+@router.post("/transfers/backfill-dest-ids")
+async def backfill_transfer_dest_ids(body: dict | None = None, _=Depends(require_user)):
+    """补全历史成功记录的落盘条目（dest_ids/dest_cid），供自动归档「转存分类联动」反查。"""
+    aid = pan_mgr.resolve_account_id(None)
+    try:
+        limit = int((body or {}).get("limit") or 200)
+    except (TypeError, ValueError):
+        limit = 200
+    limit = max(1, min(limit, 500))
+    from ...worker.jobs.dest_backfill import backfill_dest_ids
+    with pan_mgr.account_scope(aid):
+        res = await asyncio.to_thread(backfill_dest_ids, aid, limit)
+    if not res.get("scanned"):
+        return {"ok": True, **res, "msg": "没有需要补全的成功记录（均已有落盘条目）"}
+    logstream.info(
+        "transfer",
+        f"补全落盘记录：扫描 {res['scanned']} 条，补全 {res['updated']} 条，未匹配 {res['unmatched']} 条")
+    return {"ok": True, **res}
 
 
 @router.post("/transfers/retry-failed")

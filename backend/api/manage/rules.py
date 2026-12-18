@@ -77,9 +77,15 @@ def get_rules(_=Depends(require_user)):
         custom_map = classifier.normalize_type_word_map(raw_map)
     except ValueError:
         custom_map = []
+    am_cats: dict[str, int] = {}
+    for r in db.query(
+            "SELECT category, count(*) c FROM auto_move_rules WHERE account_id=?"
+            " AND COALESCE(category,'')<>'' GROUP BY category", (aid,)):
+        am_cats[str(r["category"])] = int(r["c"])
     return {
         "rules": rules_out,
         "routes": [dict(r) for r in db.query("SELECT * FROM routes WHERE account_id=? ORDER BY category", (aid,))],
+        "auto_move_categories": am_cats,
         "unclassified_action": db.get_account_setting(aid, "unclassified_action", "skip"),
         "type_field_enabled": classifier.type_field_enabled(),
         "type_word_map": custom_map or classifier.DEFAULT_TYPE_WORD_MAP,
@@ -165,6 +171,8 @@ def save_rules(body: dict, _=Depends(require_user)):
 
     if cleaned_rules is not None or cleaned_routes is not None:
         # 全部校验通过后同一事务原子提交，防止 rules 成功但 routes 校验失败导致半套状态
+        sync_renamed: list[dict] = []
+        sync_cleared: list[dict] = []
         with db.transaction() as con:
             if cleaned_rules is not None:
                 con.execute("DELETE FROM rules WHERE account_id=?", (aid,))
@@ -173,9 +181,50 @@ def save_rules(body: dict, _=Depends(require_user)):
                     " VALUES(?,?,?,?,?,?,?,?)", cleaned_rules)
                 saved_rules = len(cleaned_rules)
             if cleaned_routes is not None:
+                old_rows = con.execute(
+                    "SELECT category, target_dir, offline_dir FROM routes WHERE account_id=?", (aid,)).fetchall()
+                old_map = {str(r["category"]): (str(r["target_dir"] or ""), str(r["offline_dir"] or ""))
+                           for r in old_rows}
+                new_map = {c: (t, o) for (_aid, c, t, o) in cleaned_routes}
+                removed = [c for c in old_map if c not in new_map]
+                added = [c for c in new_map if c not in old_map]
+                # 同名目录签名在「被删分类」中唯一时，才把新增分类视作改名并同步归档规则分类
+                sig_removed: dict[tuple, int] = {}
+                for c in removed:
+                    sig_removed[old_map[c]] = sig_removed.get(old_map[c], 0) + 1
+                rename_pairs: list[tuple[str, str]] = []
+                for old_cat in removed:
+                    sig = old_map[old_cat]
+                    cands = [n for n in added if new_map[n] == sig]
+                    if sig_removed.get(sig) == 1 and len(cands) == 1:
+                        rename_pairs.append((old_cat, cands[0]))
+                renamed_old = {o for o, _ in rename_pairs}
+                for old_cat, new_cat in rename_pairs:
+                    n = con.execute(
+                        "UPDATE auto_move_rules SET category=? WHERE account_id=? AND category=?",
+                        (new_cat, aid, old_cat)).rowcount
+                    if n:
+                        sync_renamed.append({"from": old_cat, "to": new_cat, "rules": n})
+                for old_cat in removed:
+                    if old_cat in renamed_old:
+                        continue
+                    n = con.execute(
+                        "UPDATE auto_move_rules SET category='' WHERE account_id=? AND category=?",
+                        (aid, old_cat)).rowcount
+                    if n:
+                        sync_cleared.append({"category": old_cat, "rules": n})
                 con.execute("DELETE FROM routes WHERE account_id=?", (aid,))
                 con.executemany("INSERT INTO routes(account_id,category,target_dir,offline_dir) VALUES(?,?,?,?)",
                                 cleaned_routes)
+        if sync_renamed or sync_cleared:
+            desc = []
+            for x in sync_renamed:
+                desc.append(f"分类「{x['from']}」改名为「{x['to']}」，同步 {x['rules']} 条归档规则")
+            for x in sync_cleared:
+                desc.append(f"分类「{x['category']}」已删除，{x['rules']} 条归档规则分类已清空（不再限定分类）")
+            logstream.info("rules", "目录映射变更联动归档规则：" + "；".join(desc))
+    else:
+        sync_renamed, sync_cleared = [], []
 
     if "unclassified_action" in body:
         db.set_account_setting(aid, "unclassified_action", _clean_dir_action(body["unclassified_action"]))
@@ -193,7 +242,7 @@ def save_rules(body: dict, _=Depends(require_user)):
     if "type_field_classify_enabled" in type_updates:
         parts.append("类型字段开关")
     logstream.info("rules", f"分类规则/目录映射已更新（{'、'.join(parts) or '无变更'}）")
-    return {"ok": True}
+    return {"ok": True, "auto_move_sync": {"renamed": sync_renamed, "cleared": sync_cleared}}
 
 
 @router.post("/rules/reset")

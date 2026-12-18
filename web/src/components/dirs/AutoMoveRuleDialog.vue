@@ -241,7 +241,7 @@ const confirmAddMoveRule = async () => {
   }
   submitting.value = true
   try {
-    await api.post('/api/auto-move/rules', {
+    const { data } = await api.post('/api/auto-move/rules', {
       source_dir: newRuleForm.value.source_dir,
       target_dir: newRuleForm.value.target_dir,
       keyword: newRuleForm.value.keyword || extractKeyword(newRuleForm.value.target_dir),
@@ -253,6 +253,7 @@ const confirmAddMoveRule = async () => {
     })
     visible.value = false
     ElMessage.success('归档规则已添加')
+    if (data?.warning) ElMessage.warning({ message: data.warning, duration: 6000 })
     emit('created')
   } catch (e) {
     ElMessage.error(errMsg(e))

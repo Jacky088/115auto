@@ -10,10 +10,38 @@ from ... import database as db
 from ...core import logstream, transfer_gate
 from ...pan115 import client as pan, manager as pan_mgr
 from ...worker import jobs, scan_index
+from ...worker.jobs.auto_move_category import norm_move_dir
 from ..deps import require_user
 from ._common import _clamp_page, _like_escape
 
 router = APIRouter()
+
+
+def _route_dirs(aid: int) -> list[str]:
+    """当前工作区所有分类路由的落盘目录（分享转存目录 + 云下载目录，排除 skip）。"""
+    dirs: set[str] = set()
+    for r in db.query("SELECT target_dir, offline_dir FROM routes WHERE account_id=?", (aid,)):
+        for raw in (r["target_dir"], r["offline_dir"]):
+            d = str(raw or "").strip()
+            if not d or d.lower() == "skip":
+                continue
+            dirs.add(norm_move_dir(d))
+    return sorted(d for d in dirs if d)
+
+
+def _mixed_category_sources(rules: list[dict]) -> list[str]:
+    """同源目录下同时存在「限定分类」与「未限定分类」启用规则的源目录列表。"""
+    seen: dict[str, dict[str, bool]] = {}
+    for r in rules:
+        if not r.get("enabled"):
+            continue
+        src = norm_move_dir(r.get("source_dir", ""))
+        if not src:
+            continue
+        flag = bool(str(r.get("category") or "").strip())
+        rec = seen.setdefault(src, {"cat": False, "plain": False})
+        rec["cat" if flag else "plain"] = True
+    return sorted(src for src, rec in seen.items() if rec["cat"] and rec["plain"])
 
 
 def workspace_label(aid: int) -> str:
@@ -61,6 +89,8 @@ def get_auto_move_rules(_=Depends(require_user)):
         "rules": rules,
         "categories": [str(r["category"]) for r in db.query(
             "SELECT DISTINCT category FROM routes WHERE account_id=? ORDER BY category", (aid,)) if r["category"]],
+        "route_dirs": _route_dirs(aid),
+        "mixed_sources": _mixed_category_sources(rules),
         "cloud_dirs": jobs.cloud_download_dirs(),
         "settings": {
             "auto_move_enabled": bool(db.get_account_setting(aid, "auto_move_enabled", False)),
@@ -74,6 +104,7 @@ def get_auto_move_rules(_=Depends(require_user)):
             "auto_move_season_folder": bool(db.get_setting("auto_move_season_folder", True)),
             "auto_move_fuzzy_t2s": bool(db.get_setting("auto_move_fuzzy_t2s", True)),
             "auto_move_dedup_by_episode": bool(db.get_setting("auto_move_dedup_by_episode", True)),
+            "auto_move_dir_match_root_files": bool(db.get_setting("auto_move_dir_match_root_files", False)),
         },
         "is_organizing": transfer_gate.is_auto_move_running(),
         "active_mode": transfer_gate.get_exclusive_status().get("active_mode", "none"),
@@ -166,7 +197,48 @@ def save_auto_move_rule(body: dict, _=Depends(require_user)):
     logstream.info("auto_move", f"已保存整理规则 [{source_dir} ➔ {target_dir} / {mode_desc}{type_desc}{cat_desc}] (关键词: {keyword or '自动'})")
     if not enabled:
         auto_disable_if_no_rules(aid, "已无启用的整理规则")
-    return {"ok": True}
+    # 非阻断提示：源目录不是任何分类的转存/云下载目录时，分类联动可能匹配不到转存记录
+    warnings: list[str] = []
+    route_dirs = _route_dirs(aid)
+    if source_dir not in route_dirs:
+        warnings.append(
+            f"源目录 {source_dir} 不是任何分类的转存/云下载目录（当前：{'、'.join(route_dirs) or '未配置'}），"
+            "转存/云下载记录不会落到该目录，按分类限定的规则可能匹配不到文件；请确认源目录与分类路由一致")
+    if category and category not in {str(r["category"]) for r in db.query(
+            "SELECT DISTINCT category FROM routes WHERE account_id=?", (aid,))}:
+        warnings.append(f"转存分类「{category}」已不在分类路由中，本规则将不会认领任何文件，请重新选择分类或清空")
+    warning = "；".join(warnings)
+    if warning:
+        logstream.warn("auto_move", f"整理规则 #{rule_id or '新'} 提示：{warning}")
+    return {"ok": True, "warning": warning}
+
+
+@router.post("/auto-move/rules/batch-category")
+def batch_set_auto_move_category(body: dict, _=Depends(require_user)):
+    """批量给某源目录下所有「未限定分类」的规则补全分类（混合规则一键对齐）。"""
+    aid = pan_mgr.resolve_account_id(None)
+    source_dir = _norm_move_dir(body.get("source_dir", ""), "源目录")
+    category = str(body.get("category") or "").strip()
+    if len(category) > 40:
+        raise HTTPException(400, "转存分类名称过长（最多 40 个字符）")
+    if category:
+        known = {str(r["category"]) for r in db.query(
+            "SELECT DISTINCT category FROM routes WHERE account_id=?", (aid,))}
+        if category not in known:
+            raise HTTPException(400, f"转存分类「{category}」不存在，请先在分类路由中添加该分类")
+    rows = db.query("SELECT id, source_dir FROM auto_move_rules WHERE account_id=? AND COALESCE(category,'')=''", (aid,))
+    ids = [int(r["id"]) for r in rows if norm_move_dir(r["source_dir"]) == source_dir]
+    n = 0
+    if ids:
+        with db.transaction() as con:
+            cur = con.execute(
+                f"UPDATE auto_move_rules SET category=? WHERE account_id=? AND COALESCE(category,'')=''"
+                f" AND id IN ({','.join('?' for _ in ids)})", (category, aid, *ids))
+            n = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+    logstream.info(
+        "auto_move",
+        f"批量补全整理规则分类：源目录 {source_dir} 的 {n} 条未限定规则 → {'仅分类「' + category + '」' if category else '清空分类'}")
+    return {"ok": True, "updated": n, "source_dir": source_dir, "category": category}
 
 
 @router.delete("/auto-move/rules/{rule_id}")
@@ -273,6 +345,8 @@ def update_auto_move_settings(body: dict, _=Depends(require_user)):
         db.set_setting("auto_move_fuzzy_t2s", bool(body["auto_move_fuzzy_t2s"]))
     if "auto_move_dedup_by_episode" in body:
         db.set_setting("auto_move_dedup_by_episode", bool(body["auto_move_dedup_by_episode"]))
+    if "auto_move_dir_match_root_files" in body:
+        db.set_setting("auto_move_dir_match_root_files", bool(body["auto_move_dir_match_root_files"]))
     return {"ok": True, "next_runs": jobs.compute_next_runs()}
 
 
@@ -376,7 +450,7 @@ async def preview_auto_move_cancel(body: dict | None = None, _=Depends(require_u
 
 @router.get("/auto-move/records")
 def list_auto_move_records(rule_id: int = 0, undone: str = "all", batch_id: str = "",
-                           keyword: str = "", page: int = 1, size: int = 50,
+                           keyword: str = "", category: str = "", page: int = 1, size: int = 50,
                            _=Depends(require_user)):
     """整理账本（定时自动归档分流的移动记录）：平铺分页 + 批次列表。"""
     aid = pan_mgr.resolve_account_id(None)
@@ -392,6 +466,9 @@ def list_auto_move_records(rule_id: int = 0, undone: str = "all", batch_id: str 
     if batch_id:
         where.append("batch_id=?")
         params.append(batch_id.strip()[:64])
+    if category.strip():
+        where.append("category=?")
+        params.append(category.strip()[:40])
     if keyword.strip():
         esc = _like_escape(keyword.strip()[:100])
         where.append("(orig_name LIKE ? ESCAPE '\\' OR dest_path LIKE ? ESCAPE '\\')")
@@ -402,21 +479,27 @@ def list_auto_move_records(rule_id: int = 0, undone: str = "all", batch_id: str 
     rows = db.query(
         f"SELECT * FROM organized_records WHERE {w} ORDER BY id DESC LIMIT ? OFFSET ?",
         tuple(params + [size_n, (page_n - 1) * size_n]))
-    rule_rows = db.query("SELECT id, source_dir, target_dir, keyword, mode FROM auto_move_rules WHERE account_id=?", (aid,))
+    rule_rows = db.query("SELECT id, source_dir, target_dir, keyword, mode, category FROM auto_move_rules WHERE account_id=?", (aid,))
     rule_map = {r["id"]: r for r in (dict(x) for x in rule_rows)}
     items = []
     for r in rows:
         d = dict(r)
         rr = rule_map.get(int(d["task_id"] or 0))
         d["rule_label"] = (f"{rr['source_dir']} ➔ {rr['target_dir']}" if rr else "规则已删除")
+        if not d.get("category") and rr:
+            d["category"] = str(rr.get("category") or "")
         items.append(d)
+    cats = [str(r["category"]) for r in db.query(
+        "SELECT DISTINCT category FROM organized_records WHERE account_id=? AND action='auto_move'"
+        " AND COALESCE(category,'')<>'' ORDER BY category", (aid,)) if r["category"]]
     batches = [dict(b) for b in db.query(
         "SELECT batch_id, count(*) c, min(created_at) t0, max(created_at) t1,"
         " sum(CASE WHEN undone=0 THEN 1 ELSE 0 END) alive,"
         " GROUP_CONCAT(DISTINCT task_id) rule_ids"
         " FROM organized_records WHERE account_id=? AND action='auto_move' GROUP BY batch_id ORDER BY t0 DESC LIMIT 60",
         (aid,))]
-    return {"total": total, "items": items, "page": page_n, "size": size_n, "batches": batches}
+    return {"total": total, "items": items, "page": page_n, "size": size_n,
+            "batches": batches, "categories": cats}
 
 
 @router.post("/auto-move/records/undo")
