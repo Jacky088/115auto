@@ -122,9 +122,15 @@ def test_meta_gc_removes_old_strm(isolated_env):
     assert not old_mv_strm.exists()
 
 
-def test_media_settings_strm_validation_and_rebuild(isolated_env):
+def test_media_settings_strm_validation_and_rebuild(isolated_env, monkeypatch):
     from backend.api import deps
-    from backend.core import transfer_gate
+    from backend.core import transfer_gate, url_safety
+    # 离线 CI 环境无外网 DNS，确定性返回公网 IP，避免域名解析失败掩盖业务校验
+    monkeypatch.setattr(
+        url_safety.socket,
+        "getaddrinfo",
+        lambda host, port=None, *a, **kw: [(2, 1, 6, "", ("93.184.216.34", 0))],
+    )
     app.dependency_overrides[deps.require_user] = lambda: "admin"
     try:
         client = TestClient(app)

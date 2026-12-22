@@ -83,7 +83,14 @@ def test_accounts_crud_and_clone_config(tmp_path: Path):
 def test_workspace_routes_isolated_by_x_account_id(tmp_path: Path):
     """X-Account-Id 隔离频道、分流路由、订阅、STRM 挂载前缀、去重规则与日志；WebDAV 保持全局共用。"""
     p1, p2, p3, p4 = _setup_tmp_db(tmp_path)
-    with p1, p2, p3, p4, patch("backend.tg.validate.check_channel_access", new=AsyncMock(return_value={"ok": True, "title": "测试频道"})):
+    with (
+        p1,
+        p2,
+        p3,
+        p4,
+        patch("backend.tg.validate.check_channel_access", new=AsyncMock(return_value={"ok": True, "title": "测试频道"})),
+        patch("backend.core.url_safety.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 0))]),
+    ):
         importlib.reload(db)
         db.init()
         try:

@@ -230,6 +230,11 @@ def test_webdav_client_upload_routes_subfolders_and_fallback_delete(tmp_path):
 
 def test_webdav_api_endpoints():
     tc = _authed_client()
+    with patch("backend.core.url_safety.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 0))]):
+        _run_webdav_api_endpoints(tc)
+
+
+def _run_webdav_api_endpoints(tc):
 
     # 1. 读配置
     r = tc.get("/api/backup/webdav/config")

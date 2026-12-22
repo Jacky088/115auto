@@ -22,6 +22,12 @@ def _init_db():
 
 
 def test_outbound_url_validation_blocks_loopback_dns_and_allows_lan(monkeypatch):
+    # 离线 CI 环境无外网 DNS，确定性模拟公网解析结果
+    monkeypatch.setattr(
+        url_safety.socket,
+        "getaddrinfo",
+        lambda host, port=None, *a, **kw: [(2, 1, 6, "", ("93.184.216.34", 0))],
+    )
     assert url_safety.validate_outbound_http_url("https://api.day.app/key", "bark_url") == "https://api.day.app/key"
     assert url_safety.validate_outbound_http_url("http://192.168.1.50:8080", "ntfy_url") == "http://192.168.1.50:8080"
 
