@@ -373,3 +373,108 @@ def test_auto_move_rule_api_saves_and_validates_category():
             })
     finally:
         _cleanup()
+
+
+def test_share_retry_precheck_hit_backfills_dest_ids():
+    """重试预检命中（跳过重复提交与 _verify_receive）时仍须回填 dest_ids，避免分类联动丢失。"""
+    from backend.worker import queue_worker
+
+    _cleanup()
+    try:
+        now = time.time()
+        db.execute(
+            "INSERT INTO transfers(account_id,kind,share_code,receive_code,share_url,title,category,"
+            "target_dir,status,attempts,bypass_filters,force_dedup,created_at) "
+            "VALUES(1,'share','amcatretry1','1234','https://115.com/s/amcatretry1',"
+            "'广州风云.S01E10','电视剧','/最近接收','running',1,1,1,?)",
+            (now,),
+        )
+        job = dict(db.query("SELECT * FROM transfers WHERE share_code='amcatretry1'", one=True))
+        snap = {
+            "title": "广州风云.S01E10",
+            "files": [{"fid": "s1", "fn": "广州风云.S01E10.mkv", "fs": 1024}],
+            "total_size": 1024,
+            "top_names": ["广州风云.S01E10.mkv"],
+            "top_ids": ["s1"],
+        }
+        with patch.object(pan, "share_snap_all", return_value=snap), \
+             patch.object(pan, "mkdirs", return_value=100), \
+             patch.object(pan, "list_file_names", return_value={"广州风云.S01E10.mkv"}), \
+             patch.object(pan, "list_entries", return_value=[{"id": "3587524", "name": "广州风云.S01E10.mkv", "is_dir": False}]), \
+             patch.object(pan, "receive", side_effect=AssertionError("should not call receive")), \
+             patch.object(jobs, "notify_transfer", new=lambda *a, **k: None), \
+             patch.object(jobs, "check_space_alert", new=lambda *a, **k: None):
+            queue_worker._process_one(job)
+        done = dict(db.query("SELECT * FROM transfers WHERE id=?", (job["id"],), one=True))
+        assert done["status"] == "success"
+        assert json.loads(done["dest_ids"]) == ["3587524"]
+        assert amc.build_transfer_category_map(AID, "/最近接收") == {"3587524": "电视剧"}
+    finally:
+        _cleanup()
+
+
+def test_share_already_received_backfills_dest_ids():
+    """115 提示「文件已接收」时跳过 list_file_names 反查，但仍尽力补录 dest_ids。"""
+    from backend.worker import queue_worker
+
+    _cleanup()
+    try:
+        now = time.time()
+        db.execute(
+            "INSERT INTO transfers(account_id,kind,share_code,receive_code,share_url,title,category,"
+            "target_dir,status,attempts,bypass_filters,force_dedup,created_at) "
+            "VALUES(1,'share','amcatdup1','1234','https://115.com/s/amcatdup1',"
+            "'广州风云.S01E10','电视剧','/最近接收','running',0,1,1,?)",
+            (now,),
+        )
+        job = dict(db.query("SELECT * FROM transfers WHERE share_code='amcatdup1'", one=True))
+        snap = {
+            "title": "广州风云.S01E10",
+            "files": [{"fid": "s2", "fn": "广州风云.S01E10.mkv", "fs": 1024}],
+            "total_size": 1024,
+            "top_names": ["广州风云.S01E10.mkv"],
+            "top_ids": ["s2"],
+        }
+        with patch.object(pan, "share_snap_all", return_value=snap), \
+             patch.object(pan, "mkdirs", return_value=100), \
+             patch.object(pan, "list_file_names", side_effect=AssertionError("should not call list_file_names")), \
+             patch.object(pan, "receive", side_effect=pan.Pan115Error("文件已接收，无需重复接收！")), \
+             patch.object(pan, "list_entries", return_value=[{"id": "999888", "name": "广州风云.S01E10.mkv", "is_dir": False}]), \
+             patch.object(jobs, "notify_transfer", new=lambda *a, **k: None), \
+             patch.object(jobs, "check_space_alert", new=lambda *a, **k: None):
+            queue_worker._process_one(job)
+        done = dict(db.query("SELECT * FROM transfers WHERE id=?", (job["id"],), one=True))
+        assert done["status"] == "success"
+        assert json.loads(done["dest_ids"]) == ["999888"]
+        assert amc.build_transfer_category_map(AID, "/最近接收") == {"999888": "电视剧"}
+    finally:
+        _cleanup()
+
+
+def test_auto_move_category_skip_splits_unknown_and_other():
+    """分类跳过统计需区分「未知分类（疑漏记 dest_ids）」与「其他分类」。"""
+    src_cid, dst_cid = 10, 20
+    entries = {
+        src_cid: [
+            {"id": "101", "name": "广州风云.S01E10.mkv", "is_dir": False, "size": 1000},
+            {"id": "102", "name": "广州风云.S01E11.mkv", "is_dir": False, "size": 1000},
+            {"id": "103", "name": "广州风云.S01E12.mkv", "is_dir": False, "size": 1000},
+        ],
+        dst_cid: [{"id": "201", "name": "广州风云 (2026)", "is_dir": True}],
+        201: [],
+    }
+    skips = {}
+    with patch.object(pan, "resolve_dir_cid", side_effect=lambda p: src_cid if p == "/最近接收" else dst_cid), \
+         patch.object(pan, "list_entries", side_effect=lambda cid, limit=2000: list(entries.get(cid, []))):
+        cnt, plan = pan.move_matched_files_for_rule(
+            "/最近接收", "/电视剧", mode="library", dry_run=True,
+            rule_category="电视剧",
+            category_by_top_id={"101": "", "102": "电影", "103": "电视剧"},
+            skip_stats_out=skips,
+        )
+    assert cnt == 1
+    assert skips["category"] == 2
+    assert skips["category_unknown"] == 1
+    assert skips["category_other"] == 1
+    assert plan["skip_category_unknown"] == 1
+    assert plan["skip_category_other"] == 1

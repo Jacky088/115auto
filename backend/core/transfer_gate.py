@@ -21,6 +21,7 @@ _MODE_LABELS = {
     "scrape": "媒体刮削",
     "strm": "STRM 生成",
     "dedupe": "重复清理",
+    "dest_backfill": "补全落盘记录",
 }
 
 # 兼容旧单测直接读写模块级属性（映射到默认账户门闸）
@@ -81,7 +82,7 @@ class AccountGate:
 
     def try_begin_exclusive(self, mode: str, require_running: bool = True) -> tuple[bool, str]:
         global _cancel_requested
-        if mode not in ("auto_move", "organize", "scrape", "strm", "dedupe"):
+        if mode not in ("auto_move", "organize", "scrape", "strm", "dedupe", "dest_backfill"):
             return False, f"无效的独占模式: {mode}"
         if require_running and str(db.get_setting("running", False)).lower() != "true":
             return False, "系统处于停止状态，请先在顶栏点击「开始运行」启动系统"
@@ -108,7 +109,10 @@ class AccountGate:
 
     def resume_all(self) -> None:
         global _state, _active_mode, _cutoff_id, _cancel_requested
-        log_mod = self.active_mode if self.active_mode in ("organize", "scrape", "strm", "dedupe") else "auto_move"
+        prev_mode = self.active_mode
+        log_mod = "transfer" if prev_mode == "dest_backfill" else (
+            prev_mode if prev_mode in ("organize", "scrape", "strm", "dedupe") else "auto_move"
+        )
         with self.mode_lock:
             self.state = "idle"
             self.active_mode = "none"
@@ -122,7 +126,10 @@ class AccountGate:
                 _cancel_requested = False
         self.get_worker_event().set()
         self.get_intake_event().set()
-        logstream.info(log_mod, "▶️ 整理/刮削独占任务已结束，已恢复新任务接收与转存工作器。")
+        if prev_mode == "dest_backfill":
+            logstream.info(log_mod, "▶️ 补全落盘记录已结束，已恢复互斥门闸。")
+        else:
+            logstream.info(log_mod, "▶️ 整理/刮削独占任务已结束，已恢复新任务接收与转存工作器。")
 
     def reset_for_tests(self) -> None:
         with self.mode_lock:

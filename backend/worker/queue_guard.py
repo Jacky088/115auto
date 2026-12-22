@@ -479,6 +479,29 @@ def _verify_receive_delays() -> tuple[float, ...]:
     return tuple(out) if out else default
 
 
+def _lookup_dest_ids(cid: int, snap: dict | None = None, names: list[str] | None = None) -> list[str]:
+    """按分享文件名/顶层名反查目标目录里真实落盘的条目 ID（供 dest_ids 写入分类联动）。
+
+    失败时仅记警告并返回空列表，不阻塞转存主流程。
+    """
+    if names is None:
+        if not snap:
+            return []
+        names = [f.get("fn") for f in (snap.get("files") or [])[:10] if f.get("fn")]
+        names += [n for n in (snap.get("top_names") or [])[:10] if n]
+        names = list(dict.fromkeys(names))
+    wanted = {_norm_filename(n) for n in names if _norm_filename(n)}
+    if not wanted:
+        return []
+    try:
+        entries = pan.list_entries(cid, limit=2000)
+        return [str(e["id"]) for e in entries
+                if _norm_filename(e.get("name") or "") in wanted and e.get("id")][:200]
+    except Exception as e:
+        logstream.warn("transfer", f"记录落盘条目 id 失败（不影响转存结果）: {e}")
+        return []
+
+
 def _verify_receive(cid: int, snap: dict, found: dict | None = None) -> bool:
     """反查目标目录：抽查分享条目是否真实到达。
 
@@ -493,7 +516,6 @@ def _verify_receive(cid: int, snap: dict, found: dict | None = None) -> bool:
     if not names:
         return True
     delays = _verify_receive_delays()
-    wanted = {_norm_filename(n) for n in names if _norm_filename(n)}
     try:
         for i, delay in enumerate(delays):
             time.sleep(delay)
@@ -501,12 +523,7 @@ def _verify_receive(cid: int, snap: dict, found: dict | None = None) -> bool:
             got_norm = {_norm_filename(n) for n in got}
             if any(_norm_filename(n) in got_norm for n in names):
                 if found is not None:
-                    try:
-                        entries = pan.list_entries(cid, limit=2000)
-                        found["ids"] = [str(e["id"]) for e in entries
-                                        if _norm_filename(e["name"]) in wanted][:200]
-                    except Exception as e:
-                        logstream.warn("transfer", f"记录落盘条目 id 失败（不影响转存结果）: {e}")
+                    found["ids"] = _lookup_dest_ids(cid, names=names)
                 return True
             if i == len(delays) - 1:
                 logstream.warn("transfer",

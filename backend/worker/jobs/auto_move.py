@@ -309,17 +309,16 @@ async def execute_auto_move(
                 "accounts": [], "msg": "所有工作区的定时自动归档分流均未开启",
             }
         if len(aids) > 1:
-            results = await asyncio.gather(
-                *(_execute_auto_move_for_account(aid, trigger, include_ids, rule_ids) for aid in aids),
-                return_exceptions=True,
-            )
             clean_results = []
-            for aid, r in zip(aids, results):
-                if isinstance(r, BaseException):
-                    logstream.error("auto_move", f"工作区 #{aid} 自动归档异常: {r}", account_id=aid)
-                    clean_results.append({"ok": False, "account_id": aid, "error": str(r)})
-                elif isinstance(r, dict):
-                    clean_results.append(r)
+            for aid in aids:
+                try:
+                    r = await _execute_auto_move_for_account(aid, trigger, include_ids, rule_ids)
+                except BaseException as exc:
+                    logstream.error("auto_move", f"工作区 #{aid} 自动归档异常: {exc}", account_id=aid)
+                    clean_results.append({"ok": False, "account_id": aid, "error": str(exc)})
+                else:
+                    if isinstance(r, dict):
+                        clean_results.append(r)
             return {
                 "ok": any(r.get("ok") for r in clean_results),
                 "total_rules": sum(int(r.get("total_rules") or 0) for r in clean_results),

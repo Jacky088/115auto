@@ -162,6 +162,8 @@ def move_matched_files_for_rule(source_dir: str, target_dir: str,
     dir_junk_samples: list[str] = []
     dedup_skip_cnt = 0
     cat_skip_cnt = 0
+    cat_unknown_cnt = 0
+    cat_other_cnt = 0
     cat_skip_samples: list[str] = []
 
     def _result(count, items):
@@ -174,6 +176,8 @@ def move_matched_files_for_rule(source_dir: str, target_dir: str,
                 "junk": dir_junk_cnt,
                 "dedup": dedup_skip_cnt,
                 "category": cat_skip_cnt,
+                "category_unknown": cat_unknown_cnt,
+                "category_other": cat_other_cnt,
             })
         if dry_run:
             return count, {
@@ -188,6 +192,8 @@ def move_matched_files_for_rule(source_dir: str, target_dir: str,
                 "skip_junk_samples": list(dir_junk_samples)[:5],
                 "skip_dedup": dedup_skip_cnt,
                 "skip_category": cat_skip_cnt,
+                "skip_category_unknown": cat_unknown_cnt,
+                "skip_category_other": cat_other_cnt,
                 "skip_category_samples": list(cat_skip_samples)[:5],
             }
         return count, items
@@ -378,6 +384,10 @@ def move_matched_files_for_rule(source_dir: str, target_dir: str,
         if ((rule_category and file_cat != rule_category)
                 or (exclude_categories and file_cat in exclude_categories)):
             cat_skip_cnt += 1
+            if not file_cat:
+                cat_unknown_cnt += 1
+            else:
+                cat_other_cnt += 1
             if len(cat_skip_samples) < 5:
                 cat_skip_samples.append(fname)
             continue
@@ -598,7 +608,13 @@ def move_matched_files_for_rule(source_dir: str, target_dir: str,
                 f"{'、'.join(dir_junk_samples[:3])}",
             )
         if cat_skip_cnt > 0:
-            logstream.info("auto_move", f"转存分类条件跳过 {cat_skip_cnt} 个文件（分类不符/未知或由同源目录的分类规则认领）："
+            detail_parts = []
+            if cat_unknown_cnt > 0:
+                detail_parts.append(f"未知分类 {cat_unknown_cnt} 个")
+            if cat_other_cnt > 0:
+                detail_parts.append(f"其他分类 {cat_other_cnt} 个")
+            detail_txt = "，".join(detail_parts) or "分类不符/未知或由同源目录的分类规则认领"
+            logstream.info("auto_move", f"转存分类条件跳过 {cat_skip_cnt} 个文件（{detail_txt}）："
                           f"{'、'.join(cat_skip_samples[:3])}")
     if dry_run:
         plan_items = []

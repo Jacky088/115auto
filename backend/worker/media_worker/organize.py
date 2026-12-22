@@ -32,16 +32,23 @@ def _mw():
     return media_worker
 
 
+_organize_preview_locks: dict[int, asyncio.Lock] = {}
+
+
 async def preview_organize(rule_ids: list[int] | None = None, ctx=None, account_id: int | None = None) -> dict:
     """Dry-Run 预览待整理条目（只读 115 目录树与本地规则计算，零网盘写操作）。"""
     from ...pan115 import manager as _pan_mgr
     aid = _pan_mgr.resolve_account_id(account_id)
     if transfer_gate.is_exclusive_busy(account_id=aid):
         return {"ok": False, "msg": "当前有独占写任务正在执行，请待结束后再预览", "items": []}
+    plock = _organize_preview_locks.setdefault(aid, asyncio.Lock())
+    if plock.locked():
+        return {"ok": False, "msg": "当前工作区正在预览目录整理，请稍候", "items": []}
     settings = await asyncio.to_thread(get_media_settings, aid)
     scan_stats: dict = {}
-    rules, items = await _mw().client.run_pan_thread(
-        _mw()._scan_rules_sync, rule_ids, "organize_enabled", settings, False, scan_stats, ctx)
+    async with plock:
+        rules, items = await _mw().client.run_pan_thread(
+            _mw()._scan_rules_sync, rule_ids, "organize_enabled", settings, False, scan_stats, ctx)
     preview_rows = []
     for it in items:
         pm: ParsedMedia = it["parsed"]
@@ -85,16 +92,21 @@ async def execute_organize_queue(rule_ids: list[int] | None = None, trigger: str
         accs = await asyncio.to_thread(db.list_accounts, True)
         aids = [int(a["id"]) for a in accs] if accs else [1]
         if len(aids) > 1:
-            results = await asyncio.gather(
-                *(_execute_organize_for_account(aid, rule_ids=rule_ids, trigger=trigger, include_ids=include_ids) for aid in aids),
-                return_exceptions=True,
-            )
-            ok_res = [r for r in results if isinstance(r, dict)]
+            results = []
+            for aid in aids:
+                try:
+                    results.append(await _execute_organize_for_account(
+                        aid, rule_ids=rule_ids, trigger=trigger, include_ids=include_ids,
+                    ))
+                except BaseException as exc:
+                    logstream.error("organize", f"工作区 #{aid} 定时整理异常: {exc}", account_id=aid)
+                    results.append({"ok": False, "account_id": aid, "error": str(exc)})
+            ok_res = [r for r in results if isinstance(r, dict) and r.get("ok")]
             return {
-                "ok": any(r.get("ok") for r in ok_res),
-                "done": sum(int(r.get("done") or 0) for r in ok_res),
-                "skipped": sum(int(r.get("skipped") or 0) for r in ok_res),
-                "failed": sum(int(r.get("failed") or 0) for r in ok_res),
+                "ok": bool(ok_res),
+                "done": sum(int(r.get("done") or 0) for r in results if isinstance(r, dict)),
+                "skipped": sum(int(r.get("skipped") or 0) for r in results if isinstance(r, dict)),
+                "failed": sum(int(r.get("failed") or 0) for r in results if isinstance(r, dict)),
                 "accounts": results,
             }
         return await _execute_organize_for_account(aids[0], rule_ids=rule_ids, trigger=trigger, include_ids=include_ids)

@@ -337,6 +337,10 @@ def _process_one_inner(job: dict, aid: int):
         raise RuntimeError("转存接口已返回成功，但反查目标目录暂未查到文件（多为 115 落库延迟，"
                            "系统将自动重试确认，无需手动处理）；多次重试仍失败时，"
                            "请到 115 网页核对目标目录或检查回收站")
+    # 重试预检命中或「文件已接收」跳过了 _verify_receive，此处尽力补录 dest_ids，
+    # 避免 transfers.dest_ids 为空导致自动归档的「转存分类联动」把文件当成未知分类跳过。
+    if confirmed and not found.get("ids"):
+        found["ids"] = queue_guard._lookup_dest_ids(cid, snap)
 
     dest_ids = json.dumps([str(i) for i in (found.get("ids") or [])], ensure_ascii=False) \
         if found.get("ids") else ""

@@ -174,7 +174,13 @@ async def backfill_transfer_dest_ids(body: dict | None = None, request: Request 
         raise HTTPException(409, f"当前有互斥任务（{transfer_gate.get_active_mode_label(account_id=aid)}）执行中，请待结束后再补全")
     async with lock:
         with pan_mgr.account_scope(aid):
-            res = await pan.run_pan_thread(backfill_dest_ids, aid, limit)
+            ok_gate, busy_msg = transfer_gate.try_begin_exclusive("dest_backfill", require_running=False)
+            if not ok_gate:
+                raise HTTPException(409, busy_msg)
+            try:
+                res = await pan.run_pan_thread(backfill_dest_ids, aid, limit)
+            finally:
+                transfer_gate.resume_all()
     if not res.get("scanned"):
         return {"ok": True, **res, "msg": "没有需要补全的成功记录（均已有落盘条目）"}
     logstream.info(

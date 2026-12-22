@@ -27,8 +27,11 @@ _MAX_API_GAP = 2.0
 _MIN_READ_GAP = 0.20
 _MAX_READ_GAP = 1.60
 
-# 同出口 IP 轻量全局错峰：不做任务级排队，仅防止多账号同一毫秒并发撞击 115
-_global_req_sem = threading.Semaphore(4)
+# 同出口 IP 全局约束：
+# - _global_api_lock（可重入）：所有写/后台 pan_call 全局真串行，防止多账号并发撞击 115；
+# - _global_req_sem(2)：由 4 收紧为 2，既保证慢写不冻结轻量 UI 只读，又把瞬时并发压到最低。
+_global_api_lock = threading.RLock()
+_global_req_sem = threading.Semaphore(2)
 _global_stagger_lock = threading.Lock()
 _last_global_req_at = -1000.0
 _GLOBAL_MIN_GAP = 0.05
@@ -177,17 +180,18 @@ class AccountRuntime:
             }
 
     def pan_call(self, fn, *args, **kwargs):
-        with self.api_lock:
-            gap = min(_MAX_API_GAP, _MIN_API_GAP * self.pace_factor())
-            wait = (self.last_api_at + gap) - time.monotonic()
-            if wait > 0:
-                time.sleep(wait)
-            with _global_req_sem:
-                _stagger_global()
-                try:
-                    return fn(*args, **kwargs)
-                finally:
-                    self.last_api_at = time.monotonic()
+        with _global_api_lock:
+            with self.api_lock:
+                gap = min(_MAX_API_GAP, _MIN_API_GAP * self.pace_factor())
+                wait = (self.last_api_at + gap) - time.monotonic()
+                if wait > 0:
+                    time.sleep(wait)
+                with _global_req_sem:
+                    _stagger_global()
+                    try:
+                        return fn(*args, **kwargs)
+                    finally:
+                        self.last_api_at = time.monotonic()
 
     def read_call(self, fn, *args, **kwargs):
         # 仅持锁预约下次限流时间槽，释放锁后再休眠与执行 HTTP I/O，防止单个慢读冻结同账号全部读取

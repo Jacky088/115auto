@@ -105,9 +105,20 @@ async def mkdir(body: dict, _=Depends(require_user)):
     return await pan.run_pan_thread(_mkdir_sync, body)
 
 
+def _guard_exclusive_write(aid: int) -> None:
+    """后台独占任务运行中时拒绝网盘写操作，防止交错写入引发目录错乱与风控。"""
+    from ..core import transfer_gate
+    if transfer_gate.is_exclusive_busy(account_id=aid):
+        raise HTTPException(
+            409,
+            f"当前有后台任务（{transfer_gate.get_active_mode_label(account_id=aid)}）执行中，请结束后再操作网盘文件",
+        )
+
+
 def _mkdir_sync(body: dict):
     f = _f()
     aid = pan_mgr.resolve_account_id(None)
+    _guard_exclusive_write(aid)
     client = f._client()
     name = f._validate_entry_name(body.get("name"), "目录名")
     pid = f._target(body, key="pid", allow_missing=True)
@@ -130,6 +141,7 @@ async def rename(body: dict, _=Depends(require_user)):
 def _rename_sync(body: dict):
     f = _f()
     aid = pan_mgr.resolve_account_id(None)
+    _guard_exclusive_write(aid)
     client = f._client()
     fid = f._validate_entry_id(body.get("id"), "文件 ID")
     name = f._validate_entry_name(body.get("name"), "文件名")
@@ -149,6 +161,7 @@ async def delete(body: dict, _=Depends(require_user)):
 def _delete_sync(body: dict):
     f = _f()
     aid = pan_mgr.resolve_account_id(None)
+    _guard_exclusive_write(aid)
     client = f._client()
     ids = f._ids(body)
     try:
@@ -169,6 +182,7 @@ async def move(body: dict, _=Depends(require_user)):
 def _move_sync(body: dict):
     f = _f()
     aid = pan_mgr.resolve_account_id(None)
+    _guard_exclusive_write(aid)
     client = f._client()
     ids, target = f._ids(body), f._target(body)
     policy = str(body.get("conflict_policy") or "keep_both").strip().lower()
@@ -201,6 +215,7 @@ async def copy_files(body: dict, _=Depends(require_user)):
 def _copy_files_sync(body: dict):
     f = _f()
     aid = pan_mgr.resolve_account_id(None)
+    _guard_exclusive_write(aid)
     client = f._client()
     ids, target = f._ids(body), f._target(body)
     _verify_target_and_ancestors(f, client, ids, target, "复制")
@@ -270,6 +285,7 @@ async def revert_recyclebin(body: dict, _=Depends(require_user)):
 def _revert_recyclebin_sync(body: dict):
     f = _f()
     aid = pan_mgr.resolve_account_id(None)
+    _guard_exclusive_write(aid)
     client = f._client()
     ids = f._ids(body, max_items=100)
     try:

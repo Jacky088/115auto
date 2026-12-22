@@ -28,6 +28,7 @@ _STAGING_PATH_HINTS = ("/待整理", "/最近接收", "/自动转存", "/云下�
 # 任务引用与互斥锁均按工作区账户隔离，避免多账号下互相误判「正在执行」或误清对方状态
 _ACTIVE_TASK_REF: dict[str, asyncio.Task | None] = {}
 _TASK_LOCKS: dict[int, asyncio.Lock] = {}
+_dedupe_preview_locks: dict[int, asyncio.Lock] = {}
 
 
 def load_organized_file_ids(file_ids: list[str], account_id: int | None = None) -> set[str]:
@@ -289,6 +290,9 @@ async def preview_dedupe(rule_ids: list[int] | None = None, ctx=None, account_id
     aid = _pan_mgr.resolve_account_id(account_id)
     if transfer_gate.for_account(aid).is_exclusive_busy():
         return {"ok": False, "msg": "当前有独占写任务正在执行，请待结束后再预览", "groups": []}
+    plock = _dedupe_preview_locks.setdefault(aid, asyncio.Lock())
+    if plock.locked():
+        return {"ok": False, "msg": "当前工作区正在预览重复清理，请稍候", "groups": []}
 
     def _run_scan():
         tok = _pan_mgr.current_account_id.set(aid)
@@ -297,7 +301,8 @@ async def preview_dedupe(rule_ids: list[int] | None = None, ctx=None, account_id
         finally:
             _pan_mgr.current_account_id.reset(tok)
 
-    rules, groups, stats = await client.run_pan_thread(_run_scan)
+    async with plock:
+        rules, groups, stats = await client.run_pan_thread(_run_scan)
     return {
         "ok": True,
         "rule_count": len(rules),
