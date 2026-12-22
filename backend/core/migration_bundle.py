@@ -667,8 +667,8 @@ async def apply_migration_bundle(
             if db_touched:
                 try:
                     rollback_live_db(rollback_db_path)
-                except Exception as re:
-                    logstream.error("system", f"迁移包恢复数据库回滚失败: {logstream.exc(re)}")
+                except Exception as rerr:
+                    logstream.error("system", f"迁移包恢复数据库回滚失败: {logstream.exc(rerr)}")
             rollback_file_records(file_records)
             if will_restore_creds:
                 try:
