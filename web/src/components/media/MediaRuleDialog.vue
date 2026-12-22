@@ -3,6 +3,7 @@
   <!-- 新增/编辑规则弹窗（针对整理与刮削分别定制，完全独立，绝无“参与模块”复选框） -->
   <el-dialog
     v-model="ruleDialog.open"
+    class="media-dialog"
     :title="ruleDialog.mode === 'organize'
       ? (ruleDialog.id ? '编辑目录整理规则' : '新增目录整理规则')
       : (ruleDialog.id ? '编辑媒体刮削目录' : '新增媒体刮削目录')"
@@ -121,7 +122,7 @@ import { api, errMsg, toast } from '../../api'
 import { alertWarning } from '../../composables/confirmDialog'
 import DirPicker from '../DirPicker.vue'
 
-const { loadRules, loadStatus, isMobile } = inject('mediaCtx')
+const { loadRules, loadStatus, isMobile, clearPreviewCache } = inject('mediaCtx')
 
 const savingRule = ref(false)
 const ruleDialog = ref({
@@ -201,11 +202,16 @@ function onDirPicked(pickedPath) {
   }
 }
 
+const isValidRuleDir = (raw) => {
+  const s = String(raw || '').trim().replace(/\/+$/, '') || (String(raw || '').trim() === '/' ? '/' : '')
+  return Boolean(s && s !== '/')
+}
+
 const isRuleValid = computed(() => {
   if (ruleDialog.value.mode === 'organize') {
-    return !!(ruleDialog.value.source_dir && ruleDialog.value.source_dir.trim())
+    return isValidRuleDir(ruleDialog.value.source_dir)
   }
-  return !!(ruleDialog.value.target_dir && ruleDialog.value.target_dir.trim())
+  return isValidRuleDir(ruleDialog.value.target_dir)
 })
 
 async function saveRule() {
@@ -215,9 +221,17 @@ async function saveRule() {
       await alertWarning({ title: '缺少源目录', message: '源扫描目录为必选项，必须先选取网盘源目录' })
       return
     }
+    if (!isValidRuleDir(ruleDialog.value.source_dir)) {
+      await alertWarning({ title: '目录不合规', message: '源扫描目录不能设为根目录 /，请选择具体的媒体子目录' })
+      return
+    }
   } else {
     if (!ruleDialog.value.target_dir.trim()) {
       await alertWarning({ title: '缺少刮削目录', message: '刮削媒体目录为必选项，必须先选取媒体库目录' })
+      return
+    }
+    if (!isValidRuleDir(ruleDialog.value.target_dir)) {
+      await alertWarning({ title: '目录不合规', message: '刮削媒体目录不能设为根目录 /，请选择具体的媒体库子目录' })
       return
     }
   }
@@ -233,10 +247,13 @@ async function saveRule() {
       scrape_enabled: !isOrg,
       enabled: ruleDialog.value.enabled,
     }
-    if (ruleDialog.value.id) await api.put(`/api/media/rules/${ruleDialog.value.id}`, payload)
-    else await api.post('/api/media/rules', payload)
+    const { data } = ruleDialog.value.id
+      ? await api.put(`/api/media/rules/${ruleDialog.value.id}`, payload)
+      : await api.post('/api/media/rules', payload)
     ruleDialog.value.open = false
-    toast.success('规则保存成功')
+    clearPreviewCache?.()
+    if (data?.warning) toast.warning(data.warning)
+    else toast.success('规则保存成功')
     await Promise.all([loadRules(), loadStatus()])
   } catch (e) { toast.error(errMsg(e)) }
   finally { savingRule.value = false }

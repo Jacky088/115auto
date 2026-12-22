@@ -45,7 +45,9 @@ def _remove_task_meta_files(
     new_resolved = _safe_meta_path(new_meta_dir, account_id=task_aid)
     # 1. 若为剧集单集且新版文件名 stem 已变（或跨目录），删除旧单集 .nfo 并清理空季夹
     if str(task_row.get("media_type") or "") == "tv" and task_row.get("target_name"):
-        old_stem = os.path.splitext(str(task_row["target_name"]))[0]
+        import re as _re
+        clean_tname = _re.sub(r"\s+等\d+集$", "", str(task_row["target_name"]))
+        old_stem = os.path.splitext(clean_tname)[0]
         if old_stem and (not new_ep_stems or old_stem not in new_ep_stems or (new_resolved and new_resolved != old_dir)):
             for season_dir in old_dir.glob("Season *"):
                 if not season_dir.is_dir():
@@ -82,17 +84,21 @@ def _remove_task_meta_files(
                 except Exception:
                     pass
 
-    # 2. 若旧目录与新目录不同，且已无任何有效任务引用该旧目录，则整目录清理
+    # 2. 若旧目录与新目录不同，且已无任何有效任务引用该旧目录，则整目录清理（路径规范化比较避免 Windows 斜杠/大小写误差）
     if not new_resolved or new_resolved != old_dir:
-        # 引用计数按任务所属工作区过滤，避免其他账号恰好同路径元数据目录时互相影响
         ref_aid = int(task_row.get("account_id") or 1)
-        ref = db.query(
-            "SELECT count(*) c FROM media_tasks WHERE id!=? AND account_id=? AND local_meta_dir=? "
+        ref_rows = db.query(
+            "SELECT local_meta_dir FROM media_tasks WHERE id!=? AND account_id=? AND local_meta_dir!='' "
             "AND status IN ('done','queued','running','staged')",
-            (int(task_row["id"]), ref_aid, old_dir_raw),
-            one=True,
+            (int(task_row["id"]), ref_aid),
         )
-        if not ref or int(ref["c"] or 0) == 0:
+        still_used = False
+        for rr in ref_rows:
+            rp = _safe_meta_path(str(rr["local_meta_dir"] or ""), account_id=ref_aid)
+            if rp and rp == old_dir:
+                still_used = True
+                break
+        if not still_used:
             try:
                 shutil.rmtree(old_dir, ignore_errors=True)
                 dirs_removed += 1
@@ -106,17 +112,19 @@ def cleanup_replaced_media_task(
     old_file_id: str,
     new_meta_dir: str = "",
     new_ep_stems: set[str] | None = None,
+    account_id: int | None = None,
 ) -> dict:
-    """洗版主动替换旧文件后，淘汰旧 file_id 的已完成任务并清理残留本地元数据。"""
+    """洗版主动替换旧文件后，淘汰旧 file_id 的已完成任务并清理残留本地元数据（按工作区隔离）。"""
+    from ...pan115 import manager as _pan_mgr
     fid = str(old_file_id or "").strip()
     if not fid:
         return {"tasks_marked": 0, "nfo_removed": 0, "dirs_removed": 0}
+    aid = _pan_mgr.resolve_account_id(account_id)
     rows = [
         dict(r)
         for r in db.query(
-            # 115 file_id 全局唯一，这里按 file_id 跨任务匹配即可定位被替换的旧任务
-            "SELECT * FROM media_tasks WHERE task_kind='scrape' AND status='done' AND file_id=?",
-            (fid,),
+            "SELECT * FROM media_tasks WHERE account_id=? AND task_kind='scrape' AND status='done' AND file_id=?",
+            (aid, fid),
         )
     ]
     if not rows:
@@ -128,8 +136,8 @@ def cleanup_replaced_media_task(
     dir_rm = 0
     for r in rows:
         db.execute(
-            "UPDATE media_tasks SET status='replaced', updated_at=? WHERE id=?",
-            (now, r["id"]),
+            "UPDATE media_tasks SET status='replaced', updated_at=? WHERE id=? AND account_id=?",
+            (now, r["id"], aid),
         )
         marked += 1
         nr, dr = _remove_task_meta_files(r, new_meta_dir=new_meta_dir, new_ep_stems=new_ep_stems)
@@ -233,11 +241,29 @@ def gc_reconcile_live_files(
             elif removed_items and surviving:
                 old_dir = _safe_meta_path(str(r.get("local_meta_dir") or ""), account_id=r.get("account_id"))
                 if old_dir:
+                    rm_fids = [str(ri.get("file_id") or "").strip() for ri in removed_items if ri.get("file_id")]
+                    dest_name_by_fid: dict[str, str] = {}
+                    if rm_fids:
+                        ph = ",".join("?" for _ in rm_fids)
+                        for rr in db.query(
+                            f"SELECT file_id, dest_name FROM organized_records "
+                            f"WHERE account_id=? AND file_id IN ({ph}) AND COALESCE(status,'done')='done' AND undone=0 "
+                            f"ORDER BY id ASC",
+                            (aid, *rm_fids),
+                        ):
+                            if rr["dest_name"]:
+                                dest_name_by_fid[str(rr["file_id"])] = str(rr["dest_name"])
+                    cleaned_stems: set[str] = set()
+                    from ...core.tmdb_scraper import sanitize_filename as _san_fn
                     for ri in removed_items:
-                        oname = str(ri.get("orig_name") or "")
-                        stem = os.path.splitext(oname)[0]
-                        if stem:
-                            nfo_rm += _remove_single_episode_meta(old_dir, stem)
+                        rfid = str(ri.get("file_id") or "").strip()
+                        # 优先按刮削后的真实目标文件名 stem 清理 .nfo/.strm，查不到再回落 orig_name
+                        for cand_name in (dest_name_by_fid.get(rfid, ""), str(ri.get("orig_name") or "")):
+                            raw_stem = os.path.splitext(cand_name)[0]
+                            for stem in (raw_stem, _san_fn(raw_stem)):
+                                if stem and stem not in cleaned_stems:
+                                    cleaned_stems.add(stem)
+                                    nfo_rm += _remove_single_episode_meta(old_dir, stem)
                 pj["_grouped_items"] = surviving
                 new_fid = fid if fid in live_file_ids else str(surviving[0].get("file_id") or fid)
                 db.execute(

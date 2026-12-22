@@ -6,7 +6,7 @@ from collections import deque
 from .. import database as db
 from ..core import logstream
 
-_SKIP_DIR_NAMES = {"@eadir", ".ds_store", "__macosx", "_待清理旧版"}
+_SKIP_DIR_NAMES = {"@eadir", ".ds_store", "__macosx", "_待清理旧版", "_待清理重复", "bdmv", "certificate", "video_ts"}
 
 
 def _si():
@@ -163,21 +163,27 @@ def walk_media_tree(root_cid: int, root_path: str, max_depth: int = 4,
     return {"files": files_out, "bdmv_dirs": bdmv_out, "dirs": dirs_out, "truncated": truncated}
 
 
+def _escape_like(s: str) -> str:
+    return str(s or "").replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def _path_clause(prefix: str, include_subdirs: bool = True) -> tuple[str, tuple]:
     prefix = "/" + str(prefix or "").strip("/")
     if prefix == "/":
         return "1=1", ()
+    esc = _escape_like(prefix)
     if include_subdirs:
-        return "(path=? OR path LIKE ?)", (prefix, prefix + "/%")
+        return "(path=? OR path LIKE ? ESCAPE '\\')", (prefix, esc + "/%")
     # 仅当前层：/媒体库/a.mkv 命中，/媒体库/子目录/a.mkv 不命中
-    return "(path=? OR (path LIKE ? AND path NOT LIKE ?))", \
-        (prefix, prefix + "/%", prefix + "/%/%")
+    return "(path=? OR (path LIKE ? ESCAPE '\\' AND path NOT LIKE ? ESCAPE '\\'))", \
+        (prefix, esc + "/%", esc + "/%/%")
 
 
 def dedupe_groups(root_path: str, min_bytes: int = 0, include_subdirs: bool = True,
                   max_groups: int = 2000, max_items: int = 500) -> list[dict]:
     """在索引里按 sha1 分组找重复（仅同 sha1 且非空参与），不把全盘文件读进内存。"""
     from ..pan115 import manager as _pan_mgr
+    from . import dedupe_worker
     aid = _pan_mgr.resolve_account_id(None)
     clause, params = _path_clause(root_path, include_subdirs)
     rows = db.query(
@@ -185,10 +191,11 @@ def dedupe_groups(root_path: str, min_bytes: int = 0, include_subdirs: bool = Tr
         f"WHERE account_id=? AND is_dir=0 AND gone_at IS NULL AND sha1!='' AND size>=? AND {clause} "
         f"GROUP BY sha1 HAVING c>1 ORDER BY (msize*(c-1)) DESC LIMIT ?",
         (aid, int(min_bytes), *params, int(max_groups)))
-    groups: list[dict] = []
+    raw_groups: list[dict] = []
+    all_fids: list[str] = []
     for r in rows:
         items = db.query(
-            f"SELECT file_id,name,path,size,sha1 FROM scan_entries "
+            f"SELECT file_id,name,path,size,sha1,uptime FROM scan_entries "
             f"WHERE account_id=? AND is_dir=0 AND gone_at IS NULL AND sha1=? AND size>=? AND {clause} "
             f"ORDER BY path ASC, file_id ASC LIMIT ?",
             (aid, r["sha1"], int(min_bytes), *params, int(max_items)))
@@ -200,15 +207,23 @@ def dedupe_groups(root_path: str, min_bytes: int = 0, include_subdirs: bool = Tr
             "file_path": it["path"],
             "sha1": it["sha1"] or "",
             "size": int(it["size"] or 0),
+            "uptime": float(it["uptime"] or 0),
         } for it in items]
+        all_fids.extend(it["file_id"] for it in group_items if it["file_id"])
         size = int(r["msize"] or 0)
-        groups.append({
+        raw_groups.append({
             "sha1": r["sha1"],
             "size": size,
             "freeable": size * (int(r["c"]) - 1),
-            "keep_id": group_items[0]["file_id"],
             "items": group_items,
         })
+    organized_fids = dedupe_worker.load_organized_file_ids(all_fids, account_id=aid)
+    groups: list[dict] = []
+    for g in raw_groups:
+        sorted_items = dedupe_worker.prioritize_group_items(g["items"], organized_fids)
+        g["items"] = sorted_items
+        g["keep_id"] = sorted_items[0]["file_id"]
+        groups.append(g)
     return groups
 
 

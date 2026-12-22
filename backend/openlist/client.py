@@ -66,7 +66,7 @@ def _warn_bad_setting(key: str, value: Any) -> None:
     _bad_setting_warned.add(key)
     try:
         from ..core import logstream
-        logstream.warning(f"OpenList 配置项 {key} 的值无效（{value!r}），已回退默认值")
+        logstream.warn("openlist", f"OpenList 配置项 {key} 的值无效（{value!r}），已回退默认值")
     except Exception:
         pass
 
@@ -167,6 +167,7 @@ class OpenListClient:
         self.timeout = max(3, min(30, int(timeout or 8)))
         self.verify_tls = bool(verify_tls)
         self._lock = threading.Lock()
+        self._io_lock = threading.Lock()  # 串行化共享 httpx.Client 的网络 I/O，避免多线程连接池竞争
         self._token = ""
         self._token_at = 0.0
         self._token_ttl = 3600.0
@@ -219,7 +220,8 @@ class OpenListClient:
     ) -> dict[str, Any]:
         headers = {"Authorization": token} if token else {}
         url = f"{self.base_url}{path}"
-        resp = self._client.request(method, url, json=json_body, headers=headers)
+        with self._io_lock:
+            resp = self._client.request(method, url, json=json_body, headers=headers)
         if resp.status_code == 401:
             raise OpenListAuthError("OpenList 认证失效（401）")
         if resp.status_code >= 500:
@@ -242,7 +244,8 @@ class OpenListClient:
         """检查 OpenList `/ping` 连通性。"""
         self._throttle_and_backoff()
         try:
-            r = self._client.get(f"{self.base_url}/ping")
+            with self._io_lock:
+                r = self._client.get(f"{self.base_url}/ping")
             if r.status_code != 200:
                 raise OpenListError(f"OpenList /ping 返回 HTTP {r.status_code}")
             with self._lock:
@@ -313,7 +316,7 @@ class OpenListClient:
 
     def storage_list(self) -> list[dict[str, Any]]:
         """获取所有存储列表（已剥离 addition 敏感字段）。"""
-        payload = self._authed_call("GET", "/api/admin/storage/list")
+        payload = self._authed_call("GET", "/api/admin/storage/list?page=1&per_page=100")
         content = (payload.get("data") or {}).get("content") or []
         return [_sanitize_storage(item) for item in content if isinstance(item, dict)]
 
@@ -339,10 +342,11 @@ class OpenListClient:
         url = f"{self.base_url}/d/{encoded}"
         self._throttle_and_backoff()
         try:
-            r = self._client.head(url)
-            if r.status_code == 405:
-                with self._client.stream("GET", url) as rg:
-                    r = rg
+            with self._io_lock:
+                r = self._client.head(url)
+                if r.status_code == 405:
+                    with self._client.stream("GET", url) as rg:
+                        r = rg
             if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("location"):
                 return "302"
             if r.status_code == 200:

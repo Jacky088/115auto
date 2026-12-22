@@ -61,14 +61,20 @@ def _get_enabled_subs(account_id: int | None = None) -> list[dict]:
     return fresh
 
 
+def _fold_text(s: str) -> str:
+    """NFKC 规范化 + 剥离拉丁变音符号（Léon → leon）+ 转小写。"""
+    nfd = unicodedata.normalize("NFD", unicodedata.normalize("NFKC", str(s or "")))
+    stripped = "".join(ch for ch in nfd if unicodedata.category(ch) != "Mn")
+    return stripped.lower()
+
+
 def normalize(s: str) -> str:
-    """匹配归一化：NFKC（全角→半角、连字等）→ 小写 → 去掉空格与全部标点符号。
+    """匹配归一化：NFKC + 去重音符号 → 小写 → 去掉空格与全部标点符号。
 
     「Game of Thrones」「Game.of.Thrones」「game-of-thrones」「GameOfThrones」
-    归一化后都是 gameofthrones；「庆余年：第三季」与「庆余年 第三季」同理。
+    归一化后都是 gameofthrones；「Léon」与「leon」同理。
     """
-    s = unicodedata.normalize("NFKC", str(s or "")).lower()
-    return _KEEP_RE.sub("", s)
+    return _KEEP_RE.sub("", _fold_text(s))
 
 
 def subscription_only() -> bool:
@@ -117,9 +123,9 @@ def _compile_term(term: str) -> tuple[str, str, re.Pattern | None] | None:
     if not kw_norm:
         return None
     dotted = None
-    # 短英文词的误报保护：归一化域太宽，退回 NFKC+小写原文按完整单词匹配
-    #（兼容 E.T. 这类带点缩写；右侧排除撇号：订阅 IT 不应命中 it's）
-    if len(kw_norm) < 4 and kw_norm.isascii() and kw_norm.isalpha():
+    # 短 ASCII 字母/数字词的误报保护（如 IT、Up、24、007、F1、S2）：
+    # 归一化域太宽，退回折叠后原文按完整单词匹配（兼容 E.T. 带点缩写；右侧排除撇号：IT 不命中 it's）
+    if len(kw_norm) < 4 and kw_norm.isascii() and kw_norm.isalnum():
         dotted = re.compile(
             rf"(?<![0-9a-z]){r'\.?'.join(re.escape(ch) for ch in kw_norm)}(?![0-9a-z'’])")
     return raw, kw_norm, dotted
@@ -169,7 +175,7 @@ def match_all(text: str, account_id: int | None = None) -> list[dict]:
     """
     if not text:
         return []
-    low = unicodedata.normalize("NFKC", str(text)).lower()
+    low = _fold_text(text)
     text_norm = normalize(text)
     hits = []
     for row in _get_enabled_subs(account_id=account_id):
@@ -238,8 +244,8 @@ def _is_new_episode(old_season: int | None, old_ep: int | None,
         # 只判「更新」不判「不同」：旧集重发不算新内容（同时防进度倒退）
         return (int(season), int(ep)) > (int(old_season), int(old_ep))
     if season is not None:
-        # 旧记录没有季信息：按新集处理（最多重复一次通知，避免漏报）
-        return True
+        # 旧记录没有季信息：季号 > 1 或集号前进才算新集，避免「第12集」被误判为可回退到 S01E01
+        return int(season) > 1 or int(ep) > int(old_ep)
     return int(ep) > int(old_ep)
 
 
@@ -309,7 +315,7 @@ def record_progress(sub: dict, title: str, season: int | None = None,
         auto_dis = sub.get("auto_disable_movie")
         if auto_dis is None or int(auto_dis) == 1:
             db.execute("UPDATE subscriptions SET enabled=0 WHERE id=?", (sub["id"],))
-            invalidate_cache()
+            invalidate_cache(sub.get("account_id"))
     return bool(changed)
 
 
@@ -317,9 +323,14 @@ def disable_movie_on_success(sub_id: int, account_id: int | None = None) -> bool
     """电影订阅在关联转存任务真实成功后自动停用（失败不消耗订阅）。"""
     if not sub_id:
         return False
-    row = db.query(
-        "SELECT keyword, kind, enabled, auto_disable_movie FROM subscriptions WHERE id=?",
-        (int(sub_id),), one=True)
+    if account_id is not None:
+        row = db.query(
+            "SELECT keyword, kind, enabled, auto_disable_movie FROM subscriptions WHERE id=? AND account_id=?",
+            (int(sub_id), int(account_id)), one=True)
+    else:
+        row = db.query(
+            "SELECT keyword, kind, enabled, auto_disable_movie FROM subscriptions WHERE id=?",
+            (int(sub_id),), one=True)
     if not row:
         return False
     if str(row["kind"] or "") != "movie":
@@ -329,7 +340,12 @@ def disable_movie_on_success(sub_id: int, account_id: int | None = None) -> bool
         return False
     if not row["enabled"]:
         return False
-    changed = db.execute("UPDATE subscriptions SET enabled=0 WHERE id=? AND enabled=1", (int(sub_id),))
+    if account_id is not None:
+        changed = db.execute(
+            "UPDATE subscriptions SET enabled=0 WHERE id=? AND account_id=? AND enabled=1",
+            (int(sub_id), int(account_id)))
+    else:
+        changed = db.execute("UPDATE subscriptions SET enabled=0 WHERE id=? AND enabled=1", (int(sub_id),))
     if changed:
         invalidate_cache(account_id)
         logstream.info("subscribe", f"电影订阅「{row['keyword']}」转存成功，已自动停用")
@@ -341,9 +357,13 @@ def explain_matches(text: str, account_id: int | None = None) -> dict:
 
     仅返回关键词或别名命中的订阅（含被排除词拦下的条目），供网页测试框展示。
     """
-    low = unicodedata.normalize("NFKC", str(text or "")).lower()
+    from . import classifier
+    low = _fold_text(text or "")
     text_norm = normalize(text)
-    season, ep, kind = episode.parse(text or "")
+    head = classifier.headline(text or "")
+    season, ep, kind = episode.parse(head) if head else (None, None, "ep")
+    if ep is None:
+        season, ep, kind = episode.parse((text or "")[:200])
     items = []
     for row in _get_enabled_subs(account_id=account_id):
         matched_term = ""

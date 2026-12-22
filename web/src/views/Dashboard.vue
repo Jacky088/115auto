@@ -1,5 +1,9 @@
 <template>
   <div>
+    <div v-if="loadError" class="tip-box is-warn dash-err-bar">
+      <span>⚠️ 仪表盘数据加载失败，请检查服务连接后重试</span>
+      <el-button size="small" type="warning" plain @click="load(true); loadSpace()">立即重试</el-button>
+    </div>
     <div v-if="pageLoading" class="stat-grid page-card">
       <el-card shadow="never" v-for="n in 4" :key="n" class="stat-card">
         <el-skeleton animated :rows="1" />
@@ -48,9 +52,9 @@
 
     <el-card shadow="never" class="page-card">
       <template #header>
-        <div class="toolbar" style="margin-bottom: 0">
+        <div class="toolbar dash-toolbar">
           <span>最近转存（最新 20 条）</span>
-          <el-button text type="primary" style="margin-left: auto"
+          <el-button text type="primary" class="dash-head-link"
                      @click="$router.push('/transfers?tab=records')">查看全部转存记录 →</el-button>
         </div>
       </template>
@@ -106,24 +110,25 @@
 
     <el-card shadow="never" class="page-card">
       <template #header>
-        <div class="toolbar" style="margin-bottom: 0">
+        <div class="toolbar dash-toolbar">
           <span>实时日志</span>
           <el-button @click="autoScroll = !autoScroll">{{ autoScroll ? '暂停滚动' : '自动滚动' }}</el-button>
-          <el-tooltip content="仅清空当前窗口，不影响「系统日志」中的历史记录">
+          <el-tooltip content="仅清空当前窗口，不影响「系统日志」中的历史记录" placement="top" effect="dark">
             <el-button @click="lines = []; modFilter = ''">清屏</el-button>
           </el-tooltip>
           <el-tag size="small" :type="wsOk ? 'success' : 'danger'">{{ wsOk ? '已连接' : '未连接' }}</el-tag>
-          <el-button text type="primary" style="margin-left: auto" @click="$router.push('/history')">
+          <el-button text type="primary" class="dash-head-link" @click="$router.push('/history')">
             系统日志 →
           </el-button>
         </div>
       </template>
       <!-- 模块筛选：从日志流中动态收集出现过的 module，点击切换「全部/某模块」 -->
       <div class="module-chips">
-        <span class="m-chip" :class="{ active: includeAllWorkspaces }" role="button" tabindex="0"
-              :aria-pressed="includeAllWorkspaces"
-              title="开启后显示全部工作区的实时日志，关闭时仅显示当前工作区与系统日志"
-              @click="toggleAllWorkspaces" @keydown.enter="toggleAllWorkspaces" @keydown.space.prevent="toggleAllWorkspaces">全部工作区</span>
+        <el-tooltip content="开启后显示全部工作区的实时日志，关闭时仅显示当前工作区与系统日志" placement="top" effect="dark">
+          <span class="m-chip" :class="{ active: includeAllWorkspaces }" role="button" tabindex="0"
+                :aria-pressed="includeAllWorkspaces"
+                @click="toggleAllWorkspaces" @keydown.enter="toggleAllWorkspaces" @keydown.space.prevent="toggleAllWorkspaces">全部工作区</span>
+        </el-tooltip>
         <span class="m-chip" :class="{ active: modFilter === '' }" role="button" tabindex="0"
               :aria-pressed="modFilter === ''" aria-label="显示全部模块日志"
               @click="modFilter = ''" @keydown.enter="modFilter = ''" @keydown.space.prevent="modFilter = ''">全部</span>
@@ -131,11 +136,16 @@
               role="button" tabindex="0" :aria-pressed="modFilter === m" :aria-label="'只看 ' + moduleLabel(m) + ' 模块日志'"
               @click="modFilter = m" @keydown.enter="modFilter = m" @keydown.space.prevent="modFilter = m">{{ moduleLabel(m) }}</span>
       </div>
-      <div class="log-window" ref="logBox" @touchstart.passive="autoScroll = false">
+      <div class="log-window" ref="logBox" @scroll.passive="onLogScroll">
+        <div v-if="!shownLines.length" class="log-empty">
+          {{ wsOk ? '暂无实时日志，系统运行事件将在此实时滚动展示' : '日志流连接中…' }}
+        </div>
         <div v-for="l in shownLines" :key="l._uid" class="log-line">
-          <span style="color: var(--text-muted)">{{ ts(l.ts) }}</span>
+          <span class="log-ts">{{ ts(l.ts) }}</span>
           <span :class="'lv-' + l.level">[{{ levelLabel(l.level) }}]</span>
-          <span v-if="l.account_id && l.account_id !== currentAccountId" class="ws-badge" :title="'来自 ' + accountLabel(l.account_id)">{{ accountLabel(l.account_id) }}</span>
+          <el-tooltip v-if="l.account_id && l.account_id !== currentAccountId" :content="'来自 ' + accountLabel(l.account_id)" placement="top" effect="dark">
+            <span class="ws-badge">{{ accountLabel(l.account_id) }}</span>
+          </el-tooltip>
           <span class="mod">{{ moduleLabel(l.module) }}</span>
           <span>{{ l.message }}</span>
         </div>
@@ -233,7 +243,7 @@ const cards = computed(() => {
       to: '/transfers?status=success',
     },
     {
-      label: '今日失败/拦截',
+      label: '今日失败',
       value: s.today_failed ?? '-',
       color: fail > 0 ? '#ef4444' : '#64748b',
       valueColor: fail > 0 ? '#ef4444' : 'var(--saas-text-main)',
@@ -264,7 +274,7 @@ const cards = computed(() => {
       icon: 'FolderOpened',
       badge: `${queue > 0 ? '待处理' : '队列空闲'} · 监控 ${channels} 频道`,
       badgeTone: queue > 0 ? 'is-info' : 'is-muted',
-      to: '/account',
+      to: '/transfers?status=queued',
     },
   ]
 })
@@ -283,21 +293,69 @@ const ts = (t) => {
 
 let ws = null
 let wsTimer = null
+let wsRetryDelay = 2000
 let disposed = false
 let lastSeq = null        // 已显示的最大日志序号：后端重连补发时据此去重
 let lastBootId = null
 let replayWithoutSeq = false
 let logUid = 0
+let scrollQueued = false
+
+const onLogScroll = () => {
+  const el = logBox.value
+  if (!el) return
+  const nearBottom = (el.scrollHeight - el.scrollTop - el.clientHeight) < 36
+  if (!nearBottom && autoScroll.value) autoScroll.value = false
+  else if (nearBottom && !autoScroll.value) autoScroll.value = true
+}
+
+const scheduleLogScroll = () => {
+  if (!autoScroll.value || scrollQueued) return
+  scrollQueued = true
+  nextTick(() => {
+    scrollQueued = false
+    if (autoScroll.value && logBox.value) logBox.value.scrollTop = logBox.value.scrollHeight
+  })
+}
+
+const scheduleWsReconnect = () => {
+  if (disposed) return
+  clearTimeout(wsTimer)
+  const delay = wsRetryDelay
+  wsRetryDelay = Math.min(30000, Math.round(wsRetryDelay * 1.6))
+  wsTimer = setTimeout(() => {
+    if (!disposed && !document.hidden) connectWs()
+    else if (!disposed) scheduleWsReconnect()
+  }, delay)
+}
+
 const connectWs = () => {
   if (disposed) return
+  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return
+  if (ws) {
+    ws.onopen = null
+    ws.onmessage = null
+    ws.onclose = null
+    ws.onerror = null
+    try { ws.close() } catch { /* ignore */ }
+    ws = null
+  }
   const proto = location.protocol === 'https:' ? 'wss' : 'ws'
   // 鉴权走 HttpOnly Cookie（sa_auth，WebSocket 握手自动携带同源 Cookie）：
   // token 不再经子协议传递，前端无需持有任何 token
-  ws = new WebSocket(`${proto}://${location.host}/ws/logs`)
-  ws.onopen = () => { wsOk.value = true; replayWithoutSeq = true }
-  ws.onmessage = (ev) => {
+  const sock = new WebSocket(`${proto}://${location.host}/ws/logs`)
+  ws = sock
+  sock.onopen = () => {
+    if (sock !== ws) return
+    wsOk.value = true
+    replayWithoutSeq = true
+    wsRetryDelay = 2000
+  }
+  sock.onmessage = (ev) => {
+    if (sock !== ws) return
     let l
     try { l = JSON.parse(ev.data) } catch { return } // 丢弃异常帧，不中断消息处理
+    if (!l || l.type === 'ping') return
     if (l.boot_id) {
       if (lastBootId && l.boot_id !== lastBootId) {
         lastSeq = null
@@ -305,7 +363,7 @@ const connectWs = () => {
       lastBootId = l.boot_id
     }
     if (typeof l.seq === 'number') {
-      // 后端重连时会补发最近 100 条：seq <= lastSeq 的都是已显示过的，直接丢弃
+      // 后端重连时会补发最近 500 条：seq <= lastSeq 的都是已显示过的，直接丢弃
       if (lastSeq !== null && l.seq <= lastSeq) return
       lastSeq = l.seq
     } else if (replayWithoutSeq) {
@@ -315,18 +373,24 @@ const connectWs = () => {
     l._uid = ++logUid
     lines.value.push(l)
     if (lines.value.length > 400) lines.value.splice(0, lines.value.length - 400)
-    if (autoScroll.value) nextTick(() => { if (logBox.value) logBox.value.scrollTop = logBox.value.scrollHeight })
+    scheduleLogScroll()
   }
-  ws.onclose = (ev) => {
+  sock.onclose = (ev) => {
+    if (sock !== ws) return
+    ws = null
     wsOk.value = false
-    if (ev?.code === 4001) return
-    if (!disposed) wsTimer = setTimeout(connectWs, 3000)
+    if (ev?.code === 4001 || ev?.code === 1008) return
+    scheduleWsReconnect()
   }
-  ws.onerror = () => ws.close()
+  sock.onerror = () => {
+    try { sock.close() } catch { /* ignore */ }
+  }
 }
 
 let loading = false
 let loadSeq = 0
+let everLoaded = false
+const loadError = ref(false)
 // 首屏加载遮罩：只在第一次拉取时显示，之后的定时刷新不闪遮罩
 const pageLoading = ref(true)
 const load = async (force = false) => {
@@ -338,7 +402,11 @@ const load = async (force = false) => {
     if (seq !== loadSeq) return
     stats.value = s.data
     recent.value = r.data
-  } catch { /* 网络抖动时保留上次数据，不打断定时刷新 */ } finally {
+    everLoaded = true
+    loadError.value = false
+  } catch {
+    if (seq === loadSeq && !everLoaded) loadError.value = true
+  } finally {
     if (seq === loadSeq) {
       loading = false
       pageLoading.value = false
@@ -360,14 +428,23 @@ const loadSpace = async () => {
   spaceLoading = true
   try {
     const sp = await api.get('/api/account/115/status')
-    if (sp.data?.login && sp.data?.space) {
+    if (sp.data?.space && sp.data?.login !== false) {
       space.value = sp.data.space
-    } else {
+    } else if (sp.data?.login === false) {
       space.value = { total: 0, use: 0, free: 0, ratio: 0 }
     }
+    // login === null 或存在 space_err 时保留上次有效容量，防止偶发抖动清零卡片
   } catch { /* 网络抖动时保持上次数据 */ } finally {
     spaceLoading = false
     spaceLoaded.value = true
+  }
+}
+
+const onVisibility = () => {
+  if (!document.hidden && !disposed && (!ws || (ws.readyState !== WebSocket.OPEN && ws.readyState !== WebSocket.CONNECTING))) {
+    wsRetryDelay = 2000
+    clearTimeout(wsTimer)
+    connectWs()
   }
 }
 
@@ -384,13 +461,21 @@ onMounted(() => {
   loadSpace()
   connectWs()
   statPoll.start()
+  document.addEventListener('visibilitychange', onVisibility)
 })
 onUnmounted(() => {
   disposed = true
   statPoll.stop()
+  document.removeEventListener('visibilitychange', onVisibility)
   clearTimeout(wsTimer)
-  if (ws) ws.onclose = null
-  if (ws) ws.close()
+  if (ws) {
+    ws.onopen = null
+    ws.onmessage = null
+    ws.onclose = null
+    ws.onerror = null
+    try { ws.close() } catch { /* ignore */ }
+    ws = null
+  }
 })
 </script>
 
@@ -399,6 +484,12 @@ onUnmounted(() => {
 @media (max-width: 1100px) { .stat-grid { grid-template-columns: repeat(2, 1fr); } }
 @media (max-width: 480px) { .stat-grid { grid-template-columns: 1fr; } }
 .stat-card :deep(.el-card__body) { padding: 16px 18px; }
+@media (max-width: 768px) {
+  .stat-card :deep(.el-card__body) { padding: 13px 14px; }
+}
+@media (hover: none), (max-width: 768px) {
+  .stat-arrow { display: none; }
+}
 .stat-card--clickable {
   cursor: pointer;
   transition: transform .18s cubic-bezier(.22, 1, .36, 1), border-color .18s ease, box-shadow .18s ease;
@@ -487,14 +578,9 @@ html.dark .stat-badge.is-info { color: #8cb3fa; background: rgba(37, 107, 245, .
   transition: width .45s cubic-bezier(.22, 1, .36, 1);
 }
 .module-chips { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
-.m-chip {
-  padding: 3px 12px; border-radius: 6px; font-size: var(--fs-caption); cursor: pointer; user-select: none;
-  border: 1px solid var(--saas-line); color: var(--saas-text-sub); white-space: nowrap;
-  background: var(--glass-bg-strong); transition: all .15s ease;
-}
-.m-chip:hover { border-color: var(--el-color-primary); background: var(--saas-hover); color: var(--el-color-primary); }
-.m-chip.active {
-  background: var(--el-color-primary, #256bf5); border-color: transparent; color: #fff;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
-}
+.dash-err-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
+.dash-toolbar { margin-bottom: 0; }
+.dash-head-link { margin-left: auto; }
+.log-ts { color: var(--text-muted); }
+.log-empty { color: var(--text-muted); font-size: var(--fs-caption); padding: 14px 6px; text-align: center; }
 </style>

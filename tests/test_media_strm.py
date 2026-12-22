@@ -23,6 +23,7 @@ def isolated_env(tmp_path, monkeypatch):
     meta_dir = data_dir / "media_meta"
     meta_dir.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(config, "DATA_DIR", data_dir)
+    monkeypatch.setattr(config, "DB_PATH", data_dir / "app.db")
     monkeypatch.setattr(config, "MEDIA_META_DIR", meta_dir)
     db.init()
     db.set_setting("media_local_meta_dir", "")
@@ -32,6 +33,9 @@ def isolated_env(tmp_path, monkeypatch):
     db.set_setting("media_emby_api_key", "")
     db.execute("DELETE FROM media_tasks")
     db.execute("DELETE FROM transfers")
+    db.execute("DELETE FROM organized_records")
+    db.execute("DELETE FROM media_strm_logs")
+    db.execute("DELETE FROM account_settings")
     yield data_dir
     db.set_setting("media_strm_enabled", False)
     db.set_setting("media_strm_openlist_url", "")
@@ -41,6 +45,9 @@ def isolated_env(tmp_path, monkeypatch):
     db.set_setting("media_emby_url", "")
     db.set_setting("media_emby_api_key", "")
     db.execute("DELETE FROM media_tasks")
+    db.execute("DELETE FROM organized_records")
+    db.execute("DELETE FROM media_strm_logs")
+    db.execute("DELETE FROM account_settings")
 
 
 def test_build_strm_url_and_write_files(isolated_env):
@@ -519,7 +526,7 @@ def test_notify_reports_and_large_batch_clamping():
         deleted_cnt=35, failed_cnt=0, freed_bytes=50 * 1024 ** 3,
         deleted_items=[{"file_name": f"x_{i}.mkv", "size": 100} for i in range(35)],
     )
-    assert "本次共清理 35 个重复文件" in d_large
+    assert "共清理 35 个" in d_large
 
     # 3. 媒体明细 > 30 部自动切换纯战报 + clamp_notify_text 长度兜底
     many_media = [{"media_type": "movie", "title": f"Movie_{i}", "year": "2024", "dest_path": "/m"} for i in range(32)]

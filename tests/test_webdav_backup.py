@@ -403,9 +403,9 @@ def test_corrupted_1970_timestamp_auto_healing():
     assert dt.hour == 22
     assert dt.minute == 6
 
-    # 验证已自动回写至数据库，避免下次重复纠偏
+    # 只读接口不得产生数据库写副作用，历史脏值仅在返回结果中自愈
     persisted = float(db.get_setting("webdav_last_backup_at") or 0)
-    assert persisted == cfg["last_backup_at"]
+    assert persisted == 17391000.0
 
 
 def test_webdav_export_credentials_requires_password_and_restore_rotates_token():

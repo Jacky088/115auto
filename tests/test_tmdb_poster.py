@@ -1,5 +1,5 @@
 import pytest
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 import os
@@ -81,29 +81,80 @@ def test_poster_path_validation():
 
 def test_poster_proxy_fallback_to_direct():
     token = auth.make_token("admin")
-    mock_resp = MagicMock()
-    mock_resp.status_code = 200
-    mock_resp.headers = {"content-type": "image/jpeg"}
-    mock_resp.content = b"downloaded_poster_bytes"
+
+    class _FakeStreamResp:
+        status_code = 200
+        headers = {"content-type": "image/jpeg"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def iter_bytes(self):
+            yield b"downloaded_poster_bytes"
 
     # 模拟第一次带代理调用失败，降级为直连调用成功
     call_count = {"count": 0}
 
-    def fake_httpx_get(url, headers=None, proxy=None, timeout=None):
+    def fake_httpx_stream(method, url, headers=None, proxy=None, timeout=None):
+        assert method == "GET"
         call_count["count"] += 1
         if proxy is not None:
             # 代理抛异常（模拟代理宕机或无法连接）
             raise RuntimeError("Proxy connection refused")
-        return mock_resp
+        return _FakeStreamResp()
 
     with patch("backend.worker.jobs._tg_proxy", return_value="http://127.0.0.1:8888"):
-        with patch("httpx.get", side_effect=fake_httpx_get):
+        with patch("httpx.stream", side_effect=fake_httpx_stream):
             r = _get("/api/tmdb/poster?path=/fallback.jpg", cookies={"sa_auth": token})
             assert r.status_code == 200
             assert r.content == b"downloaded_poster_bytes"
+            assert "private" in (r.headers.get("cache-control") or "")
             assert call_count["count"] == 2  # 第一次代理失败，第二次直连成功
             # 验证写入缓存
             assert "/fallback.jpg" in manage._POSTER_CACHE
+
+
+def test_poster_stream_size_limit_and_no_direct_retry_on_404():
+    token = auth.make_token("admin")
+
+    class _FakeResp:
+        def __init__(self, status_code, headers=None, chunks=()):
+            self.status_code = status_code
+            self.headers = headers or {}
+            self._chunks = chunks
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def iter_bytes(self):
+            yield from self._chunks
+
+    calls = []
+
+    def fake_404(method, url, headers=None, proxy=None, timeout=None):
+        calls.append(proxy)
+        return _FakeResp(404)
+
+    with patch("backend.worker.jobs._tg_proxy", return_value="http://127.0.0.1:8888"):
+        with patch("httpx.stream", side_effect=fake_404):
+            r = _get("/api/tmdb/poster?path=/missing.jpg", cookies={"sa_auth": token})
+            assert r.status_code == 404
+            assert calls == ["http://127.0.0.1:8888"]  # 明确 404 不做无效直连重试
+
+    def fake_oversize(method, url, headers=None, proxy=None, timeout=None):
+        return _FakeResp(200, {"content-type": "image/jpeg"}, [b"x" * (3 * 1024 * 1024)] * 3)
+
+    with patch("backend.worker.jobs._tg_proxy", return_value=None):
+        with patch("httpx.stream", side_effect=fake_oversize):
+            r = _get("/api/tmdb/poster?path=/huge.jpg", cookies={"sa_auth": token})
+            assert r.status_code == 404
+            assert "/huge.jpg" not in manage._POSTER_CACHE
 
 
 def test_login_sets_poster_cookie_for_tmdb_and_local_media_paths(tmp_path):

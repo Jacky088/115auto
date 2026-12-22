@@ -259,13 +259,13 @@ def test_scrape_0sec_skip_plain_tg_report_and_web_commit(tmp_path):
     assert q_items[0].get("reply_markup") is None
     msg = q_items[0]["text"]
     assert "`" not in msg
-    assert "🎬 115 媒体刮削本轮完成" in msg
-    assert "自动落盘 1 项｜跳过待确认 1 项" in msg
-    assert "🎬 星球大战 (1977) ｜ TMDB ID：11（1 部｜NFO + 海报）" in msg
+    assert "🎬 115 媒体刮削完成" in msg
+    assert "落盘 1｜待确认 1" in msg
+    assert "🎬 星球大战 (1977) · TMDB 11（1 部｜NFO+海报）" in msg
     assert "待确认作品" in msg and "媒体中心 → 媒体刮削 → 待确认" in msg
-    assert "沙丘" in msg and "最高候选" in msg
-    assert "媒体中心 → 媒体刮削 → 待确认" in msg and "确认并提交" in msg
-    assert "▶️ 主程序转存与云下载已恢复运行" in msg
+    assert "沙丘" in msg and "候选" in msg
+    assert "媒体中心 → 媒体刮削 → 待确认" in msg and "确认" in msg
+    assert "▶️ 转存与云下载已恢复" in msg
 
     task_row = dict(db.query("SELECT * FROM media_tasks WHERE status='need_confirm' ORDER BY id DESC LIMIT 1", one=True))
     tid = int(task_row["id"])
@@ -319,9 +319,9 @@ def test_scrape_0sec_skip_plain_tg_report_and_web_commit(tmp_path):
     assert commit_msgs[0].get("reply_markup") is None
     c_txt = commit_msgs[0]["text"]
     assert "`" not in c_txt
-    assert "🚀 115 刮削提交队列执行完毕" in c_txt
-    assert "沙丘 (1984) ｜ TMDB ID：841（1 部｜NFO + 海报）" in c_txt
-    assert "▶️ 主程序转存与云下载已恢复运行" in c_txt
+    assert "🚀 115 刮削提交队列完成" in c_txt
+    assert "沙丘 (1984) · TMDB 841（1 部｜NFO+海报）" in c_txt
+    assert "▶️ 转存与云下载已恢复" in c_txt
 
 
 def test_media_api_routes_and_bot_callbacks(tmp_path):
@@ -760,7 +760,7 @@ def test_scrape_groups_ambiguous_tv_episodes_and_risk_circuit_breaker(tmp_path):
     pj = __import__("json").loads(card_row["parsed_json"])
     assert len(pj["_grouped_items"]) == 3
     assert len(scr_sent) == 1
-    assert "（共 3 集）" in scr_sent[0]
+    assert "（3 集）" in scr_sent[0]
     assert "媒体中心 → 媒体刮削 → 待确认" in scr_sent[0]
     assert "`" not in scr_sent[0]
 
@@ -797,8 +797,8 @@ def test_scrape_groups_ambiguous_tv_episodes_and_risk_circuit_breaker(tmp_path):
     assert commit_res["auto"] == 1
     assert len(placed) == 3
     assert len(commit_msgs) == 1
-    assert "🚀 115 刮削提交队列执行完毕" in commit_msgs[0]
-    assert "迷雾之城 (2024) ｜ TMDB ID：77001（3 集｜NFO + 海报）" in commit_msgs[0]
+    assert "🚀 115 刮削提交队列完成" in commit_msgs[0]
+    assert "迷雾之城 (2024) · TMDB 77001（3 集｜NFO+海报）" in commit_msgs[0]
     show_meta_dir = next(meta_root.iterdir())
     assert (show_meta_dir / "tvshow.nfo").exists()
     assert (show_meta_dir / "Season 01" / "season.nfo").exists()
@@ -894,12 +894,12 @@ def test_organize_tg_notification_aggregation_and_schedule_silence():
     assert "`" not in msg  # 纯文本无反引号
     assert "📁 115 目录整理完成" in msg
     assert "手动执行" in msg
-    assert "空目录清理：已清理 2 个" in msg
-    assert "📺 狂飙 (2023) ｜ TMDB ID：215403（2 集）" in msg
-    assert "🎬 电影1" in msg and "含 2 个字幕" in msg
+    assert "已清理空目录：2 个" in msg
+    assert "📺 狂飙 (2023) · TMDB 215403（2 集）" in msg
+    assert "🎬 电影1" in msg and "含 2 字幕" in msg
     assert "其余 3 项（3 部作品）" in msg  # 8 部作品仅展示前 5 部，余 3 部折叠
     assert "记录查询 → 整理记录" in msg
-    assert "▶️ 主程序转存与云下载已恢复运行" in msg
+    assert "▶️ 转存与云下载已恢复" in msg
 
     # 2) 定时整理 0 移动 0 失败 -> 静默不推 TG；手动触发 0 移动 0 失败 -> 推送简洁反馈
     skip_item = items[0]
@@ -953,7 +953,7 @@ def test_scrape_noop_and_abort_tg_reports():
     assert noop_res["ok"] is True and noop_res["auto"] == 0 and noop_res["need_confirm"] == 0
     assert len(noop_msgs) == 1
     assert "无新增可刮削条目" in noop_msgs[0]
-    assert "▶️ 主程序转存与云下载已恢复运行" in noop_msgs[0]
+    assert "▶️ 转存与云下载已恢复" in noop_msgs[0]
 
     # 2) 中途被顶栏停止中断：已加入待确认的条目仍会在中断报告中通知并确认门闸恢复
     items = []
@@ -990,9 +990,9 @@ def test_scrape_noop_and_abort_tg_reports():
     assert transfer_gate.is_exclusive_busy() is False
     assert len(abort_msgs) == 1
     assert "⏸ 115 媒体刮削已安全中断" in abort_msgs[0]
-    assert "跳过待确认 1 项" in abort_msgs[0]
+    assert "待确认 1" in abort_msgs[0]
     assert "迷雾第1部" in abort_msgs[0]
-    assert "▶️ 主程序转存与云下载已恢复运行" in abort_msgs[0]
+    assert "▶️ 转存与云下载已恢复" in abort_msgs[0]
 
 
 def test_audit_template_injection_and_local_meta_security(tmp_path):

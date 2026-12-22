@@ -4,7 +4,10 @@
     :title="form.id ? '编辑订阅' : '配置并添加订阅'"
     width="min(520px, calc(100vw - 32px))"
     align-center
-    @update:model-value="$emit('update:modelValue', $event)"
+    :close-on-click-modal="!saving"
+    :close-on-press-escape="!saving"
+    :show-close="!saving"
+    @update:model-value="(v) => { if (!saving) $emit('update:modelValue', v) }"
   >
     <el-form :model="form" label-width="96px" label-position="top">
       <el-form-item label="主关键词" required>
@@ -17,7 +20,7 @@
           :rows="2"
           placeholder="例如：Joy of Life, 慶餘年（任一命中即算命中）"
         />
-        <div v-if="aliasOver" class="count-hint warn">
+        <div v-if="aliasOver" class="tip-box is-warn count-hint">
           当前 {{ aliasCount }} 条，超出上限 20 条（或存在超过 100 字符的条目），请精简后再保存
         </div>
       </el-form-item>
@@ -28,7 +31,7 @@
           :rows="2"
           placeholder="例如：花絮, 预告, 解说, 抢先版（命中则跳过本订阅）"
         />
-        <div v-if="excludeOver" class="count-hint warn">
+        <div v-if="excludeOver" class="tip-box is-warn count-hint">
           当前 {{ excludeCount }} 条，超出上限 20 条（或存在超过 100 字符的条目），请精简后再保存
         </div>
       </el-form-item>
@@ -51,7 +54,7 @@
       </el-form-item>
     </el-form>
     <template #footer>
-      <el-button @click="$emit('update:modelValue', false)">取消</el-button>
+      <el-button :disabled="saving" @click="$emit('update:modelValue', false)">取消</el-button>
       <el-button type="primary" :loading="saving" @click="save">
         {{ form.id ? '保存修改' : '确认订阅' }}
       </el-button>
@@ -63,7 +66,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api, errMsg, saveOk } from '../../api'
-import { alertWarning } from '../../composables/confirmDialog'
+import { alertWarning, confirmAction } from '../../composables/confirmDialog'
 
 const QUALITY_OPTS = [
   { label: '跟随全局', value: '' },
@@ -80,6 +83,7 @@ const props = defineProps({
 const emit = defineEmits(['update:modelValue', 'saved'])
 
 const saving = ref(false)
+const origKeyword = ref('')
 const form = reactive({
   id: 0,
   tmdb_id: null,
@@ -92,10 +96,28 @@ const form = reactive({
   auto_disable_movie: true,
 })
 
+const resetForm = () => {
+  origKeyword.value = ''
+  form.id = 0
+  form.tmdb_id = null
+  form.keyword = ''
+  form.aliases = ''
+  form.exclude_keywords = ''
+  form.min_quality = ''
+  form.note = ''
+  form.kind = ''
+  form.auto_disable_movie = true
+}
+
 watch(
   [() => props.modelValue, () => props.row],
   ([open, r]) => {
-    if (!open || !r) return
+    if (!open) {
+      resetForm()
+      return
+    }
+    if (!r) return
+    origKeyword.value = r.keyword || ''
     form.id = r.id || 0
     form.tmdb_id = r.tmdb_id || null
     form.keyword = r.keyword || ''
@@ -111,6 +133,13 @@ watch(
   { immediate: true },
 )
 
+const normTerm = (s) => String(s || '')
+  .normalize('NFKC')
+  .normalize('NFD')
+  .replace(/[\u0300-\u036f]/g, '')
+  .toLowerCase()
+  .replace(/[^0-9a-z\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/g, '')
+
 const splitTerms = (raw) => [...new Set(String(raw || '').split(/[\n,，;；]+/).map((s) => s.trim()).filter(Boolean))]
 
 const aliasTerms = computed(() => splitTerms(form.aliases))
@@ -121,6 +150,7 @@ const aliasOver = computed(() => aliasCount.value > 20 || aliasTerms.value.some(
 const excludeOver = computed(() => excludeCount.value > 20 || excludeTerms.value.some((s) => s.length > 100))
 
 const save = async () => {
+  if (saving.value) return
   if (!form.keyword.trim()) {
     alertWarning({ title: '请完善输入', message: '主关键词不能为空' })
     return
@@ -138,6 +168,15 @@ const save = async () => {
       message: `排除词最多 20 条且单条不超过 100 个字符（当前 ${excludeCount.value} 条），请精简后再保存`,
     })
     return
+  }
+  if (form.id && normTerm(form.keyword) !== normTerm(origKeyword.value)) {
+    const ok = await confirmAction({
+      title: '确认修改主关键词？',
+      message: `将主关键词从「${origKeyword.value}」改为「${form.keyword.trim()}」后，已记录的追更进度会被自动重置。`,
+      confirmText: '确认修改',
+      danger: true,
+    })
+    if (!ok) return
   }
   saving.value = true
   try {
@@ -169,6 +208,5 @@ const save = async () => {
 </script>
 
 <style scoped>
-.count-hint { margin-top: 4px; font-size: var(--fs-caption); color: var(--saas-text-sub); line-height: 1.4; }
-.count-hint.warn { color: var(--el-color-warning); }
+.count-hint { margin-top: 6px; width: 100%; }
 </style>

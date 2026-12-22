@@ -15,7 +15,7 @@ async def openlist_status_loop() -> None:
     """
     first = True
     while True:
-        cfg = ol.get_openlist_settings()
+        cfg = await asyncio.to_thread(ol.get_openlist_settings)
         interval = max(60, min(3600, int(cfg.get("health_interval") or 300)))
         if not cfg.get("enabled"):
             first = True
@@ -26,4 +26,4 @@ async def openlist_status_loop() -> None:
         try:
             await asyncio.to_thread(ol.run_probe)
         except Exception as exc:
-            logstream.warning(f"OpenList 定时巡检异常：{exc}")
+            logstream.warn("openlist", f"OpenList 定时巡检异常：{exc}")

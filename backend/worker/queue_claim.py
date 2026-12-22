@@ -10,9 +10,9 @@ def _qw():
 
 def _fail(job: dict, err: str):
     qw = _qw()
+    job_aid = int(job.get("account_id") or 1)
     attempts = job["attempts"] + 1
     if qw._is_space_error(err):
-        job_aid = int(job.get("account_id") or 1)
         qw.db.execute(
             "UPDATE transfers SET status='skipped', attempts=?, error=?"
             " WHERE id=? AND status='running'",
@@ -24,6 +24,7 @@ def _fail(job: dict, err: str):
         qw.logstream.warn(
             "transfer",
             f"分享 {job['share_code']} 因 115 空间不足跳过（不重试），转存队列已暂停，等待空间恢复",
+            account_id=job_aid,
         )
         qw.jobs.notify_failure(
             job.get("kind", "share"),
@@ -31,7 +32,7 @@ def _fail(job: dict, err: str):
             job.get("category", ""),
             job.get("channel", ""),
             "115 空间不足",
-            retry_info="💡 本条不重试，已标记「跳过」；转存队列已自动暂停，清理空间后会恢复",
+            retry_info="已跳过且不重试，队列已暂停，清理空间后恢复",
         )
         qw.jobs.check_space_alert("转存时 115 返回空间不足", account_id=job_aid)
         return
@@ -40,7 +41,7 @@ def _fail(job: dict, err: str):
             "UPDATE transfers SET status='failed', attempts=?, error=? WHERE id=? AND status='running'",
             (attempts, err[:500], job["id"]),
         )
-        qw.logstream.error("transfer", f"分享 {job['share_code']} 转存失败（已达最大重试）: {err}")
+        qw.logstream.error("transfer", f"分享 {job['share_code']} 转存失败（已达最大重试）: {err}", account_id=job_aid)
         kind = job.get("kind", "share")
         qw.jobs.notify_failure(
             kind,
@@ -48,9 +49,9 @@ def _fail(job: dict, err: str):
             job.get("category", ""),
             job.get("channel", ""),
             err[:200],
-            retry_info=f"💡 已自动重试 {attempts} 次仍未成功，请检查分享链接是否失效",
+            retry_info=f"已自动重试 {attempts} 次，请检查链接是否有效",
         )
-        qw.jobs.check_space_alert("转存失败后（若提示空间不足请及时清理）")
+        qw.jobs.check_space_alert("转存失败后（若提示空间不足请及时清理）", account_id=job_aid)
     else:
         delay = qw._backoff(attempts)
         changed = qw.db.execute(
@@ -60,7 +61,11 @@ def _fail(job: dict, err: str):
         )
         if changed == 0:
             return  # 已被看门狗重排/人工终止：不再覆盖当前状态
-        qw.logstream.warn("transfer", f"分享 {job['share_code']} 第 {attempts} 次失败，{delay} 秒后重试：{err}")
+        qw.logstream.warn(
+            "transfer",
+            f"分享 {job['share_code']} 第 {attempts} 次失败，{delay} 秒后重试：{err}",
+            account_id=job_aid,
+        )
 
 
 def _retry_scan():
@@ -146,18 +151,16 @@ def _poll_worker_gates():
     if not accs:
         accs = [{"id": 1}]
     all_quota_full = True
-    min_limit = 50
-    max_quota = 0
+    min_limit = None
     for a in accs:
         aid = int(a["id"])
         lim = max(1, int(float(qw.db.get_account_setting(aid, "daily_limit", 50) or 50)))
         q = qw.db.quota_today(aid) if lim > 0 else 0
-        min_limit = lim
-        max_quota = max(max_quota, q)
+        min_limit = lim if min_limit is None else min(min_limit, lim)
         if lim <= 0 or q < lim:
             all_quota_full = False
-    limit = min_limit
-    quota = min_limit if all_quota_full else 0
+    limit = min_limit if min_limit is not None else 50
+    quota = limit if all_quota_full else 0
     waiting = (
         qw.db.query("SELECT count(*) c FROM transfers WHERE status='queued'", one=True)["c"]
         if all_quota_full else 0

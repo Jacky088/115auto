@@ -1,6 +1,10 @@
-"""TG Bot 直发链接解析、分类提取与入队逻辑。"""
+"""TG Bot 直发链接解析、分类提取、裸链接分类卡片与入队逻辑。"""
+import secrets
+import time
+
 from ... import database as db
 from ...core import logstream
+from . import state
 from .state import USAGE_ADD
 
 _LINK_HEADERS = (
@@ -25,7 +29,7 @@ def _usage_add() -> str:
     for r in rows:
         lines.append(f"· @{r['name']}（{'仅订阅' if r['sub_only'] else '全盘转存'}）")
     lines.append("")
-    lines.append("发送 /add <公开频道用户名或 t.me 链接> on|off 添加（仅支持公开频道，固定网页轮询接入；on=仅订阅，off=全盘转存）")
+    lines.append("用法：/add @频道 on|off（on=仅订阅，off=全盘转存）")
     return "\n".join(lines)
 
 
@@ -46,7 +50,7 @@ def _submode_text() -> str:
             state += "（频道已停用）"
         lines.append(f"@{r['name']} — {state}")
     lines.append("")
-    lines.append("新增频道时必须选择订阅模式（/add 的 on|off 必填）；在网页「账号管理」可按频道调整")
+    lines.append("可在网页「账号管理」按频道调整")
     return "\n".join(lines)
 
 
@@ -120,6 +124,132 @@ def _link_usage(reason: str = "") -> str:
     return "\n".join(lines)
 
 
+def _usable_categories(kind: str, account_id: int) -> list[str]:
+    """返回指定工作区在当前链接类型（share/offline）下可用且未设为 skip 的转存分类。"""
+    from ...core import classifier
+    from ...pan115 import manager as pan_mgr
+    cats: list[str] = []
+    try:
+        rows = db.query("SELECT category FROM routes WHERE account_id=? ORDER BY category", (account_id,))
+        with pan_mgr.account_scope(account_id):
+            for r in rows:
+                cat = str(r["category"] or "").strip()
+                if cat and classifier.resolve_target(cat, kind=kind):
+                    cats.append(cat)
+    except Exception:
+        return []
+    return cats
+
+
+def _cleanup_link_pending() -> None:
+    now = time.time()
+    for k in list(state._LINK_PENDING.keys()):
+        ent = state._LINK_PENDING.get(k)
+        if not ent or now - ent[4] > state._LINK_TTL:
+            state._LINK_PENDING.pop(k, None)
+
+
+def _format_enqueue_result(res: dict, kind: str, mid: int, aid: int) -> str:
+    if not res.get("links"):
+        return "未识别到可转存的链接（支持 115 分享 / 磁力 / 电驴 / 迅雷）"
+    label = "云下载" if kind == "offline" else "转存"
+    parts = []
+    if res.get("queued"):
+        parts.append(f"✅ 已入队 {res['queued']} 个{label}任务")
+    if res.get("duplicates"):
+        parts.append(f"🔁 重复跳过 {res['duplicates']} 个")
+    if res.get("blocked"):
+        parts.append("⛔ 命中黑名单拦截")
+    if res.get("skipped") and not res.get("queued") and not res.get("duplicates"):
+        row = db.query(
+            "SELECT error FROM transfers WHERE account_id=? AND channel='tgbot' AND message_id=?"
+            " AND status='skipped' ORDER BY id DESC LIMIT 1", (aid, mid), one=True)
+        reason = str((row["error"] if row else "") or "未分类，且没有可用的目标目录")
+        parts.append(f"⏭ 未入队：{reason}")
+        if "未分类" in reason:
+            parts.append("可在网页「转存整理」设置未分类目录后重发")
+    elif res.get("skipped"):
+        parts.append(f"⏭ 另有 {res['skipped']} 个未入队（见网页「记录查询」）")
+    return "\n".join(parts) or "未入队（原因见日志）"
+
+
+def prepare_bare_link_card(text: str, message_id: int) -> tuple[str, dict | None] | None:
+    """直发链接时，统一弹出基于网页转存分类的确认卡片（不再依赖「转存/云下载」指令头）。
+
+    若消息不含任何链接，返回 None。
+    """
+    from ...core import extractor
+    from ...pan115 import manager as pan_mgr
+
+    links = extractor.extract(text)
+    if not links:
+        return None
+    kinds = {l.get("kind", "share") for l in links}
+    if len(kinds) > 1:
+        return "❌ 同一条消息混有分享链接和磁力/电驴链接，请分开两条发送", None
+    kind = kinds.pop()
+    label = "云下载" if kind == "offline" else "转存"
+    aid = pan_mgr.default_account_id()
+    cats = _usable_categories(kind, aid)
+
+    _cleanup_link_pending()
+    tok = secrets.token_hex(4)
+    state._LINK_PENDING[tok] = (kind, text, int(message_id or 0), aid, time.time())
+
+    rows: list[list[dict]] = []
+    cur: list[dict] = []
+    for idx, cat in enumerate(cats[:12]):
+        cur.append({"text": cat[:16], "callback_data": f"lk:{tok}:{idx}"})
+        if len(cur) == 2:
+            rows.append(cur)
+            cur = []
+    if cur:
+        rows.append(cur)
+    rows.append([
+        {"text": "🤖 自动识别", "callback_data": f"lk:{tok}:auto"},
+        {"text": "❌ 取消", "callback_data": f"lk:{tok}:x"},
+    ])
+    tip = (
+        f"检测到 {len(links)} 条{label}链接，请选择分类："
+        if cats
+        else f"检测到 {len(links)} 条{label}链接（当前无可用分类目录，可点自动识别或先到网页配置）："
+    )
+    return tip, {"inline_keyboard": rows}
+
+
+def handle_link_pick(data: str) -> str:
+    """处理 lk:<token>:<idx|auto|x> 回调，按所选网页转存分类入队。"""
+    from ...core import pipeline
+    from ...pan115 import manager as pan_mgr
+
+    parts = str(data or "").split(":")
+    if len(parts) != 3:
+        return "操作无效，请重新发送链接"
+    _, tok, choice = parts
+    ent = state._LINK_PENDING.pop(tok, None)
+    if choice == "x":
+        return "已取消入队"
+    if not ent or time.time() - ent[4] > state._LINK_TTL:
+        return "卡片已过期，请重新发送链接"
+    kind, text, mid, aid, _ = ent
+    if aid != pan_mgr.default_account_id():
+        return "默认工作区已切换，请重新发送链接"
+    category = ""
+    if choice != "auto":
+        cats = _usable_categories(kind, aid)
+        try:
+            category = cats[int(choice)]
+        except (ValueError, IndexError):
+            return "分类已变化或无效，请重新发送链接"
+    try:
+        res = pipeline.process_message(channel="tgbot", message_id=mid, text=text, force_category=category)
+    except Exception as e:
+        logstream.error("transfer", f"TG Bot 链接入队失败: {logstream.exc(e)}")
+        return "入队失败：系统内部错误，请查看网页日志"
+    head = f"📂 分类：{category}\n" if category else ""
+    return head + _format_enqueue_result(res, kind, mid, aid)
+
+
 def _bot_enqueue_links(text: str, message_id: int) -> str:
     """管理员直发链接：带「转存 / 云下载」指令头即可入队，目录读「分类 → 目录映射」。
 
@@ -161,25 +291,5 @@ def _bot_enqueue_links(text: str, message_id: int) -> str:
     except Exception as e:
         logstream.error("transfer", f"TG Bot 链接入队失败: {logstream.exc(e)}")
         return "入队失败：系统内部错误，请稍后重试或查看网页日志"
-    if not res.get("links"):
-        return "未识别到可转存的链接（支持 115 分享 / 磁力 / 电驴 / 迅雷）"
-    label = "云下载" if kind == "offline" else "转存"
-    parts = []
-    if res.get("queued"):
-        parts.append(f"✅ 已入队 {res['queued']} 个{label}任务（串行队列自动执行）")
-    if res.get("duplicates"):
-        parts.append(f"🔁 重复跳过 {res['duplicates']} 个")
-    if res.get("blocked"):
-        parts.append("⛔ 命中黑名单拦截")
-    if res.get("skipped") and not res.get("queued") and not res.get("duplicates"):
-        # 取出管线写入的跳过原因，直接把「该去哪里改目录」告诉用户
-        row = db.query(
-            "SELECT error FROM transfers WHERE channel='tgbot' AND message_id=?"
-            " AND status='skipped' ORDER BY id DESC LIMIT 1", (mid,), one=True)
-        reason = str((row["error"] if row else "") or "未分类，且没有可用的目标目录")
-        parts.append(f"⏭ 未入队：{reason}")
-        if "未分类" in reason:
-            parts.append("可在「转存整理」页将「未分类动作」设为目录（如 /待整理）后重发。")
-    elif res.get("skipped"):
-        parts.append(f"⏭ 另有 {res['skipped']} 个未入队（原因见网页「记录查询」）")
-    return "\n".join(parts) or "未入队（原因见日志）"
+    from ...pan115 import manager as _pan_mgr
+    return _format_enqueue_result(res, kind, mid, _pan_mgr.default_account_id())

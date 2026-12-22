@@ -36,7 +36,9 @@ def list_records(batch_id: str = "", undone: str = "all", limit: int = 120):
 async def undo_records(body: UndoIn):
     res = await media_worker.undo_organized(batch_id=body.batch_id, record_id=body.record_id)
     if not res["ok"]:
-        raise HTTPException(400, res["msg"])
+        msg = str(res.get("msg") or "")
+        code = 409 if any(k in msg for k in ("互斥", "执行中", "冷却", "忙碌")) else 400
+        raise HTTPException(code, msg)
     return res
 
 
@@ -65,9 +67,13 @@ def _resolve_task_meta_dir(task_id: int, account_id: int | None = None) -> Path:
 
 @router.get("/meta/inspect")
 def inspect_local_meta(task_id: int):
+    import itertools
+
     target = _resolve_task_meta_dir(task_id)
     nfos = []
-    for p in sorted(target.rglob("*.nfo")):
+    for p in itertools.islice(sorted(target.rglob("*.nfo")), 200):
+        if len(nfos) >= 30:
+            break
         try:
             p_res = p.resolve()
             if not p_res.is_relative_to(target) or not p_res.is_file():
@@ -78,8 +84,17 @@ def inspect_local_meta(task_id: int):
             pass
     poster_file = (target / "poster.jpg").resolve()
     fanart_file = (target / "fanart.jpg").resolve()
+    has_poster = poster_file.is_relative_to(target) and poster_file.is_file()
+    has_fanart = fanart_file.is_relative_to(target) and fanart_file.is_file()
+    poster_ver = 0
+    if has_poster:
+        poster_ver = max(poster_ver, int(poster_file.stat().st_mtime))
+    if has_fanart:
+        poster_ver = max(poster_ver, int(fanart_file.stat().st_mtime))
     strms = []
-    for p in sorted(target.rglob("*.strm")):
+    for p in itertools.islice(sorted(target.rglob("*.strm")), 200):
+        if len(strms) >= 50:
+            break
         try:
             p_res = p.resolve()
             if not p_res.is_relative_to(target) or not p_res.is_file():
@@ -90,10 +105,11 @@ def inspect_local_meta(task_id: int):
             pass
     return {
         "meta_dir": str(target),
-        "has_poster": poster_file.is_relative_to(target) and poster_file.is_file(),
-        "has_fanart": fanart_file.is_relative_to(target) and fanart_file.is_file(),
-        "nfos": nfos[:30],
-        "strms": strms[:50],
+        "has_poster": has_poster,
+        "has_fanart": has_fanart,
+        "poster_ver": poster_ver,
+        "nfos": nfos,
+        "strms": strms,
     }
 
 

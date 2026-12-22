@@ -67,7 +67,7 @@ def organize_seasons(cid: int, min_files: int = 2) -> int:
 def walk_media_tree(root_cid: int, root_path: str, max_depth: int = 4, max_dirs: int = 1500) -> dict:
     """礼貌遍历 115 指定目录下的文件树（自动将 BDMV 原盘视为整体目录不拆散内部流文件）。
 
-    返回 {"files": [...], "bdmv_dirs": [...], "dirs": [...]}
+    返回 {"files": [...], "bdmv_dirs": [...], "dirs": [...], "truncated": bool}
     """
     pan = _pan()
     norm_root = "/" + root_path.strip("/")
@@ -77,14 +77,16 @@ def walk_media_tree(root_cid: int, root_path: str, max_depth: int = 4, max_dirs:
     dirs_out: list[dict] = []
 
     scanned_dirs = 0
+    truncated = False
     while queue_dirs:
         if scanned_dirs >= max_dirs or pan.risk_cooldown_remaining() > 0:
+            truncated = True
             break
+        if scanned_dirs > 0:
+            time.sleep(0.25 * pan.pace_factor())
         cur_cid, cur_path, rel_parents, depth = queue_dirs.pop(0)
         if depth > max_depth:
             continue
-        if scanned_dirs > 0:
-            time.sleep(0.25 * pan.pace_factor())
         scanned_dirs += 1
         entries = pan.list_entries(cur_cid, limit=2000)
         dir_names_lower = {e["name"].lower() for e in entries if e.get("is_dir")}
@@ -106,7 +108,7 @@ def walk_media_tree(root_cid: int, root_path: str, max_depth: int = 4, max_dirs:
         sibling_file_entries = [x for x in entries if not x.get("is_dir")]
         for e in entries:
             if e.get("is_dir"):
-                if e["name"].lower() in ("@eadir", ".ds_store", "__macosx", "_待清理旧版"):
+                if e["name"].lower() in ("@eadir", ".ds_store", "__macosx", "_待清理旧版", "_待清理重复"):
                     continue
                 sub_path = f"{cur_path.rstrip('/')}/{e['name']}"
                 dirs_out.append({
@@ -130,12 +132,10 @@ def walk_media_tree(root_cid: int, root_path: str, max_depth: int = 4, max_dirs:
                     "sibling_names": sibling_names,
                     "sibling_entries": sibling_file_entries,
                 })
-        if queue_dirs:
-            time.sleep(0.25 * pan.pace_factor())
 
     # 补全 bdmv_dirs 的 parent_cid
     dir_parent_map = {d["path"]: d["parent_cid"] for d in dirs_out}
     for b in bdmv_out:
         b["parent_cid"] = dir_parent_map.get(b["path"], "")
 
-    return {"files": files_out, "bdmv_dirs": bdmv_out, "dirs": dirs_out}
+    return {"files": files_out, "bdmv_dirs": bdmv_out, "dirs": dirs_out, "truncated": truncated}

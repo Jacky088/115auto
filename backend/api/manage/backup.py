@@ -9,9 +9,11 @@ from ... import auth, config, database as db
 from ...core import logstream
 from ..deps import require_user
 from ._common import (
+    RESTORE_LOCK,
     _check_restore_password,
     _client_ip,
     _issue_session_after_restore,
+    _parse_bool,
     _restore_password_from_request,
 )
 
@@ -48,7 +50,7 @@ async def _read_backup_request(request: Request) -> dict:
         raw = bytes(buf)
     fname = unquote(request.headers.get("x-backup-filename", "") or "")
     try:
-        return db.parse_backup_bytes(raw, filename=fname)
+        return await asyncio.to_thread(db.parse_backup_bytes, raw, filename=fname)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
 
@@ -69,11 +71,14 @@ async def backup_restore(request: Request, _=Depends(require_user)):
     同时支持直接 POST 备份 JSON 以及原始 .json.gz / .zip 字节流；恢复在事务内完成，
     失败自动回滚；恢复后系统回到停止状态，需手动点「开始运行」。
     """
-    data = await _read_backup_request(request)
-    try:
-        stats = await asyncio.to_thread(db.restore_payload, data)
-    except ValueError as e:
-        raise HTTPException(400, str(e)) from e
+    if RESTORE_LOCK.locked():
+        raise HTTPException(409, "已有备份恢复任务正在执行，请等待完成后再试")
+    async with RESTORE_LOCK:
+        data = await _read_backup_request(request)
+        try:
+            stats = await asyncio.to_thread(db.restore_payload, data)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
     logstream.info("system", f"已从备份恢复数据：{_format_backup_stats_text(stats)}")
     return {"ok": True, "stats": stats}
 
@@ -170,7 +175,10 @@ async def backup_local_preview(
         stage_dir = Path(tempfile.mkdtemp(dir=migration_bundle.tmp_backup_root(), prefix="loc_prev_"))
         try:
             info = await asyncio.to_thread(migration_bundle.inspect_migration_bundle, p, stage_dir)
-            return {"ok": True, "filename": p.name, "summary": info.get("counts", {})}
+            summary = dict(info.get("counts", {}) or {})
+            if info.get("exported_at"):
+                summary["exported_at"] = info["exported_at"]
+            return {"ok": True, "filename": p.name, "summary": summary}
         except ValueError as e2:
             raise HTTPException(400, f"解析迁移包失败：{e2}") from e2
         finally:
@@ -191,28 +199,31 @@ async def backup_local_restore(
     _=Depends(require_user),
 ):
     """从本地备份文件恢复业务数据（整体覆盖）。"""
-    try:
-        await asyncio.to_thread(db.ensure_restore_idle_guard)
-    except ValueError as e:
-        raise HTTPException(400, str(e)) from e
-
-    p = _resolve_safe_local_backup(filename)
-    if _is_migration_zip(p):
-        from ...core import migration_bundle
+    if RESTORE_LOCK.locked():
+        raise HTTPException(409, "已有备份恢复任务正在执行，请等待完成后再试")
+    async with RESTORE_LOCK:
         try:
-            res = await migration_bundle.apply_migration_bundle(p, restore_credentials=False, restore_meta=True)
-        except ValueError as e2:
-            raise HTTPException(400, f"恢复迁移包失败：{e2}") from e2
-        stats = res.get("counts", {})
-    else:
-        if p.stat().st_size > _MAX_BACKUP_UPLOAD_BYTES:
-            raise HTTPException(400, "备份文件体积过大，无法解析")
-        raw = await asyncio.to_thread(p.read_bytes)
-        try:
-            data = db.parse_backup_bytes(raw, filename=p.name)
-            stats = await asyncio.to_thread(db.restore_payload, data)
+            await asyncio.to_thread(db.ensure_restore_idle_guard)
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
+
+        p = _resolve_safe_local_backup(filename)
+        if _is_migration_zip(p):
+            from ...core import migration_bundle
+            try:
+                res = await migration_bundle.apply_migration_bundle(p, restore_credentials=False, restore_meta=True)
+            except ValueError as e2:
+                raise HTTPException(400, f"恢复迁移包失败：{e2}") from e2
+            stats = res.get("counts", {})
+        else:
+            if p.stat().st_size > _MAX_BACKUP_UPLOAD_BYTES:
+                raise HTTPException(400, "备份文件体积过大，无法解析")
+            raw = await asyncio.to_thread(p.read_bytes)
+            try:
+                data = db.parse_backup_bytes(raw, filename=p.name)
+                stats = await asyncio.to_thread(db.restore_payload, data)
+            except ValueError as e:
+                raise HTTPException(400, str(e)) from e
 
     logstream.info("system", f"已从本地备份恢复数据（{p.name}）：{_format_backup_stats_text(stats)}")
     return {"ok": True, "stats": stats}
@@ -293,9 +304,9 @@ async def backup_bundle_export(body: dict, request: Request, _=Depends(require_u
     from starlette.background import BackgroundTask
     from ...core import migration_bundle
 
-    include_creds = bool(body.get("include_credentials", False))
+    include_creds = _parse_bool(body.get("include_credentials", False))
     meta_mode = str(body.get("meta_mode") or "nfo").strip().lower()
-    slim_db = bool(body.get("slim_db", True))
+    slim_db = _parse_bool(body.get("slim_db", True))
 
     if include_creds:
         ip = _client_ip(request)
@@ -303,7 +314,7 @@ async def backup_bundle_export(body: dict, request: Request, _=Depends(require_u
             raise HTTPException(429, "密码错误次数过多，请 1 分钟后再试", headers={"Retry-After": "60"})
         pwd = str(body.get("password") or "")
         stored_hash = str(db.get_setting("web_password_hash", "") or "")
-        if not pwd or not auth.verify_password(pwd, stored_hash):
+        if len(pwd) > 128 or not pwd or not auth.verify_password(pwd, stored_hash):
             auth.record_login_fail(ip)
             raise HTTPException(400, "导出含凭据与会话的迁移包前，必须输入正确的当前登录密码")
 
@@ -385,31 +396,34 @@ async def backup_bundle_restore(
     if restore_credentials:
         _check_restore_password(request, _restore_password_from_request(request))
 
-    try:
-        db.ensure_restore_idle_guard()
-    except ValueError as e:
-        raise HTTPException(400, str(e)) from e
+    if RESTORE_LOCK.locked():
+        raise HTTPException(409, "已有备份恢复任务正在执行，请等待完成后再试")
+    async with RESTORE_LOCK:
+        try:
+            db.ensure_restore_idle_guard()
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
 
-    async with _BUNDLE_UPLOAD_SEM:
-        work_dir, zip_path = await _stream_bundle_to_temp(request)
-    try:
-        res = await migration_bundle.apply_migration_bundle(
-            zip_path,
-            restore_credentials=restore_credentials,
-            restore_meta=restore_meta,
-        )
-        out = {"ok": True, **res}
-        if res.get("restored_credentials"):
-            new_token = _issue_session_after_restore(response, request)
-            out["token"] = new_token
-        logstream.info(
-            "system",
-            f"已从全量迁移包恢复：{_format_backup_stats_text(res['counts'])}；"
-            f"恢复凭据={'是' if res['restored_credentials'] else '否'}，"
-            f"恢复本地元数据={res['meta_files_restored']} 个文件",
-        )
-        return out
-    except ValueError as e:
-        raise HTTPException(400, str(e)) from e
-    finally:
-        shutil.rmtree(work_dir, ignore_errors=True)
+        async with _BUNDLE_UPLOAD_SEM:
+            work_dir, zip_path = await _stream_bundle_to_temp(request)
+        try:
+            res = await migration_bundle.apply_migration_bundle(
+                zip_path,
+                restore_credentials=restore_credentials,
+                restore_meta=restore_meta,
+            )
+            out = {"ok": True, **res}
+            if res.get("restored_credentials"):
+                new_token = _issue_session_after_restore(response, request)
+                out["token"] = new_token
+            logstream.info(
+                "system",
+                f"已从全量迁移包恢复：{_format_backup_stats_text(res['counts'])}；"
+                f"恢复凭据={'是' if res['restored_credentials'] else '否'}，"
+                f"恢复本地元数据={res['meta_files_restored']} 个文件",
+            )
+            return out
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        finally:
+            shutil.rmtree(work_dir, ignore_errors=True)

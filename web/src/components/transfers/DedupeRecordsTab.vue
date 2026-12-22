@@ -36,7 +36,7 @@
       <el-table-column prop="file_name" label="文件名" min-width="190" show-overflow-tooltip />
       <el-table-column prop="file_path" label="原路径" min-width="210" show-overflow-tooltip />
       <el-table-column label="大小" width="95">
-        <template #default="{ row }">{{ row.size ? fmtSize(row.size) : '0 MB' }}</template>
+        <template #default="{ row }">{{ row.size ? fmtSize(row.size) : '-' }}</template>
       </el-table-column>
       <el-table-column label="SHA1" width="120" show-overflow-tooltip>
         <template #default="{ row }"><span class="mono">{{ (row.sha1 || '').slice(0, 12) || '-' }}</span></template>
@@ -98,9 +98,16 @@ async function load() {
       },
     })
     if (seq !== loadSeq) return
-    rows.value = data.items || []
+    const nextItems = data.items || []
+    const nextTotal = data.total || 0
+    if (page.value > 1 && nextItems.length === 0 && nextTotal > 0) {
+      page.value = Math.max(1, Math.ceil(nextTotal / pageSize.value))
+      load()
+      return
+    }
+    rows.value = nextItems
     batches.value = data.batches || []
-    total.value = data.total || 0
+    total.value = nextTotal
   } catch (e) {
     if (seq === loadSeq) ElMessage.error(errMsg(e))
   } finally {

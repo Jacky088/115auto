@@ -2,7 +2,7 @@
 import os
 from pathlib import Path
 
-APP_VERSION = "3.0.0"  # 展示于网页页脚与 /api/version，随发行包更新
+APP_VERSION = "3.0.1"  # 展示于网页页脚与 /api/version，随发行包更新
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 BACKEND_DIR = Path(__file__).resolve().parent
@@ -81,6 +81,37 @@ def _ensure_writable_home(posix: bool | None = None) -> None:
 
 
 _ensure_writable_home()
+
+
+def write_secret_file(p: "Path", data: "str | bytes") -> None:
+    """以 0600 权限原子写入敏感凭据文件（同目录临时文件 + fsync + replace），消除明文权限窗口与截断风险。"""
+    p.parent.mkdir(parents=True, exist_ok=True)
+    raw = data.encode("utf-8") if isinstance(data, str) else bytes(data)
+    tmp = p.with_name(f".{p.name}.{os.getpid()}.tmp")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    fd = os.open(str(tmp), flags, 0o600)
+    try:
+        try:
+            with os.fdopen(fd, "wb") as f:
+                fd = -1
+                f.write(raw)
+                f.flush()
+                try:
+                    os.fsync(f.fileno())
+                except OSError:
+                    pass
+        finally:
+            if fd >= 0:
+                os.close(fd)
+        secure_file(tmp)
+        os.replace(tmp, p)
+        secure_file(p)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def secure_file(p: "Path") -> None:

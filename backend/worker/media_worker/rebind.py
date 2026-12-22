@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import posixpath
 import re
 import time
 
@@ -19,30 +20,50 @@ def _mw():
 
 
 def _locate_live_files_sync(task_row: dict) -> dict[str, tuple[str, str, str]]:
-    """在 115 当前目标目录下反查已落盘文件（返回 file_id -> (parent_cid, name, path)）。"""
+    """在 115 当前目标目录下反查已落盘文件（支持中英文季目录与跨季父目录反查）。"""
+    from ...pan115.auto_move_utils import parse_season_number
+
     client = _mw().client
     tpath = str(task_row.get("target_path") or "").strip().rstrip("/")
     if not tpath:
         return {}
     found: dict[str, tuple[str, str, str]] = {}
-    root_cid = client.resolve_dir_cid(tpath)
-    if not root_cid:
-        return {}
-    entries = client.list_entries(root_cid, 500) or []
-    for e in entries:
-        if e.get("is_dir"):
-            sub_name = str(e.get("name") or "")
-            if re.match(r"^Season\s+\d+$", sub_name, re.I):
-                sub_cid = str(e.get("id") or "")
-                sub_path = f"{tpath}/{sub_name}"
-                time.sleep(0.25 * client.pace_factor())
-                for se in (client.list_entries(sub_cid, 500) or []):
-                    if not se.get("is_dir") and se.get("id"):
-                        sname = str(se.get("name") or "")
-                        found[str(se["id"])] = (sub_cid, sname, f"{sub_path}/{sname}")
-        elif e.get("id"):
-            ename = str(e.get("name") or "")
-            found[str(e["id"])] = (str(root_cid), ename, f"{tpath}/{ename}")
+    visited_cids: set[str] = set()
+
+    def _scan_dir(dir_path: str, descend_seasons: bool) -> int:
+        dpath = "/" + str(dir_path or "").strip("/")
+        if dpath == "/":
+            return 0
+        cid = client.resolve_dir_cid(dpath)
+        if not cid or str(cid) in visited_cids:
+            return 0
+        visited_cids.add(str(cid))
+        entries = client.list_entries(cid, 2000) or []
+        for e in entries:
+            if e.get("is_dir"):
+                sub_name = str(e.get("name") or "")
+                if descend_seasons and parse_season_number(sub_name) is not None:
+                    sub_cid = str(e.get("id") or "")
+                    if sub_cid and sub_cid not in visited_cids:
+                        visited_cids.add(sub_cid)
+                        sub_path = f"{dpath}/{sub_name}"
+                        time.sleep(0.25 * client.pace_factor())
+                        for se in (client.list_entries(int(sub_cid), 2000) or []):
+                            if not se.get("is_dir") and se.get("id"):
+                                sname = str(se.get("name") or "")
+                                found[str(se["id"])] = (sub_cid, sname, f"{sub_path}/{sname}")
+            elif e.get("id"):
+                ename = str(e.get("name") or "")
+                found[str(e["id"])] = (str(cid), ename, f"{dpath}/{ename}")
+        return int(cid)
+
+    root_cid = _scan_dir(tpath, descend_seasons=True)
+    # 若 target_path 本身已是季目录（如 .../Show/Season 1），补扫上级剧目目录及全部兄弟季目录，避免跨季分组漏查
+    if root_cid and parse_season_number(posixpath.basename(tpath)) is not None:
+        parent_path = posixpath.dirname(tpath)
+        if parent_path and parent_path != "/":
+            time.sleep(0.25 * client.pace_factor())
+            _scan_dir(parent_path, descend_seasons=True)
     return found
 
 
@@ -50,7 +71,7 @@ async def rebind_scraped_task(task_id: int, tmdb_id: int, kind: str = "movie") -
     """对已完成或已跳过的刮削任务执行手动 TMDB 纠偏改绑。"""
     from ...pan115 import manager as _pan_mgr
 
-    if not is_system_running():
+    if not await asyncio.to_thread(is_system_running):
         return {"ok": False, "code": "stopped", "msg": "系统处于停止状态，请先点击顶栏「开始运行」"}
     if not await asyncio.to_thread(lambda: bool(db.get_setting("media_scrape_enabled", False))):
         return {"ok": False, "code": "disabled", "msg": "「媒体刮削」功能总开关已关闭，请先在「策略与设置」中开启"}
@@ -104,10 +125,20 @@ async def rebind_scraped_task(task_id: int, tmdb_id: int, kind: str = "movie") -
                 pdict["_parent_cid"] = pcid
                 work_task["orig_name"] = cur_name
                 work_task["orig_path"] = cur_path
-            elif work_task.get("target_path") and work_task.get("target_name") and not re.search(r"\s+等\d+集$", str(work_task["target_name"])):
-                cur_name = str(work_task["target_name"])
-                work_task["orig_name"] = cur_name
-                work_task["orig_path"] = f"{str(work_task['target_path']).rstrip('/')}/{cur_name}"
+            elif (
+                task_row.get("status") == "done"
+                and work_task.get("target_path")
+                and work_task.get("target_name")
+                and not re.search(r"\s+等\d+集$", str(work_task["target_name"]))
+            ):
+                # 仅对已完成且曾在目标位的任务按同名兜底；避免 skipped 任务误绑目标目录里的无关文件
+                want_name = re.sub(r"\s+等\d+集$", "", str(work_task["target_name"]))
+                for _lfid, (lpcid, lname, lpath) in live_map.items():
+                    if lname == want_name:
+                        pdict["_parent_cid"] = lpcid
+                        work_task["orig_name"] = lname
+                        work_task["orig_path"] = lpath
+                        break
 
             grouped = pdict.get("_grouped_items")
             if isinstance(grouped, list) and live_map:
@@ -124,14 +155,33 @@ async def rebind_scraped_task(task_id: int, tmdb_id: int, kind: str = "movie") -
             old_target_name = str(task_row.get("target_name") or "").strip()
             batch_id = f"rebind_{int(time.time())}"
 
+            rule_row = await asyncio.to_thread(
+                db.query, "SELECT source_dir, target_dir FROM media_rules WHERE id=? AND account_id=?",
+                (int(task_row.get("rule_id") or 0), aid), True,
+            )
             moved_parent_cids: list[str] = []
             placed = await _mw()._finalize_scraped_task(
                 work_task, cand_detail, kind, settings, batch_id, api_key, ({}, {}, {}, moved_parent_cids),
             )
             if settings.get("media_clean_empty_dirs", True) and moved_parent_cids:
-                await _mw().client.run_pan_thread(_mw()._clean_empty_dirs_sync, moved_parent_cids, set())
+                protect_cids: set[str] = {str(task_row.get("source_cid") or "")}
+                if rule_row:
+                    for pdir in (rule_row["source_dir"], rule_row["target_dir"]):
+                        pstr = "/" + str(pdir or "").strip("/")
+                        if pstr != "/":
+                            pcid = await _mw().client.run_pan_thread(_mw().client.resolve_dir_cid, pstr)
+                            if pcid:
+                                protect_cids.add(str(pcid))
+                await _mw().client.run_pan_thread(_mw()._clean_empty_dirs_sync, moved_parent_cids, protect_cids)
 
             new_meta_dir = str(placed.get("local_meta_dir") or "").strip()
+            if placed.get("status") == "skipped" and not placed.get("in_place"):
+                logstream.warn("scrape", f"改绑「{placed.get('title')}」因目标位置冲突被跳过，已保留原作品元数据目录")
+                return {
+                    "ok": False,
+                    "msg": placed.get("reason") or f"目标位置已存在同名文件，未完成改绑为「{placed.get('title')}」，原元数据已保留",
+                    "task": placed,
+                }
             if old_meta_dir and old_meta_dir != new_meta_dir:
                 from . import meta_gc
                 await asyncio.to_thread(

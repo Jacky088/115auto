@@ -14,7 +14,7 @@
         </div>
         <div v-if="dirtyRoutes" class="routes-dirty-row">
           <el-tag type="danger" effect="plain" size="small">● 有未保存的更改</el-tag>
-          <el-button type="primary" size="small" @click="saveRoutes">保存目录映射</el-button>
+          <el-button type="primary" size="small" :loading="saving" :disabled="saving" @click="saveRoutes">保存目录映射</el-button>
         </div>
         <div class="unclassified-block">
           <div class="unclassified-row">
@@ -44,7 +44,7 @@
         <template #default="{ row }">
           <div style="display: flex; align-items: center; gap: 4px; flex-wrap: wrap">
             <span>{{ row.category }}</span>
-            <el-tooltip v-if="amRefCount(row.category)" placement="top"
+            <el-tooltip v-if="amRefCount(row.category)" placement="top" effect="dark"
                         :content="`有 ${amRefCount(row.category)} 条归档规则按该分类限定认领文件；删除或改名时这些规则会同步清空/改名`">
               <el-tag size="small" type="warning" effect="plain">归档 {{ amRefCount(row.category) }}</el-tag>
             </el-tooltip>
@@ -81,7 +81,7 @@
     </div>
     <div class="btn-row end" style="margin-top: 14px">
       <span v-if="dirtyRoutes" class="tip-text">修改需点击「保存目录映射」后生效</span>
-      <el-button type="primary" :disabled="!dirtyRoutes" @click="saveRoutes">保存目录映射</el-button>
+      <el-button type="primary" :loading="saving" :disabled="!dirtyRoutes || saving" @click="saveRoutes">保存目录映射</el-button>
     </div>
   </el-card>
 
@@ -127,6 +127,8 @@ const dirError = (p) => {
   return ''
 }
 
+let savedRoutesJson = '[]'
+
 const onUnclassifiedChange = async (val) => {
   const err = dirError(val)
   if (err) {
@@ -135,13 +137,18 @@ const onUnclassifiedChange = async (val) => {
       message: err,
       confirmText: '重新输入',
     })
+    suppressWatch = true
     unclassifiedAction.value = unclassifiedSaved
+    await nextTick()
+    suppressWatch = false
+    dirtyRoutes.value = JSON.stringify(routes.value) !== savedRoutesJson || unclassifiedAction.value !== unclassifiedSaved
     return
   }
-  dirtyRoutes.value = true
+  dirtyRoutes.value = JSON.stringify(routes.value) !== savedRoutesJson || unclassifiedAction.value !== unclassifiedSaved
 }
 const newCat = ref('')
 const dirtyRoutes = ref(false)
+const saving = ref(false)
 
 // 目录选择器公共状态
 const pickerVisible = ref(false)
@@ -159,6 +166,7 @@ const load = async () => {
     const { data } = await api.get('/api/rules')
     suppressWatch = true
     routes.value = data.routes || []
+    savedRoutesJson = JSON.stringify(routes.value)
     amCats.value = data.auto_move_categories || {}
     unclassifiedAction.value = data.unclassified_action || 'skip'
     unclassifiedSaved = unclassifiedAction.value
@@ -185,8 +193,15 @@ const openPicker = (row, kind) => {
   pickerVisible.value = true
 }
 
-const onPickDir = (val) => {
+const onPickDir = async (val) => {
   if (!pickerRow) return
+  if (String(val || '').trim() === '/') {
+    await alertWarning({
+      title: '不能选择网盘根目录',
+      message: '请为分类选择具体的子目录。',
+    })
+    return
+  }
   if (pickerKind.value === 'target') pickerRow.target_dir = val
   else if (pickerKind.value === 'offline') pickerRow.offline_dir = val
 }
@@ -208,9 +223,17 @@ const removeRoute = async (idx) => {
 const addRoute = () => {
   const cat = newCat.value.trim()
   if (!cat) return
+  if (cat.length > 40) {
+    alertWarning({ title: '分类名过长', message: '分类名最多 40 个字符' })
+    return
+  }
+  if (/[\s/\\.]/.test(cat)) {
+    alertWarning({ title: '分类名格式有误', message: '分类名不能包含空格、斜杠（/、\\）或点号（.）' })
+    return
+  }
   if (routes.value.some((r) => r.category === cat)) {
     newCat.value = ''
-    ElMessage.warning(`分类「${cat}」已存在`)
+    alertWarning({ title: '分类已存在', message: `分类「${cat}」已存在，请使用其他名称` })
     return
   }
   routes.value.push({ category: cat, target_dir: `/媒体库/${cat}`, offline_dir: '' })
@@ -219,13 +242,21 @@ const addRoute = () => {
 }
 
 const saveRoutes = async () => {
+  if (saving.value) return
+  saving.value = true
+  const snapshotRoutes = JSON.stringify(routes.value)
+  const snapshotUncls = unclassifiedAction.value
   try {
     const { data } = await api.put('/api/rules', {
       routes: routes.value,
       unclassified_action: unclassifiedAction.value,
     })
-    dirtyRoutes.value = false
-    unclassifiedSaved = unclassifiedAction.value
+    const unchangedDuringSave = JSON.stringify(routes.value) === snapshotRoutes && unclassifiedAction.value === snapshotUncls
+    unclassifiedSaved = snapshotUncls
+    if (unchangedDuringSave) {
+      savedRoutesJson = snapshotRoutes
+      dirtyRoutes.value = false
+    }
     const sync = data?.auto_move_sync || {}
     const parts = []
     for (const x of (sync.renamed || [])) parts.push(`分类「${x.from}」改名为「${x.to}」，已同步 ${x.rules} 条归档规则`)
@@ -235,8 +266,16 @@ const saveRoutes = async () => {
     } else {
       saveOk('目录映射已保存', '分类目录更改已生效')
     }
+    if (data?.warnings?.length) {
+      ElMessage.warning({ message: data.warnings[0], duration: 6000 })
+    }
+    if (unchangedDuringSave) await load()
     emit('saved')
-  } catch (e) { ElMessage.error(errMsg(e)) }
+  } catch (e) {
+    ElMessage.error(errMsg(e))
+  } finally {
+    saving.value = false
+  }
 }
 
 useUnsavedGuard(dirtyRoutes)

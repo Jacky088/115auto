@@ -2,11 +2,10 @@
   <div>
     <div class="files-head">
       <div class="crumbs">
-        <el-tooltip :content="isSearching ? '退出搜索' : '返回根目录'">
+        <el-tooltip :content="isSearching ? '退出搜索' : '返回根目录'" placement="top" effect="dark">
           <el-button
             text
             class="nav-btn"
-            :title="isSearching ? '退出搜索' : '返回根目录'"
             :aria-label="isSearching ? '退出搜索' : '返回根目录'"
             :disabled="!isSearching && cid === '0'"
             @click="$emit('go-home')"
@@ -15,11 +14,10 @@
           </el-button>
         </el-tooltip>
 
-        <el-tooltip content="返回上一级">
+        <el-tooltip content="返回上一级" placement="top" effect="dark">
           <el-button
             text
             class="nav-btn"
-            title="返回上一级"
             aria-label="返回上一级"
             :disabled="isSearching || path.length <= 1"
             @click="$emit('go-parent')"
@@ -34,25 +32,23 @@
             <button
               v-if="entry.ellipsis"
               class="crumb crumb-ellipsis"
-              title="展开完整路径"
+              aria-label="展开完整路径"
               @click="crumbsExpanded = true"
             >…</button>
             <button
               v-else
               class="crumb"
               :class="{ current: entry.idx === path.length - 1 }"
-              :title="entry.node.name"
               @click="$emit('go-path', entry.idx)"
             >
               {{ entry.node.name }}
             </button>
           </template>
 
-          <el-tooltip :content="`复制路径：${currentFullPath}`">
+          <el-tooltip :content="`复制路径：${currentFullPath}`" placement="top" effect="dark">
             <el-button
               text
               class="crumb-icon-btn"
-              title="复制当前路径"
               aria-label="复制当前路径"
               @click="copyText(currentFullPath)"
             >
@@ -60,12 +56,11 @@
             </el-button>
           </el-tooltip>
 
-          <el-tooltip v-if="cid !== '0'" :content="isCurrentBookmarked ? '取消收藏当前目录' : '收藏到常用目录'">
+          <el-tooltip v-if="cid !== '0'" :content="isCurrentBookmarked ? '取消收藏当前目录' : '收藏到常用目录'" placement="top" effect="dark">
             <el-button
               text
               class="crumb-icon-btn"
               :class="{ 'is-starred': isCurrentBookmarked }"
-              :title="isCurrentBookmarked ? '取消收藏' : '收藏当前目录'"
               :aria-label="isCurrentBookmarked ? '取消收藏' : '收藏当前目录'"
               @click="toggleBookmark"
             >
@@ -100,7 +95,7 @@
           class="search-input"
           clearable
           :placeholder="searchScope === 'dir' && cid !== '0' ? '搜索当前目录' : '搜索全盘文件'"
-          @keyup.enter="!loading && handleSearch()"
+          @keyup.enter="!$event.isComposing && !loading && handleSearch()"
           @clear="handleClearSearch"
         >
           <template #prefix><el-icon><Search /></el-icon></template>
@@ -124,7 +119,7 @@
         :type="!isSearching && String(cid) === String(bm.id) ? 'primary' : 'info'"
         :effect="!isSearching && String(cid) === String(bm.id) ? 'dark' : 'plain'"
         class="bookmark-tag"
-        :title="bm.path"
+        :data-full-tip="bm.path"
         @click="$emit('open-bookmark', bm)"
         @close="removeBookmark(bm.id)"
       >
@@ -139,6 +134,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { alertWarning } from '../../composables/confirmDialog'
 import { useAccountStore } from '../../composables/accountStore'
+import { copyText } from './clipboardUtils'
 import {
   Back,
   CopyDocument,
@@ -166,6 +162,7 @@ const emit = defineEmits([
   'go-parent',
   'go-path',
   'open-bookmark',
+  'bookmarks-change',
   'search',
   'clear-search',
   'refresh',
@@ -182,6 +179,7 @@ const onResize = () => {
 
 onMounted(() => {
   window.addEventListener('resize', onResize)
+  emit('bookmarks-change', bookmarks.value.map((b) => String(b.id)))
 })
 
 onUnmounted(() => {
@@ -211,14 +209,18 @@ const saveBookmarks = () => {
   try {
     localStorage.setItem(bookmarksStorageKey.value, JSON.stringify(bookmarks.value))
   } catch {}
+  emit('bookmarks-change', bookmarks.value.map((b) => String(b.id)))
 }
 
 watch(currentAccountId, () => {
   bookmarks.value = readBookmarks()
+  emit('bookmarks-change', bookmarks.value.map((b) => String(b.id)))
 })
 
+const hasBookmark = (id) => bookmarks.value.some((b) => String(b.id) === String(id))
+
 const isCurrentBookmarked = computed(() =>
-  props.cid !== '0' && bookmarks.value.some((b) => String(b.id) === String(props.cid)))
+  props.cid !== '0' && hasBookmark(props.cid))
 
 const visibleCrumbs = computed(() => {
   const list = props.path
@@ -232,10 +234,10 @@ const visibleCrumbs = computed(() => {
   ]
 })
 
-const toggleBookmark = () => {
-  if (props.cid === '0' || props.isSearching) return
-  const curId = String(props.cid)
-  const idx = bookmarks.value.findIndex((b) => String(b.id) === curId)
+const toggleBookmarkFor = (target) => {
+  const targetId = String(target?.id || '')
+  if (!targetId || targetId === '0') return
+  const idx = bookmarks.value.findIndex((b) => String(b.id) === targetId)
   if (idx >= 0) {
     bookmarks.value.splice(idx, 1)
     saveBookmarks()
@@ -246,9 +248,18 @@ const toggleBookmark = () => {
     alertWarning({ title: '收藏数量已达上限', message: '最多收藏 12 个常用目录，请先移除不常用的' })
     return
   }
-  bookmarks.value.push({ id: curId, name: props.currentName, path: props.currentFullPath })
+  bookmarks.value.push({
+    id: targetId,
+    name: target.name || targetId,
+    path: target.path || `/${target.name || targetId}`,
+  })
   saveBookmarks()
-  ElMessage.success(`已收藏「${props.currentName}」`)
+  ElMessage.success(`已收藏「${target.name || targetId}」`)
+}
+
+const toggleBookmark = () => {
+  if (props.cid === '0' || props.isSearching) return
+  toggleBookmarkFor({ id: props.cid, name: props.currentName, path: props.currentFullPath })
 }
 
 const removeBookmark = (id) => {
@@ -273,19 +284,8 @@ const handleClearSearch = () => {
 }
 
 const onScopeChange = (val) => {
+  // 由父组件 watch(searchScope) 统一触发重查，避免双发 /api/files/list
   emit('update:searchScope', val)
-  if (props.isSearching && searchInput.value.trim()) {
-    emit('search', { term: searchInput.value.trim(), scope: val })
-  }
-}
-
-const copyText = async (text) => {
-  try {
-    await navigator.clipboard.writeText(String(text || ''))
-    ElMessage.success('已复制到剪贴板')
-  } catch {
-    ElMessage.warning('复制失败，请手动选择复制')
-  }
 }
 
 const resetSearchInput = (val = '') => {
@@ -295,5 +295,7 @@ const resetSearchInput = (val = '') => {
 defineExpose({
   resetSearchInput,
   collapseCrumbs: () => { crumbsExpanded.value = false },
+  hasBookmark,
+  toggleBookmarkFor,
 })
 </script>

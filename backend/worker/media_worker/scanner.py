@@ -1,6 +1,7 @@
 """115 媒体目录扫描与文件移动/重命名/字幕随动/空目录清理执行层。"""
 from __future__ import annotations
 
+import json
 import os
 import posixpath
 import random
@@ -18,6 +19,7 @@ from ...core.media_parser import (
     resolution_rank,
     sanitize_filename,
 )
+from ...pan115 import manager as _pan_mgr
 from ...pan115.client import strip_duplicate_suffix
 from .. import scan_index
 from .common import (
@@ -51,7 +53,6 @@ def _scan_rules_sync(
     ctx 由异步预览任务传入：目录列表走扫描索引（TTL 内 0 请求、增量提前停止、预算截断）；
     ctx=None 时保持原有 client.walk_media_tree 实时全量扫描。
     """
-    from ...pan115 import manager as _pan_mgr
     aid = _pan_mgr.resolve_account_id(settings.get("account_id") if isinstance(settings, dict) else None)
     sql = f"SELECT * FROM media_rules WHERE account_id=? AND enabled=1 AND {mode_col}=1"
     params: list = [aid]
@@ -64,7 +65,7 @@ def _scan_rules_sync(
     if not rules:
         return [], []
 
-    hints_by_title, _ = _load_db_transfer_hints()
+    hints_by_title, _ = _load_db_transfer_hints(account_id=aid)
     items: list[dict] = []
     seen_file_ids: set[str] = set()
     blocked: list[dict] = []
@@ -89,8 +90,10 @@ def _scan_rules_sync(
                         break
                     if sp_clean.startswith(src_dir + "/"):
                         sub_hits.append(sp_clean)
-                if sub_hits:
-                    scan_targets = sorted(set(sub_hits))
+                if not sub_hits:
+                    # 增量路径未落在当前规则源目录下时跳过本规则，避免静默回退全量扫描并误扩 GC 范围
+                    continue
+                scan_targets = sorted(set(sub_hits))
 
             merged_bdmv: list[dict] = []
             merged_files: list[dict] = []
@@ -110,6 +113,14 @@ def _scan_rules_sync(
                         scan_ok_for_rule = False
                 else:
                     sub_tree = _mw().client.walk_media_tree(int(tgt_cid), tgt_dir, max_depth=4)
+                    if sub_tree.get("truncated"):
+                        scan_ok_for_rule = False
+                        if stats_out is not None:
+                            stats_out["truncated"] = True
+                        logstream.warn(
+                            "organize" if mode_col == "organize_enabled" else "scrape",
+                            f"规则「{rule.get('name') or tgt_dir}」目录遍历达到上限或风控截断，结果可能不完整",
+                        )
                 merged_bdmv.extend(sub_tree.get("bdmv_dirs") or [])
                 merged_files.extend(sub_tree.get("files") or [])
                 merged_dirs.extend(sub_tree.get("dirs") or [])
@@ -124,6 +135,16 @@ def _scan_rules_sync(
             logstream.warn("organize" if mode_col == "organize_enabled" else "scrape",
                            f"扫描规则目录 {src_dir} 失败: {e}")
             continue
+
+        # 记录未经过滤的原始存活文件 ID（供原地/增量 meta_gc 对账，避免被扩展名/体积/类型过滤的文件误删元数据）
+        if stats_out is not None:
+            raw_ids = stats_out.setdefault("scanned_live_ids", set())
+            for b0 in tree.get("bdmv_dirs") or []:
+                if b0.get("id"):
+                    raw_ids.add(str(b0["id"]))
+            for f0 in tree.get("files") or []:
+                if f0.get("id"):
+                    raw_ids.add(str(f0["id"]))
 
         # 统计同父目录下集数情况，用于 TMDB 物理对账与季度识别
         dir_stats: dict[str, dict] = {}
@@ -258,9 +279,6 @@ def _scan_rules_sync(
             it["ep_stats"] = dict(dir_stats.get(it["dir_path"], {"video_count": 1, "max_ep": it["parsed"].episode or 0}))
             items.append(it)
 
-    if stats_out is not None:
-        stats_out["scanned_live_ids"] = {str(it["file_id"]) for it in items if it.get("file_id")}
-
     # 默认跳过已执行整理过的文件（organized_records 未撤销），避免重复预览同一批内容
     items, excluded = scan_index.exclude_organized(items)
     if stats_out is not None:
@@ -291,6 +309,9 @@ def _collect_target_live_ids_sync(rules: list[dict], ok_rule_ids: set[int]) -> t
             if not tgt_cid:
                 continue
             tree = _mw().client.walk_media_tree(int(tgt_cid), tgt_dir, max_depth=4)
+            if tree.get("truncated"):
+                logstream.warn("scrape", f"对账目标影视库目录 {tgt_dir} 扫描达到上限或风控截断，已跳过孤儿清理防误删")
+                continue
             for b in tree.get("bdmv_dirs") or []:
                 if b.get("id"):
                     live_ids.add(str(b["id"]))
@@ -466,11 +487,29 @@ def _apply_media_placement_sync(
             else:
                 old_pm = parse_media_filename(existing["name"], is_dir=existing_is_dir)
                 new_pm: ParsedMedia = item["parsed"]
-                old_rank = resolution_rank(old_pm.resolution)
-                new_rank = resolution_rank(new_pm.resolution)
+                old_res_str = old_pm.resolution
                 old_sz = int(existing.get("size") or 0)
                 new_sz = int(item.get("size") or 0)
-                better = (new_rank > old_rank) or (new_rank == old_rank and new_sz > int(old_sz * 1.15) and new_sz > 0)
+                if not old_res_str and not existing_is_dir:
+                    try:
+                        old_rec = db.query(
+                            "SELECT parsed_json FROM media_tasks WHERE account_id=? AND file_id=? AND status='done' ORDER BY id DESC LIMIT 1",
+                            (_pan_mgr.resolve_account_id(None), str(existing.get("id") or "")),
+                            one=True,
+                        )
+                        if old_rec and old_rec["parsed_json"]:
+                            op = json.loads(str(old_rec["parsed_json"]))
+                            if isinstance(op, dict) and op.get("resolution"):
+                                old_res_str = str(op["resolution"])
+                    except Exception:
+                        pass
+                if not old_res_str:
+                    # 旧文件无法确认真实分辨率（如默认剧集模板不含 {res_tag}）时，禁止仅凭 new_rank > 0 覆盖
+                    better = (old_sz > 0 and new_sz > int(old_sz * 1.15))
+                else:
+                    old_rank = resolution_rank(old_res_str)
+                    new_rank = resolution_rank(new_pm.resolution)
+                    better = (new_rank > old_rank) or (new_rank == old_rank and new_sz > int(old_sz * 1.15) and new_sz > 0)
             if not better:
                 return {"status": "skipped", "in_place": False, "reason": f"目标已有同名且新版本画质未更优({item['parsed'].resolution or '未知'})",
                         "dest_path": full_dest_dir, "dest_name": final_name}
@@ -492,6 +531,30 @@ def _apply_media_placement_sync(
             replaced_old = existing
             dest_names.discard(existing["name"])
             dest_by_name.pop(existing["name"], None)
+            # 洗版替换旧视频时，同步将旧视频在目标目录的配套外挂字幕移入归档目录，
+            # 避免残留旧字幕阻挡新字幕随动或导致 Emby 挂错时间轴字幕
+            archived_sub_ids: list[str] = []
+            if not existing_is_dir and settings.get("media_move_subtitles", True):
+                old_sub_cands = [
+                    e for e in dest_entries
+                    if not e.get("is_dir") and str(e.get("id") or "") != str(existing.get("id") or "")
+                    and os.path.splitext(strip_duplicate_suffix(e["name"])[0])[1].lower() in SUBTITLE_EXTENSIONS
+                ]
+                if old_sub_cands:
+                    old_sub_map = {e["name"]: e for e in old_sub_cands}
+                    old_sub_ids: list[str] = []
+                    for sub_fn, _ in match_subtitle_for_video(existing["name"], list(old_sub_map.keys())):
+                        se = old_sub_map.get(sub_fn)
+                        if se and se.get("id"):
+                            old_sub_ids.append(str(se["id"]))
+                            dest_names.discard(sub_fn)
+                            dest_by_name.pop(sub_fn, None)
+                    if old_sub_ids:
+                        try:
+                            _mw().client.move_entries(old_sub_ids, arch_cid)
+                            archived_sub_ids = list(old_sub_ids)
+                        except Exception as sub_me:
+                            logstream.warn("organize", f"洗版旧字幕归档失败（不影响新版替换）: {sub_me}")
             action_note = "replace_better"
         else:
             return {"status": "skipped", "in_place": False, "reason": "目标已存在同名文件（按策略跳过）",
@@ -509,11 +572,17 @@ def _apply_media_placement_sync(
         )
     except Exception:
         if replaced_old is not None:
+            rollback_ids = [str(replaced_old["id"])] + (archived_sub_ids if "archived_sub_ids" in locals() else [])
             try:
-                _mw().client.move_entries([str(replaced_old["id"])], dest_cid)
+                _mw().client.move_entries(rollback_ids, dest_cid)
                 dest_names.add(replaced_old["name"])
-            except Exception:
-                pass
+            except Exception as rb_err:
+                logstream.error(
+                    "organize",
+                    f"🚨 洗版替换失败后回滚旧版「{replaced_old.get('name')}」异常，请前往归档目录人工核查: {rb_err}",
+                )
+            finally:
+                ecache.pop(dest_cid, None)
         raise
     if action_note:
         action = action_note
@@ -525,7 +594,6 @@ def _apply_media_placement_sync(
         if moved_parent_cids is not None and str(parent_cid_int) != str(item.get("source_cid")):
             moved_parent_cids.append(str(parent_cid_int))
 
-    from ...pan115 import manager as _pan_mgr
     aid = _pan_mgr.resolve_account_id(settings.get("account_id") if isinstance(settings, dict) else None)
     now = time.time()
     db.insert(

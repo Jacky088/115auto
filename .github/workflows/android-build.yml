@@ -46,6 +46,10 @@ jobs:
       - name: 构建 Release APK
         run: gradle -p android clean assembleRelease --no-daemon
 
+      - name: 清理临时签名密钥
+        if: always()
+        run: rm -f android/app/keystore.keystore
+
       - name: 整理产物名
         run: |
           mkdir -p dist
@@ -64,5 +68,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           APK=$(ls dist/*.apk)
-          gh release upload "${GITHUB_REF_NAME}" "$APK" --clobber --repo "$GITHUB_REPOSITORY" \
-            || gh release create "${GITHUB_REF_NAME}" "$APK" --generate-notes --repo "$GITHUB_REPOSITORY"
+          for i in 1 2 3; do
+            gh release upload "${GITHUB_REF_NAME}" "$APK" --clobber --repo "$GITHUB_REPOSITORY" && exit 0
+            gh release create "${GITHUB_REF_NAME}" "$APK" --generate-notes --repo "$GITHUB_REPOSITORY" && exit 0
+            sleep 3
+          done
+          exit 1

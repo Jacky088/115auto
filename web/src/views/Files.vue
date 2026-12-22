@@ -1,5 +1,5 @@
 <template>
-  <div class="files-page">
+  <div class="files-page" :class="{ 'has-dock': selected.length > 0 || Boolean(clipboard) }">
     <el-card shadow="never" class="page-card">
       <template #header>
         <FilesHeader
@@ -16,31 +16,19 @@
           @go-parent="goParent"
           @go-path="goPath"
           @open-bookmark="openBookmark"
+          @bookmarks-change="bookmarkedIds = $event"
           @search="handleSearch"
           @clear-search="clearSearch"
           @refresh="load(true)"
         />
       </template>
       <FilesToolbar
-        :selected="selected"
-        :selected-size-text="selectedSizeText"
-        :clipboard="clipboard"
-        :current-name="currentName"
-        :is-searching="isSearching"
-        :busy="busy"
         :loading="loading"
         v-model:file-type="fileType"
         v-model:sort-by="sortBy"
         :sort-order="sortOrder"
         @mkdir="actionDialogsRef?.openMkdir()"
         @open-recycle-bin="openRecycleBin"
-        @move-selected="openMovePicker(selected)"
-        @copy-selected="copySelected"
-        @cut-selected="cutSelected"
-        @rename-selected="startRename(selected[0])"
-        @delete-selected="deleteSelected"
-        @clear-clipboard="clipboard = null"
-        @paste="paste"
         @toggle-sort-order="toggleSortOrder"
       />
       <el-alert
@@ -53,7 +41,7 @@
       >
         <template #default>
           <div class="btn-row">
-            <el-button text type="primary" @click="load">重试</el-button>
+            <el-button text type="primary" @click="load(true)">重试</el-button>
             <el-button
               v-if="needLogin"
               text
@@ -80,10 +68,14 @@
         :folder-count="folderCount"
         :file-count="fileCount"
         :clipboard="clipboard"
+        :bookmarked-ids="bookmarkedIds"
+        :ctx-active-id="ctxMenu.visible && ctxMenu.row ? ctxMenu.row.id : ''"
         v-model:page="page"
         :size="size"
         @selection-change="onSelection"
         @row-dblclick="onRowDblclick"
+        @row-contextmenu="onRowContextMenu"
+        @blank-contextmenu="onBlankContextMenu"
         @sort-change="onTableSortChange"
         @name-click="onNameClick"
         @open-dir="openDir"
@@ -94,10 +86,38 @@
         @size-change="onSizeChange"
       />
     </el-card>
+    <!-- 自定义右键菜单 -->
+    <FileContextMenu
+      :visible="ctxMenu.visible"
+      :x="ctxMenu.x"
+      :y="ctxMenu.y"
+      :header="ctxMenu.header"
+      :groups="ctxMenu.groups"
+      @select="onContextMenuCommand"
+      @close="closeCtxMenu"
+    />
+    <!-- 底部悬浮批量操作与剪贴板栏（置于 el-card 外避免 backdrop-filter 影响 fixed 定位） -->
+    <FilesActionDock
+      :selected="selected"
+      :selected-size-text="selectedSizeText"
+      :clipboard="clipboard"
+      :current-name="currentName"
+      :is-searching="isSearching"
+      :busy="busy"
+      @move-selected="openMovePicker(selected)"
+      @copy-selected="copySelected"
+      @cut-selected="cutSelected"
+      @rename-selected="startRename(selected[0])"
+      @delete-selected="deleteSelected"
+      @clear-selection="clearSelection"
+      @paste="paste"
+      @clear-clipboard="clipboard = null"
+    />
     <!-- 移动到：直接弹窗选择目标目录 -->
     <DirPicker
       v-model="movePickerVisible"
-      :title="`移动 ${moveTargets.length} 项到目标目录`"
+      :title="movePickerTitle"
+      :blocked-ids="moveBlockedIds"
       @pick-node="onMoveTargetPicked"
     />
     <!-- 新建文件夹与重命名弹窗 -->
@@ -121,10 +141,10 @@
   </div>
 </template>
 <script setup>
-import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
 import { api, errMsg, fmtSize } from '../api'
+import { copyText } from '../components/files/clipboardUtils'
 import DirPicker from '../components/DirPicker.vue'
 import FilesHeader from '../components/files/FilesHeader.vue'
 import FilesToolbar from '../components/files/FilesToolbar.vue'
@@ -132,7 +152,12 @@ import FilesTable from '../components/files/FilesTable.vue'
 import FilesDetailDialog from '../components/files/FilesDetailDialog.vue'
 import FilesRecycleBinDialog from '../components/files/FilesRecycleBinDialog.vue'
 import FilesActionDialogs from '../components/files/FilesActionDialogs.vue'
+import FilesActionDock from '../components/files/FilesActionDock.vue'
+import FileContextMenu from '../components/files/FileContextMenu.vue'
 import { useFileOperations } from '../components/files/useFileOperations'
+import { useFileContextMenu } from '../components/files/useFileContextMenu'
+import { useFileShortcuts } from '../components/files/useFileShortcuts'
+import { useFileNavigation } from '../components/files/useFileNavigation'
 import '../components/files/files.css'
 const SORT_KEY = 'files_sort_by'
 const ORDER_KEY = 'files_sort_order'
@@ -154,8 +179,6 @@ const folderCount = ref(null)
 const fileCount = ref(null)
 const page = ref(1)
 const size = ref(50)
-const cid = ref('0')
-const path = ref([{ id: '0', name: '根目录' }])
 const loading = ref(false)
 const loadError = ref('')
 const selected = ref([])
@@ -163,9 +186,113 @@ const sortBy = ref(readSavedSort())
 const sortOrder = ref(readSavedOrder())
 const fileType = ref(0)
 const searchScope = ref('all')
-const dirStats = reactive({})
-const dirStatLoading = reactive({})
-const dirNameCache = reactive({ '0': '根目录' })
+const bookmarkedIds = ref([])
+const searchTerm = ref('')
+const isSearching = computed(() => !!searchTerm.value)
+const resetDirCounts = () => {
+  folderCount.value = null
+  fileCount.value = null
+  total.value = 0
+}
+let loadSeq = 0
+const load = async (forceRefresh = false) => {
+  const isForce = forceRefresh === true
+  const seq = ++loadSeq
+  loading.value = true
+  loadError.value = ''
+  // 切换目录/翻页/刷新时立即清空旧选择，避免加载期间误对上一目录的勾选条目执行删除或移动
+  selected.value = []
+  tableRef.value?.clearSelection?.()
+  if (isForce) resetDirCounts()
+  try {
+    const { data } = await api.get('/api/files/list', {
+      params: {
+        cid: cid.value,
+        search: searchTerm.value,
+        search_scope: searchScope.value,
+        sort: sortBy.value,
+        order: sortOrder.value,
+        file_type: fileType.value,
+        page: page.value,
+        size: size.value,
+        fc: !isForce && folderCount.value !== null ? folderCount.value : undefined,
+        file_count: !isForce && fileCount.value !== null ? fileCount.value : undefined,
+        total_count: !isForce && total.value ? total.value : undefined,
+        refresh: isForce ? true : undefined,
+      },
+    })
+    if (seq !== loadSeq) return
+    const nextItems = data.items || []
+    const nextTotal = data.total || 0
+    if (page.value > 1 && nextItems.length === 0 && nextTotal > 0) {
+      const targetPage = Math.max(1, Math.ceil(nextTotal / size.value))
+      if (targetPage < page.value) {
+        page.value = targetPage
+        load(isForce)
+        return
+      }
+    }
+    items.value = nextItems
+    total.value = nextTotal
+    folderCount.value = data.folder_count ?? null
+    fileCount.value = data.file_count ?? null
+    if (!isSearching.value) {
+      const cur = path.value[path.value.length - 1]
+      if (pathFromSearch.value || !cur || String(cur.id) !== String(cid.value)) {
+        const fallbackName = cur?.name || '根目录'
+        path.value = normalizePath(data.path, fallbackName)
+        pathFromSearch.value = false
+      } else if (!cur.name) {
+        cur.name = String(cid.value) === '0' ? '根目录' : String(cid.value)
+      }
+    }
+  } catch (e) {
+    if (seq !== loadSeq) return
+    items.value = []
+    total.value = 0
+    folderCount.value = null
+    fileCount.value = null
+    selected.value = []
+    tableRef.value?.clearSelection?.()
+    loadError.value = errMsg(e)
+  } finally {
+    if (seq === loadSeq) loading.value = false
+  }
+}
+const {
+  cid,
+  path,
+  pathFromSearch,
+  dirStats,
+  dirStatLoading,
+  currentName,
+  currentFullPath,
+  itemFullPath,
+  clearLocalDirStats,
+  calcDirStat,
+  normalizePath,
+  clearSearch,
+  goHome,
+  goParent,
+  goPath,
+  openBookmark,
+  openDir,
+  locateParentDir,
+  detailVisible,
+  detailRow,
+  detailParentName,
+  detailFullPath,
+  showDetail,
+} = useFileNavigation({
+  searchTerm,
+  searchScope,
+  isSearching,
+  page,
+  loading,
+  resetDirCounts,
+  headerRef,
+  load: () => load(),
+})
 
 const selectedSizeText = computed(() => {
   if (!selected.value.length) return ''
@@ -206,24 +333,12 @@ const onPageChange = (val) => {
   page.value = val
   load()
 }
-const searchTerm = ref('')
-const isSearching = computed(() => !!searchTerm.value)
-const currentName = computed(() => path.value[path.value.length - 1]?.name || '根目录')
-const currentFullPath = computed(() => {
-  const segs = path.value.slice(1).map((p) => p.name).filter(Boolean)
-  return segs.length ? `/${segs.join('/')}` : '/'
-})
 const needLogin = computed(() => /未登录|Cookie|登录/.test(loadError.value))
 const emptyDesc = computed(() => {
   if (isSearching.value) return '没有找到匹配的文件'
   if (fileType.value > 0) return '当前目录下没有该类型的文件'
   return '当前目录为空'
 })
-const itemFullPath = (row) => {
-  if (!row) return currentFullPath.value
-  const base = currentFullPath.value
-  return base === '/' ? `/${row.name}` : `${base}/${row.name}`
-}
 const persistSort = () => {
   localStorage.setItem(SORT_KEY, sortBy.value)
   localStorage.setItem(ORDER_KEY, sortOrder.value)
@@ -254,6 +369,7 @@ const onTableSortChange = ({ prop, order }) => {
   if (!sortByChanged) {
     persistSort()
     page.value = 1
+    resetDirCounts()
     nextTick(syncTableSortArrow)
     load()
   }
@@ -261,6 +377,7 @@ const onTableSortChange = ({ prop, order }) => {
 watch(sortBy, () => {
   persistSort()
   page.value = 1
+  resetDirCounts()
   nextTick(syncTableSortArrow)
   load()
 })
@@ -268,144 +385,46 @@ const toggleSortOrder = () => {
   sortOrder.value = sortOrder.value === 'asc' ? 'desc' : 'asc'
   persistSort()
   page.value = 1
+  resetDirCounts()
   nextTick(syncTableSortArrow)
   load()
 }
 watch(fileType, () => {
   page.value = 1
+  resetDirCounts()
   load()
 })
 watch(searchScope, () => {
   if (isSearching.value) {
     page.value = 1
+    resetDirCounts()
     load()
   }
 })
 
-const calcDirStat = async (row, refresh = false) => {
-  if (!row || !row.is_dir || !row.id || String(row.id) === '0') return
-  const key = String(row.id)
-  if (dirStatLoading[key]) return
-  if (Object.values(dirStatLoading).some(Boolean)) {
-    ElMessage.info('已有目录正在统计大小，请稍候…')
-    return
-  }
-  dirStatLoading[key] = true
-  try {
-    const { data } = await api.get('/api/files/stat', {
-      params: { cid: key, refresh },
-    })
-    dirStats[key] = data
-    if (data?.parent_name && row.parent_id) {
-      dirNameCache[String(row.parent_id)] = data.parent_name
-    }
-  } catch (e) {
-    ElMessage.error(errMsg(e, '目录大小统计失败'))
-  } finally {
-    dirStatLoading[key] = false
-  }
-}
-const pathFromSearch = ref(false)
 const onSelection = (rows) => {
   selected.value = rows
 }
+const clearSelection = () => {
+  selected.value = []
+  tableRef.value?.clearSelection?.()
+}
+const movePickerTitle = computed(() => {
+  if (moveTargets.value.length === 1) {
+    const t = moveTargets.value[0]
+    const n = String(t.name || '')
+    const short = n.length > 26 ? `${n.slice(0, 26)}…` : n
+    return `移动${t.is_dir ? '文件夹' : '文件'}「${short}」到目标目录`
+  }
+  return `移动 ${moveTargets.value.length} 项到目标目录`
+})
 
-const normalizePath = (raw, fallbackName = '') => {
-  const list = []
-  for (const p of raw || []) {
-    const id = String(p.id ?? '')
-    const name = String(p.name ?? '')
-    if (!id || (id === '0' && list.length)) continue
-    if (list.length && list[list.length - 1].id === id) continue
-    list.push({ id, name: !name || name === id ? '' : name })
-  }
-  if (!list.length || list[0].id !== '0') {
-    list.unshift({ id: '0', name: '根目录' })
-  }
-  const last = list[list.length - 1]
-  const curName = fallbackName || currentName.value
-  if (!last || String(last.id) !== String(cid.value)) {
-    if (last && last.name && last.name === curName) {
-      last.id = String(cid.value)
-    } else {
-      list.push({ id: String(cid.value), name: curName })
-    }
-  } else if (!last.name) {
-    last.name = curName
-  }
-  return list
-}
-let loadSeq = 0
-const load = async (forceRefresh = false) => {
-  const seq = ++loadSeq
-  loading.value = true
-  loadError.value = ''
-  try {
-    const { data } = await api.get('/api/files/list', {
-      params: {
-        cid: cid.value,
-        search: searchTerm.value,
-        search_scope: searchScope.value,
-        sort: sortBy.value,
-        order: sortOrder.value,
-        file_type: fileType.value,
-        page: page.value,
-        size: size.value,
-        fc: folderCount.value !== null ? folderCount.value : undefined,
-        file_count: fileCount.value !== null ? fileCount.value : undefined,
-        total_count: total.value || undefined,
-        refresh: forceRefresh === true ? true : undefined,
-      },
-    })
-    if (seq !== loadSeq) return
-    const nextItems = data.items || []
-    const nextTotal = data.total || 0
-    if (page.value > 1 && nextItems.length === 0 && nextTotal > 0) {
-      const targetPage = Math.max(1, Math.ceil(nextTotal / size.value))
-      if (targetPage < page.value) {
-        page.value = targetPage
-        load(forceRefresh)
-        return
-      }
-    }
-    items.value = nextItems
-    total.value = nextTotal
-    folderCount.value = data.folder_count ?? null
-    fileCount.value = data.file_count ?? null
-    selected.value = []
-    tableRef.value?.clearSelection?.()
-    if (seq !== loadSeq) return
-    if (!isSearching.value) {
-      const cur = path.value[path.value.length - 1]
-      if (pathFromSearch.value || !cur || String(cur.id) !== String(cid.value)) {
-        const fallbackName = cur?.name || '根目录'
-        path.value = normalizePath(data.path, fallbackName)
-        pathFromSearch.value = false
-      } else if (!cur.name) {
-        cur.name = String(cid.value) === '0' ? '根目录' : String(cid.value)
-      }
-    }
-  } catch (e) {
-    if (seq !== loadSeq) return
-    items.value = []
-    total.value = 0
-    folderCount.value = null
-    fileCount.value = null
-    selected.value = []
-    tableRef.value?.clearSelection?.()
-    loadError.value = errMsg(e)
-  } finally {
-    if (seq === loadSeq) loading.value = false
-  }
-}
-const clearLocalDirStats = () => {
-  for (const k of Object.keys(dirStats)) delete dirStats[k]
-}
+const moveBlockedIds = computed(() => moveTargets.value.filter((i) => i.is_dir).map((i) => String(i.id)))
+
 const reloadFresh = () => {
-  folderCount.value = null
-  fileCount.value = null
-  total.value = 0
-  load()
+  clearLocalDirStats()
+  resetDirCounts()
+  load(true)
 }
 const {
   busy,
@@ -423,105 +442,14 @@ const {
   deleteRows,
 } = useFileOperations({
   cid,
+  path,
   currentName,
   isSearching,
   selected,
+  clearSelection,
   load: reloadFresh,
   clearLocalDirStats,
 })
-const resetDirCounts = () => {
-  folderCount.value = null
-  fileCount.value = null
-  total.value = 0
-}
-const goRoot = () => {
-  searchTerm.value = ''
-  searchScope.value = 'all'
-  page.value = 1
-  resetDirCounts()
-  cid.value = '0'
-  path.value = [{ id: '0', name: '根目录' }]
-  pathFromSearch.value = false
-  headerRef.value?.resetSearchInput('')
-  headerRef.value?.collapseCrumbs()
-  load()
-}
-const goHome = () => {
-  if (isSearching.value) clearSearch()
-  else goRoot()
-}
-const goParent = () => {
-  if (isSearching.value || path.value.length <= 1) return
-  goPath(path.value.length - 2)
-}
-const goPath = (index) => {
-  if (index === path.value.length - 1) return
-  const node = path.value[index]
-  if (!node || !node.id) return
-  searchTerm.value = ''
-  page.value = 1
-  resetDirCounts()
-  cid.value = String(node.id)
-  if (cid.value === '0') searchScope.value = 'all'
-  path.value = path.value.slice(0, index + 1)
-  pathFromSearch.value = false
-  headerRef.value?.resetSearchInput('')
-  headerRef.value?.collapseCrumbs()
-  load()
-}
-const openBookmark = (bm) => {
-  if (!bm || !bm.id) return
-  searchTerm.value = ''
-  page.value = 1
-  resetDirCounts()
-  cid.value = String(bm.id)
-  path.value = [{ id: '0', name: '根目录' }, { id: String(bm.id), name: bm.name }]
-  pathFromSearch.value = true
-  headerRef.value?.resetSearchInput('')
-  headerRef.value?.collapseCrumbs()
-  load()
-}
-const openDir = (row) => {
-  if (!row || !row.is_dir) return
-  const targetId = String(row.id)
-  if (loading.value && targetId === String(cid.value)) return
-  const wasSearching = isSearching.value
-  searchTerm.value = ''
-  page.value = 1
-  resetDirCounts()
-  cid.value = targetId
-  const existing = path.value.findIndex((p) => String(p.id) === targetId)
-  if (existing >= 0) {
-    path.value = path.value.slice(0, existing + 1)
-  } else if (wasSearching) {
-    path.value = [{ id: '0', name: '根目录' }, { id: targetId, name: row.name }]
-    pathFromSearch.value = true
-  } else {
-    path.value = [...path.value, { id: targetId, name: row.name }]
-  }
-  headerRef.value?.resetSearchInput('')
-  headerRef.value?.collapseCrumbs()
-  load()
-}
-const locateParentDir = (row) => {
-  if (!row || !row.parent_id) return
-  const pid = String(row.parent_id)
-  detailVisible.value = false
-  if (pid === '0') {
-    goRoot()
-    return
-  }
-  searchTerm.value = ''
-  page.value = 1
-  resetDirCounts()
-  cid.value = pid
-  const pName = dirNameCache[pid] || dirStats[String(row.id)]?.parent_name || pid
-  path.value = [{ id: '0', name: '根目录' }, { id: pid, name: pName }]
-  pathFromSearch.value = true
-  headerRef.value?.resetSearchInput('')
-  headerRef.value?.collapseCrumbs()
-  load()
-}
 const onNameClick = (row) => {
   if (row.is_dir) openDir(row)
   else showDetail(row)
@@ -545,85 +473,79 @@ const handleSearch = ({ term, scope }) => {
   tableRef.value?.clearSelection?.()
   load()
 }
-const clearSearch = () => {
-  searchTerm.value = ''
-  page.value = 1
-  resetDirCounts()
-  headerRef.value?.resetSearchInput('')
-  load()
-}
 const startRename = (row) => {
   actionDialogsRef.value?.openRename(row)
 }
+const openMkdir = () => actionDialogsRef.value?.openMkdir()
+const openRecycleBin = () => { rbVisible.value = true }
+
+const {
+  ctxMenu,
+  closeCtxMenu,
+  onRowContextMenu,
+  onBlankContextMenu,
+  onContextMenuCommand,
+} = useFileContextMenu({
+  selected,
+  selectedSizeText,
+  dirStats,
+  dirStatLoading,
+  busy,
+  clipboard,
+  isSearching,
+  searchScope,
+  cid,
+  currentName,
+  currentFullPath,
+  headerRef,
+  itemFullPath,
+  fmtSize,
+  copyText,
+  openDir,
+  showDetail,
+  calcDirStat,
+  locateParentDir,
+  openMovePicker,
+  copyRows,
+  cutRows,
+  paste,
+  startRename,
+  deleteRows,
+  openMkdir,
+  openRecycleBin,
+  refreshList: () => load(true),
+  toggleRowSelection: (row, sel) => tableRef.value?.toggleRowSelection?.(row, sel),
+})
+
+useFileShortcuts({
+  selected,
+  clipboard,
+  isSearching,
+  busy,
+  onRename: startRename,
+  onDelete: deleteSelected,
+  onCopy: copySelected,
+  onCut: cutSelected,
+  onPaste: paste,
+  onCloseContextMenu: closeCtxMenu,
+})
+
 const onRowCommand = (cmd, row) => {
-  if (cmd === 'locate_parent') locateParentDir(row)
-  else if (cmd === 'copy_path') copyText(itemFullPath(row))
+  if (cmd === 'open_dir') openDir(row)
+  else if (cmd === 'calc_dir_stat') calcDirStat(row, Boolean(dirStats[String(row.id)]))
+  else if (cmd === 'bookmark_row') headerRef.value?.toggleBookmarkFor?.({ id: row.id, name: row.name, path: itemFullPath(row) })
+  else if (cmd === 'copy_name') copyText(row.name)
+  else if (cmd === 'locate_parent') locateParentDir(row)
   else if (cmd === 'move_to') openMovePicker([row])
   else if (cmd === 'copy') copyRows([row])
   else if (cmd === 'cut') cutRows([row])
   else if (cmd === 'rename') startRename(row)
   else if (cmd === 'delete') deleteRows([row])
 }
-const detailVisible = ref(false)
-const detailRow = ref(null)
-
-const detailParentName = computed(() => {
-  const row = detailRow.value
-  if (!row || !row.parent_id) return ''
-  const pid = String(row.parent_id)
-  if (pid === '0') return '根目录'
-  if (!isSearching.value && String(cid.value) === pid) return currentName.value
-  const st = dirStats[String(row.id)]
-  if (st?.parent_name) return st.parent_name
-  return dirNameCache[pid] || ''
-})
-const detailFullPath = computed(() => {
-  const row = detailRow.value
-  if (!row) return ''
-  if (!isSearching.value) return itemFullPath(row)
-  return dirStats[String(row.id)]?.full_path || ''
-})
-
-const fetchParentName = async (pid) => {
-  const key = String(pid || '')
-  if (!key || key === '0' || dirNameCache[key]) return
-  try {
-    const { data } = await api.get('/api/files/name', { params: { cid: key } })
-    if (data?.name) dirNameCache[key] = data.name
-  } catch { /* 容错回退 */ }
-}
-const showDetail = (row) => {
-  detailRow.value = row
-  detailVisible.value = true
-  if (row?.is_dir) {
-    if (!dirStats[String(row.id)]) {
-      calcDirStat(row).then(() => {
-        if (isSearching.value && !detailParentName.value && row?.parent_id && String(row.parent_id) !== '0') {
-          fetchParentName(row.parent_id)
-        }
-      })
-    } else if (isSearching.value && !detailParentName.value && row?.parent_id && String(row.parent_id) !== '0') {
-      fetchParentName(row.parent_id)
-    }
-  } else if (isSearching.value && row?.parent_id && String(row.parent_id) !== '0') {
-    fetchParentName(row.parent_id)
-  }
-}
 const rbVisible = ref(false)
-const openRecycleBin = () => {
-  rbVisible.value = true
-}
 const onRecycleRecovered = () => {
   clearLocalDirStats()
   reloadFresh()
-}
-const copyText = async (text) => {
-  try {
-    await navigator.clipboard.writeText(String(text || ''))
-    ElMessage.success('已复制到剪贴板')
-  } catch {
-    ElMessage.warning('复制失败，请手动选择复制')
-  }
 }
 onMounted(() => {
   nextTick(syncTableSortArrow)

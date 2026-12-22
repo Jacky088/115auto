@@ -17,6 +17,7 @@
         </div>
         <div class="header-actions">
           <el-tooltip
+            effect="dark"
             :disabled="systemRunning && !!moveSettings.auto_move_enabled && !isMediaMutexActive && gateState === 'idle'"
             :content="!systemRunning ? '系统处于停止状态，请先在顶栏点击「开始运行」' : (gateState !== 'idle' && !isMediaMutexActive ? '当前正在执行自动归档分流，请等待完成' : (isMediaMutexActive ? `当前正在执行「${({ organize: '目录整理', scrape: '媒体刮削', strm: 'STRM 生成', dedupe: '重复清理' }[activeMode] || '独占任务')}」，请稍后再试` : '定时自动归档分流功能当前为关闭状态，请先开启左侧总开关'))"
             placement="top"
@@ -38,150 +39,35 @@
     </template>
 
     <div class="tip-box" style="margin-bottom: 12px">
-      <strong>作用域提示：</strong>本页功能总开关与归档规则、目录映射均按<strong>当前工作区独立保存</strong>；在某个工作区关闭总开关不会影响其他工作区。定时计划为全局共享，停用某个工作区后，它将自动退出定时任务。
+      <strong>作用域提示：</strong>本页功能总开关与归档规则、目录映射均按<strong>当前工作区独立保存</strong>；在某个工作区关闭总开关不会影响其他工作区。定时计划、默认归档模式及 6 项分流策略开关为<strong>全局共享</strong>，停用某个工作区后它将自动退出定时任务。
     </div>
 
-    <el-alert
-      v-if="!systemRunning"
-      type="warning"
-      show-icon
-      :closable="false"
-      style="margin-bottom: 14px"
-      title="系统未运行，自动归档仅保留开关与规则配置、暂停定时触发，请先点击顶栏「开始运行」"
-    />
+    <div v-if="!systemRunning" class="tip-box is-warn" style="margin-bottom: 12px">
+      ⚠️ 系统未运行，自动归档仅保留开关与规则配置、暂停定时触发，请先点击顶栏「开始运行」。
+    </div>
 
-    <el-alert
-      v-if="isMediaMutexActive"
-      type="warning"
-      show-icon
-      :closable="false"
-      style="margin-bottom: 14px"
-      :title="`互斥任务执行中：当前正在执行「${({ organize: '目录整理', scrape: '媒体刮削', strm: 'STRM 生成', dedupe: '重复清理' }[activeMode] || '独占任务')}」`"
-      description="当前任务结束后自动解除"
-    />
+    <div v-if="isMediaMutexActive" class="tip-box is-warn" style="margin-bottom: 12px">
+      ⚠️ 互斥任务执行中：当前正在执行「{{ ({ organize: '目录整理', scrape: '媒体刮削', strm: 'STRM 生成', dedupe: '重复清理' }[activeMode] || '独占任务') }}」，当前任务结束后自动解除。
+    </div>
 
     <!-- 规则说明与风控隔离保护 -->
-    <div class="organize-notice-banner">
-      <div class="notice-icon"><el-icon><InfoFilled /></el-icon></div>
-      <div class="notice-body">
-        <div class="notice-title">自动归档规则说明与风控保护</div>
-        <div class="notice-desc">
-          按规则顺序<strong>仅移动正片视频与匹配字幕（不移动文件夹；云下载模式仅移正片视频）</strong>，默认需文件名含<strong>汉字</strong>且<strong>匹配剧名</strong>（如 <code>折月亮.S01E12.mkv</code> 移动，<code>1.mp4</code> 不移动）。执行期间会<strong>自动暂停转存</strong>以防风控，完成后自动恢复。
-        </div>
-      </div>
+    <div class="tip-box" style="margin-bottom: 12px">
+      <strong>自动归档规则说明与风控保护：</strong>按规则顺序<strong>仅移动正片视频与匹配字幕（不移动文件夹；云下载模式仅移正片视频）</strong>，默认需文件名含<strong>汉字</strong>且<strong>匹配剧名</strong>（如 <code>折月亮.S01E12.mkv</code> 移动，<code>1.mp4</code> 不移动）。执行期间会<strong>自动暂停转存</strong>以防风控，完成后自动恢复。
     </div>
 
-    <el-alert
-      v-if="mixedSources.length"
-      type="warning"
-      show-icon
-      :closable="false"
-      style="margin-bottom: 12px"
-      :title="`源目录 ${mixedSources.join('、')} 下同时存在「限定分类」与「未限定分类」的启用规则`"
-    >
-      <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
-        <span>未限定分类的规则会自动避开已被限定分类规则认领的分类；建议给同源目录所有规则都设置分类，避免同名剧被总库规则误认领。</span>
-        <el-button size="small" type="warning" plain @click="openBatchCat">批量补全分类</el-button>
-      </div>
-    </el-alert>
+    <div v-if="mixedSources.length" class="tip-box is-warn" style="margin-bottom: 12px; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap">
+      <span>⚠️ 源目录 <strong>{{ mixedSources.join('、') }}</strong> 下同时存在「限定分类」与「未限定分类」的启用规则；未限定分类的规则会自动避开已被限定分类规则认领的分类，建议给同源目录所有规则都设置分类，避免同名剧被总库规则误认领。</span>
+      <el-button size="small" type="warning" plain @click="openBatchCat">批量补全分类</el-button>
+    </div>
 
     <!-- 整理参数控制面板：2栏响应式卡片布局 -->
     <div class="organize-config-grid">
       <!-- 卡片 A：分流模式与匹配规则 -->
-      <div class="config-card">
-        <div class="config-card-header">
-          <div class="config-card-title">
-            <el-icon><Operation /></el-icon>
-            <span>归档分流策略</span>
-          </div>
-          <span v-if="moveSettings.auto_move_last_run" class="last-run-chip">
-            上次执行：{{ formatTime(moveSettings.auto_move_last_run) }}
-          </span>
-        </div>
-
-        <div class="config-form-item">
-          <span class="config-label">默认模式：</span>
-          <div class="config-control">
-            <el-tooltip
-              :content="moveSettings.auto_move_mode === 'library'
-                ? '总库智能分流（推荐）：自动分发到库内同名剧目文件夹'
-                : '一对一精确匹配：仅移动匹配此剧名的文件'"
-              placement="top"
-            >
-              <div class="capsule-toggle">
-                <button
-                  type="button"
-                  class="capsule-seg"
-                  :class="{ 'is-active': moveSettings.auto_move_mode === 'library' }"
-                  @click="changeMoveMode('library')"
-                >
-                  总库智能分流
-                </button>
-                <div class="capsule-divider"></div>
-                <button
-                  type="button"
-                  class="capsule-seg"
-                  :class="{ 'is-active': moveSettings.auto_move_mode === 'exact' }"
-                  @click="changeMoveMode('exact')"
-                >
-                  一对一精确匹配
-                </button>
-              </div>
-            </el-tooltip>
-          </div>
-        </div>
-
-        <!-- 功能特性开关网格 -->
-        <div class="feature-switches-grid">
-          <div class="feature-switch-pill" :class="{ 'is-active': moveSettings.auto_move_season_folder }">
-            <div class="feature-meta">
-              <span class="feature-name">按季入库</span>
-              <span class="feature-hint">归入对应 Season/第一季 文件夹</span>
-            </div>
-            <el-switch v-model="moveSettings.auto_move_season_folder" @change="saveMoveSettings" />
-          </div>
-
-          <div class="feature-switch-pill" :class="{ 'is-active': moveSettings.auto_move_fuzzy_t2s }">
-            <div class="feature-meta">
-              <span class="feature-name">简繁互通</span>
-              <span class="feature-hint">繁体与简体剧名智能互通命中</span>
-            </div>
-            <el-switch v-model="moveSettings.auto_move_fuzzy_t2s" @change="saveMoveSettings" />
-          </div>
-
-          <div class="feature-switch-pill" :class="{ 'is-active': moveSettings.auto_move_scan_subdirs }">
-            <div class="feature-meta">
-              <span class="feature-name">穿透子文件夹</span>
-              <span class="feature-hint">检索源目录下最多 2 层子文件夹（兼容 剧名/Season 目录）</span>
-            </div>
-            <el-switch v-model="moveSettings.auto_move_scan_subdirs" @change="saveMoveSettings" />
-          </div>
-
-          <div class="feature-switch-pill" :class="{ 'is-active': moveSettings.auto_move_dedup_by_episode }">
-            <div class="feature-meta">
-              <span class="feature-name">按季集查重</span>
-              <span class="feature-hint">同剧目标已有同季同集视频时跳过，防多版本重复</span>
-            </div>
-            <el-switch v-model="moveSettings.auto_move_dedup_by_episode" @change="saveMoveSettings" />
-          </div>
-
-          <div class="feature-switch-pill" :class="{ 'is-active': moveSettings.auto_move_dir_match_root_files }">
-            <div class="feature-meta">
-              <span class="feature-name">云下载根目录单文件</span>
-              <span class="feature-hint">云下载任务直接落在根目录的单文件也按文件名匹配（默认关闭）</span>
-            </div>
-            <el-switch v-model="moveSettings.auto_move_dir_match_root_files" @change="saveMoveSettings" />
-          </div>
-
-          <div class="feature-switch-pill" :class="{ 'is-active': moveSettings.auto_move_notify }">
-            <div class="feature-meta">
-              <span class="feature-name">推送通知</span>
-              <span class="feature-hint">归档完成后推送汇总明细</span>
-            </div>
-            <el-switch v-model="moveSettings.auto_move_notify" @change="saveMoveSettings" />
-          </div>
-        </div>
-      </div>
+      <AutoMoveStrategyCard
+        :settings="moveSettings"
+        @change-mode="changeMoveMode"
+        @save="saveMoveSettings"
+      />
 
       <!-- 卡片 B：调度计划与时间预测 -->
       <AutoMoveScheduleCard
@@ -210,7 +96,7 @@
     </div>
 
     <div v-else-if="gateState === 'organizing'" class="organizing-banner">
-      <el-icon class="is-loading" style="color: #409eff; font-size: var(--fs-title); flex-shrink: 0"><Loading /></el-icon>
+      <el-icon class="is-loading" style="color: var(--el-color-primary); font-size: var(--fs-title); flex-shrink: 0"><Loading /></el-icon>
       <span>
         <strong>正在执行自动归档分流：</strong>转存已暂停（防并发风控），正在扫描各源目录并归类...
       </span>
@@ -223,6 +109,7 @@
       :cloud-dirs="cloudDirs"
       :categories="categories"
       :route-dirs="routeDirs"
+      :can-preview="systemRunning && !!moveSettings.auto_move_enabled && !isMediaMutexActive && gateState === 'idle' && !runningMove"
       @add="openAddMoveRule"
       @pick-dir="onTablePickDir"
       @save-rule="saveMoveRule"
@@ -233,7 +120,7 @@
   </el-card>
 
   <!-- 目录选择器（供表格行路径修改使用） -->
-  <DirPicker v-model="pickerVisible" :title="pickerTitle" @pick="onPickDir" />
+  <DirPicker v-model="pickerVisible" :title="pickerTitle" @pick="onPickDir" @closed="pickerRow = null" />
 
   <!-- 添加归档规则弹窗子组件 -->
   <AutoMoveRuleDialog
@@ -241,12 +128,12 @@
     :move-settings="moveSettings"
     :cloud-dirs="cloudDirs"
     :categories="categories"
-    @created="loadAutoMove"
+    @created="onRulesMutated"
   />
 
   <AutoMovePreviewDialog ref="previewDlgRef" @started="onPreviewStarted" />
 
-  <el-dialog v-model="batchCatVisible" title="批量补全归档规则分类" width="min(460px, calc(100vw - 36px))" align-center>
+  <el-dialog v-model="batchCatVisible" title="批量补全归档规则分类" width="min(460px, calc(100vw - 36px))" align-center destroy-on-close>
     <el-form label-width="90px" size="small">
       <el-form-item label="源目录">
         <el-select v-model="batchCatForm.source_dir" style="width: 100%" placeholder="选择源目录">
@@ -281,7 +168,9 @@ import AutoMoveRulesTable from './AutoMoveRulesTable.vue'
 import AutoMoveRuleDialog from './AutoMoveRuleDialog.vue'
 import AutoMovePreviewDialog from './AutoMovePreviewDialog.vue'
 import AutoMoveScheduleCard from './AutoMoveScheduleCard.vue'
-import { extractKeyword, formatTime, normPath } from './autoMoveUtils'
+import AutoMoveStrategyCard from './AutoMoveStrategyCard.vue'
+import { extractKeyword, normPath } from './autoMoveUtils'
+import './auto-move.css'
 
 const previewDlgRef = ref(null)
 const pickerVisible = ref(false)
@@ -336,6 +225,7 @@ const applyBatchCat = async () => {
       category: batchCatForm.value.category || '',
     })
     batchCatVisible.value = false
+    previewDlgRef.value?.invalidateCache()
     saveOk('已批量补全规则分类', `更新 ${data.updated || 0} 条未限定分类的规则`)
     await loadAutoMove()
   } catch (e) {
@@ -365,13 +255,21 @@ const onToggleAutoMove = () => {
   saveMoveSettings()
 }
 
+let sysCheckedOnce = false
+let unmounted = false
+let loadSeq = 0
+let settingsSaveSeq = 0
+
 const checkSysState = async () => {
   try {
     const { data } = await api.get('/api/system/state')
+    if (unmounted) return
     const running = !!data.running
     const prev = systemRunning.value
+    const wasFirst = !sysCheckedOnce
+    sysCheckedOnce = true
     systemRunning.value = running
-    if (running && !prev) {
+    if (!wasFirst && running && !prev) {
       loadAutoMove()
     }
   } catch {}
@@ -380,9 +278,12 @@ const checkSysState = async () => {
 // 系统运行状态的轻量轮询（3 秒），页面不可见时自动暂停
 const sysPoll = usePolling(checkSysState, 3000)
 
-const loadAutoMove = async () => {
+const loadAutoMove = async (invalidatePreview = false) => {
+  if (invalidatePreview) previewDlgRef.value?.invalidateCache()
+  const seq = ++loadSeq
   try {
     const { data } = await api.get('/api/auto-move/rules')
+    if (unmounted || seq !== loadSeq) return
     if (data.system_running !== undefined) {
       systemRunning.value = !!data.system_running
     }
@@ -407,15 +308,24 @@ const loadAutoMove = async () => {
       stopAutoMovePolling()
     }
   } catch (e) {
-    ElMessage.error(errMsg(e))
+    if (!unmounted && seq === loadSeq) ElMessage.error(errMsg(e))
   }
 }
 
-// 排队整理进度轮询（2.5 秒），页面不可见时自动暂停；gate 回到 idle 后自动停止
+const onRulesMutated = () => {
+  previewDlgRef.value?.invalidateCache()
+  return loadAutoMove()
+}
+
+// 排队整理进度轮询（2.5 秒），使用独立 pollSeq，避免吞掉主动 loadAutoMove 响应
+let pollSeq = 0
 const movePoll = usePolling(async () => {
+  const seq = ++pollSeq
   try {
     const wasRunningMove = runningMove.value
     const { data } = await api.get('/api/auto-move/rules')
+    if (unmounted || seq !== pollSeq) return
+    if (data.system_running !== undefined) systemRunning.value = !!data.system_running
     gateState.value = data.gate_state || 'idle'
     activeMode.value = data.active_mode || 'none'
     exclusiveBusy.value = !!data.exclusive_busy
@@ -431,8 +341,15 @@ const movePoll = usePolling(async () => {
       moveRules.value = data.rules || []
       if (data.settings) moveSettings.value = { ...moveSettings.value, ...data.settings }
       if (wasRunningMove) {
-        if (data.last_result && data.last_result.total_moved !== undefined) {
-          ElMessage.success(`排队归档完成：共处理 ${data.last_result.total_rules} 条规则，移动 ${data.last_result.total_moved} 个文件（转存已恢复）`)
+        const lr = data.last_result
+        if (lr && lr.risk_aborted) {
+          ElMessage.warning('排队归档因触发 115 风控信号已熔断中止，请检查账号状态（转存已恢复）')
+        } else if (lr && lr.cancelled) {
+          ElMessage.info('排队归档已安全中断（转存已恢复）')
+        } else if (lr && lr.ok === false) {
+          ElMessage.error(lr.msg || '排队归档未完成，请查看系统日志')
+        } else if (lr && lr.total_moved !== undefined) {
+          ElMessage.success(`排队归档完成：共处理 ${lr.total_rules} 条规则，移动 ${lr.total_moved} 个文件（转存已恢复）`)
         } else {
           ElMessage.success('排队归档流程已全部完成（转存已恢复）')
         }
@@ -463,31 +380,54 @@ const onTablePickDir = ({ row, kind }) => {
 }
 
 const onPickDir = async (val) => {
+  const picked = normPath(val)
+  if (!picked || picked === '/') {
+    await alertWarning({
+      title: '不能选择网盘根目录',
+      message: '请选择具体的子目录作为源目录或目标目录。',
+    })
+    return
+  }
   if (pickerKind.value === 'move_source') {
     if (pickerRow) {
+      const dst = normPath(pickerRow.target_dir)
+      if (dst && (picked === dst || dst.startsWith(`${picked}/`) || picked.startsWith(`${dst}/`))) {
+        await alertWarning({
+          title: '源目录与目标目录不能相同或互相包含',
+          message: '请确保源目录与目标目录相互独立，避免归档时产生循环移动。',
+        })
+        return
+      }
       const oldSource = pickerRow.source_dir
-      pickerRow.source_dir = val
-      if (pickerRow.dir_match && !(cloudDirs.value || []).includes(normPath(val))) {
+      if (pickerRow.dir_match && !(cloudDirs.value || []).includes(picked)) {
         const ok = await confirmAction({
           title: '修改源目录？',
           message: '新源目录不是云下载目录，云下载模式将自动关闭，回落为按文件名匹配的基本规则并保持启用。',
           confirmText: '修改并关闭',
         })
-        if (ok) {
-          pickerRow.dir_match = 0
-          saveMoveRule(pickerRow)
-        } else {
-          pickerRow.source_dir = oldSource
-        }
-      } else {
-        saveMoveRule(pickerRow)
+        if (!ok || unmounted) return
+        pickerRow.dir_match = 0
       }
+      pickerRow.source_dir = val
+      const saved = await saveMoveRule(pickerRow)
+      if (saved === false && !unmounted) pickerRow.source_dir = oldSource
     }
   } else if (pickerKind.value === 'move_target') {
     if (pickerRow) {
+      const src = normPath(pickerRow.source_dir)
+      if (src && (src === picked || picked.startsWith(`${src}/`) || src.startsWith(`${picked}/`))) {
+        await alertWarning({
+          title: '源目录与目标目录不能相同或互相包含',
+          message: '请确保源目录与目标目录相互独立，避免归档时产生循环移动。',
+        })
+        return
+      }
+      const prevAutoKw = extractKeyword(pickerRow.target_dir)
       pickerRow.target_dir = val
-      pickerRow.keyword = extractKeyword(val)
-      saveMoveRule(pickerRow)
+      if (!pickerRow.keyword || pickerRow.keyword === prevAutoKw) {
+        pickerRow.keyword = extractKeyword(val)
+      }
+      await saveMoveRule(pickerRow)
     }
   }
 }
@@ -514,26 +454,31 @@ const changeScheduleType = (type) => {
 }
 
 const saveMoveSettings = async () => {
+  const seq = ++settingsSaveSeq
   try {
     const payload = { ...moveSettings.value }
     const { data } = await api.put('/api/auto-move/settings', payload)
+    if (seq !== settingsSaveSeq) return
+    previewDlgRef.value?.invalidateCache()
     if (data && data.next_runs) {
       nextRuns.value = data.next_runs
     }
     saveOk('归档设置已更新')
   } catch (e) {
+    if (seq !== settingsSaveSeq) return
     ElMessage.error(errMsg(e))
     loadAutoMove()
   }
 }
 
 const addFixedTime = (raw) => {
-  const t = String(raw || '').trim()
-  if (!t) return
-  if (!/^([01]?\d|2[0-3]):([0-5]\d)$/.test(t)) {
+  const m = String(raw || '').trim().match(/^([01]?\d|2[0-3]):([0-5]\d)$/)
+  if (!raw || !String(raw).trim()) return
+  if (!m) {
     alertWarning({ title: '时间格式无效', message: '时间格式须为 HH:MM（如 06:00）' })
     return
   }
+  const t = `${String(parseInt(m[1], 10)).padStart(2, '0')}:${m[2]}`
   const cur = Array.isArray(moveSettings.value.auto_move_fixed_times) ? [...moveSettings.value.auto_move_fixed_times] : []
   if (cur.includes(t)) {
     ElMessage.info('该时间点已存在')
@@ -558,6 +503,7 @@ const removeFixedTime = (t) => {
 const saveMoveRule = async (rule) => {
   try {
     const { data } = await api.post('/api/auto-move/rules', rule)
+    previewDlgRef.value?.invalidateCache()
     saveOk('归档规则已更新')
     if (data?.warning) ElMessage.warning({ message: data.warning, duration: 6000 })
     await loadAutoMove()
@@ -595,6 +541,7 @@ const deleteMoveRule = async (id) => {
   })) return
   try {
     await api.delete(`/api/auto-move/rules/${id}`)
+    previewDlgRef.value?.invalidateCache()
     ElMessage.success('归档规则已删除')
     await loadAutoMove()
   } catch (e) {
@@ -644,6 +591,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  unmounted = true
   stopAutoMovePolling()
   sysPoll.stop()
   window.removeEventListener('focus', checkSysState)

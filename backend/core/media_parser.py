@@ -410,6 +410,12 @@ def parse_media_filename(filename: str, is_dir: bool = False) -> ParsedMedia:
                 ep_cut_idx = m.start()
 
     if pm.episode is None and not is_dir:
+        m_ud = re.search(r"(?:^|[\s\.\-_])([上下])集(?=$|[\s\.\-_\]）)])", work)
+        if m_ud:
+            pm.episode = 1 if m_ud.group(1) == "上" else 2
+            ep_cut_idx = m_ud.start()
+
+    if pm.episode is None and not is_dir:
         m = _BARE_NUM_RE.fullmatch(work.strip())
         if m:
             num = int(m.group(1))

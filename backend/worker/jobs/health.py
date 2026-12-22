@@ -15,17 +15,19 @@ def _jobs():
 LOG_RETENTION_SECONDS = 7 * 86400  # 日志保留 7 天，到期永久删除
 
 def stop_system(reason: str):
-    """运行期出现致命故障：自动停止系统，写实时日志，并给用户设定的 TG 推送警示。保留各功能开关配置。"""
+    """运行期出现致命故障：自动停止系统，取消全部工作区在途独占任务，写实时日志，并给用户设定的 TG 推送警示。保留各功能开关配置。"""
     db.set_setting("running", False)
     db.set_setting("auto_stop_reason", reason)  # 供前端仪表盘展示，用户修正后清除
-    transfer_gate.request_cancel()
+    transfer_gate.request_cancel_all()
     logstream.error("system", f"⛔ 系统已自动停止：{reason}（配置与功能开关已保留，恢复运行后接续生效）")
     logstream.warn("system", "请按上述原因修正后，点击网页顶栏「开始运行」恢复"
                              "（队列与配置已保留，任务不会丢失）。")
     try:
-        _jobs().notify("⛔ 115 自动转存助手已自动停止\n\n"
-               f"❓ 原因：{reason}\n\n"
-               "🔧 请排查处理后，点击网页顶栏「开始运行」或发送 /start 恢复。")
+        _jobs().notify(
+            "⛔ 系统已自动停止\n"
+            f"原因：{reason}\n"
+            "处理后点「开始运行」或发 /start 恢复"
+        )
     except Exception:
         pass  # 通知失败不影响停止动作本身
 
@@ -194,8 +196,12 @@ async def health_check_loop():
                 logstream.warn("system", f"TG 通道异常（连续 {fail_streak['tg']} 次），"
                                          "无法接收频道消息")
                 if fail_streak["tg"] >= 2:
-                    # 区分两类 TG 故障给出对应修正指引
-                    rows = await asyncio.to_thread(db.query, "SELECT id, type, enabled FROM channels")
+                    # 区分两类 TG 故障给出对应修正指引（仅检查已启用工作区的频道）
+                    rows = await asyncio.to_thread(
+                        db.query,
+                        "SELECT c.id, c.type, c.enabled FROM channels c"
+                        " JOIN accounts a ON a.id=c.account_id WHERE a.enabled=1",
+                    )
                     enabled = [dict(r) for r in rows if r["enabled"]]
                     polling = [r for r in enabled if r["type"] == "polling"]
                     stop_reason = ("TG 频道抓取持续失败（频道可能已被删除或转为私密，"
@@ -248,11 +254,15 @@ def _cleanup_once():
          time.time() - MEDIA_TASK_RETENTION_SECONDS, 6),
     )
     for sql, cutoff, idx in jobs:
-        while True:
-            n = db.execute(sql, (cutoff,))
-            total[idx] += n
-            if n < 2000:
-                break
+        try:
+            while True:
+                n = db.execute(sql, (cutoff,))
+                total[idx] += n
+                if n < 2000:
+                    break
+                time.sleep(0.05)
+        except Exception as e:
+            logstream.warn("system", f"定时清理任务第 {idx + 1} 项失败（已跳过继续其他表）: {logstream.exc(e)}")
     return tuple(total)
 
 

@@ -64,10 +64,10 @@ def test_accounts_crud_and_clone_config(tmp_path: Path):
             assert rp.json()["account"]["name"] == "新动漫号"
             assert rp.json()["account"]["enabled"] is False
 
-            # 设为默认再切回 #1
+            # 停用且未就绪的工作区不能设为默认（必须先通过就绪校验），默认仍为 #1
             rd = tc.post(f"/api/accounts/{aid2}/default", headers=_authed_headers())
-            assert rd.status_code == 200 and rd.json()["account"]["is_default"] is True
-            tc.post("/api/accounts/1/default", headers=_authed_headers())
+            assert rd.status_code == 400 and "暂无法设为默认工作区" in rd.json()["detail"]
+            assert db.get_default_account_id() == 1
 
             # 删除 #2；最后一个账户 #1 不允许删除
             rdel = tc.delete(f"/api/accounts/{aid2}", headers=_authed_headers())

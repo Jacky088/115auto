@@ -22,8 +22,7 @@
 
 <script setup>
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
-import { api, errMsg } from '../../api'
+import { api, errMsg, toast } from '../../api'
 
 const props = defineProps({
   risk: { type: Object, default: () => ({}) },
@@ -36,6 +35,8 @@ let timer = null
 
 const visible = computed(() => !!(props.risk && (props.risk.cooling || Number(props.risk.level) > 0)))
 
+let targetLocalMs = 0
+
 const stopTimer = () => {
   if (timer) {
     clearInterval(timer)
@@ -43,21 +44,20 @@ const stopTimer = () => {
   }
 }
 
-const calcRemain = () => {
-  const until = Number(props.risk?.cooldown_until || 0)
-  if (until > 0) return Math.max(0, Math.ceil(until - Date.now() / 1000))
-  return Math.max(0, Number(props.risk?.cooldown_remaining_sec) || 0)
-}
+const calcRemainFromLocal = () => (targetLocalMs > 0 ? Math.max(0, Math.ceil((targetLocalMs - Date.now()) / 1000)) : 0)
 
 watch(
-  () => [props.risk?.cooldown_remaining_sec, props.risk?.cooldown_until, props.risk?.cooling],
+  () => [props.risk?.cooldown_remaining_sec, props.risk?.cooling],
   () => {
-    remain.value = calcRemain()
+    const sec = Math.max(0, Number(props.risk?.cooldown_remaining_sec) || 0)
+    // 使用服务端相对剩余秒数建立本地锚点，彻底规避浏览器与服务器时钟偏移
+    targetLocalMs = sec > 0 ? Date.now() + sec * 1000 : 0
+    remain.value = sec
     stopTimer()
     if (remain.value > 0) {
       let emittedZero = false
       timer = setInterval(() => {
-        const next = props.risk?.cooldown_until ? calcRemain() : Math.max(0, remain.value - 1)
+        const next = calcRemainFromLocal()
         remain.value = next
         if (next <= 0) {
           stopTimer()
@@ -85,14 +85,14 @@ const probeNow = async () => {
   try {
     const { data } = await api.post('/api/system/115/probe')
     if (data.ok) {
-      ElMessage.success(data.msg || '115 接口已恢复')
+      toast.success(data.msg || '115 接口已恢复')
       emit('recovered', data.risk || null)
     } else {
-      ElMessage.warning(data.msg || '暂未恢复，请稍后再试')
+      toast.warning(data.msg || data.err || '暂未恢复，请稍后再试')
       emit('recovered', data.risk || null)
     }
   } catch (e) {
-    ElMessage.error(errMsg(e))
+    toast.error(errMsg(e))
   } finally {
     probing.value = false
   }

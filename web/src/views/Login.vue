@@ -26,12 +26,18 @@ import { reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { api, errMsg, markLoggedIn } from '../api'
+import { alertWarning } from '../composables/confirmDialog'
 
 const router = useRouter()
 const form = reactive({ username: 'admin', password: '' })
 const loading = ref(false)
 
 const submit = async () => {
+  if (loading.value) return
+  if (!String(form.username || '').trim() || !form.password) {
+    alertWarning({ title: '请完善输入', message: '请输入用户名和密码后再登录。' })
+    return
+  }
   loading.value = true
   try {
     await api.post('/api/auth/login', form)

@@ -63,13 +63,36 @@ def _migrate(conn=None):
     # 自动归档整理账本记录规则转存分类（旧记录为空，查询时回落规则当前分类）
     if "category" not in ocols:
         conn.execute("ALTER TABLE organized_records ADD COLUMN category TEXT NOT NULL DEFAULT ''")
-    # 整理规则的媒体类型（movie 规则跳过带集数标识文件，解两库同名错位归档）
-    # 与云下载目录模式（按父目录名匹配，仅云下载目录的规则可开启）
-    acols = {r["name"] for r in conn.execute("PRAGMA table_info(auto_move_rules)")}
-    if "media_type" not in acols:
+    # 定时整理规则表（先建表再补列，避免极早期老库缺失该表时 PRAGMA/ALTER 报错）
+    conn.execute("""
+    CREATE TABLE IF NOT EXISTS auto_move_rules(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id INTEGER NOT NULL DEFAULT 1,
+        source_dir TEXT NOT NULL,
+        target_dir TEXT NOT NULL,
+        keyword TEXT NOT NULL,
+        mode TEXT NOT NULL DEFAULT 'default',
+        media_type TEXT NOT NULL DEFAULT 'auto',
+        category TEXT NOT NULL DEFAULT '',
+        dir_match INTEGER NOT NULL DEFAULT 0,
+        allow_english INTEGER NOT NULL DEFAULT 0,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        created_at REAL NOT NULL,
+        last_run_at REAL,
+        last_moved_count INTEGER NOT NULL DEFAULT 0
+    )""")
+    am_cols = {r["name"] for r in conn.execute("PRAGMA table_info(auto_move_rules)")}
+    if "mode" not in am_cols:
+        conn.execute("ALTER TABLE auto_move_rules ADD COLUMN mode TEXT NOT NULL DEFAULT 'default'")
+    if "media_type" not in am_cols:
         conn.execute("ALTER TABLE auto_move_rules ADD COLUMN media_type TEXT NOT NULL DEFAULT 'auto'")
-    if "dir_match" not in acols:
+    if "dir_match" not in am_cols:
         conn.execute("ALTER TABLE auto_move_rules ADD COLUMN dir_match INTEGER NOT NULL DEFAULT 0")
+    if "allow_english" not in am_cols:
+        conn.execute("ALTER TABLE auto_move_rules ADD COLUMN allow_english INTEGER NOT NULL DEFAULT 0")
+    # 归档规则限定转存分类（空=不限；旧库补列后默认行为与历史一致）
+    if "category" not in am_cols:
+        conn.execute("ALTER TABLE auto_move_rules ADD COLUMN category TEXT NOT NULL DEFAULT ''")
     # 订阅别名与结构化追更进度（旧库无这些列，默认空值即可兼容）
     # 注意：col/ddl 来自上方硬编码元组（非用户输入），f-string 拼接安全；
     # 若未来改为动态来源，必须先过白名单
@@ -89,28 +112,6 @@ def _migrate(conn=None):
         done = conn.execute("SELECT value FROM settings WHERE key='setup_completed'").fetchone()
         running = 'true' if (done and done[0] == 'true') else 'false'
         conn.execute("INSERT INTO settings VALUES('running',?)", (running,))
-
-    # 定时整理规则表
-    conn.execute("""
-    CREATE TABLE IF NOT EXISTS auto_move_rules(
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        source_dir TEXT NOT NULL,
-        target_dir TEXT NOT NULL,
-        keyword TEXT NOT NULL,
-        mode TEXT NOT NULL DEFAULT 'default',
-        enabled INTEGER NOT NULL DEFAULT 1,
-        created_at REAL NOT NULL,
-        last_run_at REAL,
-        last_moved_count INTEGER NOT NULL DEFAULT 0
-    )""")
-    am_cols = {r["name"] for r in conn.execute("PRAGMA table_info(auto_move_rules)")}
-    if "mode" not in am_cols:
-        conn.execute("ALTER TABLE auto_move_rules ADD COLUMN mode TEXT NOT NULL DEFAULT 'default'")
-    if "allow_english" not in am_cols:
-        conn.execute("ALTER TABLE auto_move_rules ADD COLUMN allow_english INTEGER NOT NULL DEFAULT 0")
-    # 归档规则限定转存分类（空=不限；旧库补列后默认行为与历史一致）
-    if "category" not in am_cols:
-        conn.execute("ALTER TABLE auto_move_rules ADD COLUMN category TEXT NOT NULL DEFAULT ''")
 
     # 活动任务唯一性：同一账户下同一分享码同时最多一个 排队/转存中/已提交 任务。
     # 先清理历史竞态产生的重复活动行（保留优先级最高、最早入队的一条），再建部分唯一索引；
@@ -180,6 +181,16 @@ def _migrate(conn=None):
 
     from .accounts import migrate_multi_account
     migrate_multi_account(conn, _warnings)
+
+    # 补齐媒体中心高频轮询与记录分页复合索引（幂等 IF NOT EXISTS）
+    for idx_sql in (
+        "CREATE INDEX IF NOT EXISTS idx_org_records_acc_undone ON organized_records(account_id, undone, status)",
+        "CREATE INDEX IF NOT EXISTS idx_media_tasks_acc_kind_status ON media_tasks(account_id, task_kind, status)",
+    ):
+        try:
+            conn.execute(idx_sql)
+        except sqlite3.Error:
+            pass
 
     return _warnings
 

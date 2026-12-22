@@ -115,6 +115,9 @@
                 <template v-if="latestReport.batch_id && latestReport.batch_id !== 'latest'"> · #{{ latestReport.batch_id }}</template>
               </span>
               <el-tag type="success" effect="light" size="small">生成 / 更新 {{ latestReport.files_written || 0 }} 个 .strm</el-tag>
+              <el-tag v-if="(latestReport.files_unchanged || 0) > 0" type="info" effect="plain" size="small">
+                无需变更 {{ latestReport.files_unchanged }} 个
+              </el-tag>
               <el-tag v-if="latestReport.tasks_ok > 0" type="primary" effect="light" size="small">涉及 {{ latestReport.tasks_ok }} 部作品</el-tag>
               <el-tag :type="embyTagType" effect="plain" size="small">{{ embyLabel }}</el-tag>
             </div>
@@ -171,6 +174,7 @@ const {
 const startingStrm = ref(false)
 const reportLoading = ref(false)
 const latestReport = ref({ empty: true })
+const logsLoaded = ref(false)
 
 const embyLabel = computed(() => ({
   notified: 'Emby 联动：已通知刷新',
@@ -214,7 +218,10 @@ async function loadLogs() {
   reportLoading.value = true
   try {
     const { data } = await api.get('/api/media/strm/latest-report')
-    if (seq === logSeq) latestReport.value = data || { empty: true }
+    if (seq === logSeq) {
+      latestReport.value = data || { empty: true }
+      logsLoaded.value = true
+    }
   } catch (e) {
     if (seq === logSeq) toast.error(errMsg(e))
   } finally {
@@ -242,7 +249,7 @@ async function runStrm() {
 
 defineExpose({
   loadLogs,
-  hasLogs: () => !latestReport.value.empty,
+  hasLoadedLogs: () => logsLoaded.value,
 })
 </script>
 

@@ -119,7 +119,20 @@ class MainActivity : ComponentActivity() {
     private fun showSetup() {
         swipeRefreshLayout?.removeAllViews()
         swipeRefreshLayout = null
+        webView?.let { old ->
+            try {
+                old.stopLoading()
+                old.loadUrl("about:blank")
+                old.clearHistory()
+                old.removeAllViews()
+                old.destroy()
+            } catch (_: Exception) { }
+        }
         webView = null
+        try {
+            CookieManager.getInstance().removeAllCookies(null)
+            CookieManager.getInstance().flush()
+        } catch (_: Exception) { }
         val density = resources.displayMetrics.density
         fun dp(v: Int) = (v * density).toInt()
 
@@ -212,8 +225,8 @@ class MainActivity : ComponentActivity() {
             val u = URL(t)
             if (u.protocol.lowercase(Locale.ROOT) !in setOf("http", "https")) return null
             if (u.host.isNullOrBlank() || u.userInfo != null) return null
-            if (u.port > 65535) return null
-            t.rstrip('/')
+            if (u.port == 0 || u.port > 65535) return null
+            t.trimEnd('/')
         } catch (e: Exception) {
             null
         }
@@ -263,16 +276,16 @@ class MainActivity : ComponentActivity() {
         // 面板与接口同源，无需第三方 Cookie；关闭可避免外部资源携带会话上下文
         cookieManager.setAcceptThirdPartyCookies(wv, false)
 
-        // 下拉刷新容器：主题极光蓝、防滚动冲突、沉浸状态栏位移适配
+        // 保留 SwipeRefreshLayout 作为外层 Insets 容器，但禁用原生下拉手势：
+        // Web 前端采用内部滚动容器（el-main），原生 scrollY 恒为 0 会误劫持任意位置的下滑手势；
+        // 统一交由前端极光玻璃下拉刷新接管，精准校验滚动顶部且避免整页白屏重载。
         val swipe = SwipeRefreshLayout(this).apply {
+            isEnabled = false
             setColorSchemeColors(Color.parseColor("#4f6bff"))
             setOnRefreshListener {
                 webView?.reload()
             }
-            // 解决内联或长网页滚动冲突：只有在 WebView 到达最顶端且不能继续向上滚时才触发下拉刷新
-            setOnChildScrollUpCallback { _, _ ->
-                wv.canScrollVertically(-1) || wv.scrollY > 0
-            }
+            setOnChildScrollUpCallback { _, _ -> true }
             // 初始设置指示器位移（避开沉浸式全屏状态栏与挖孔区域）
             val resId = resources.getIdentifier("status_bar_height", "dimen", "android")
             val statusBarPx = if (resId > 0) resources.getDimensionPixelSize(resId) else (24 * density).toInt()
@@ -418,7 +431,8 @@ class MainActivity : ComponentActivity() {
             request: WebResourceRequest
         ): WebResourceResponse? {
             val uri = request.url
-            if (uri.scheme?.lowercase(Locale.ROOT) != "http") return null
+            val scheme = uri.scheme?.lowercase(Locale.ROOT)
+            if (scheme != "http" && scheme != "ws") return null
             // 为兼容局域网 HTTP 部署，仅放行已配置面板同源的明文请求；
             // 页面内其他来源的 HTTP 资源一律阻断，HTTPS 页面也禁止降级混合内容
             return if (isSameOrigin(uri)) null else blockedResponse()

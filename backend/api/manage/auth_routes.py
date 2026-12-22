@@ -1,5 +1,6 @@
 """认证路由：登录 / 登出 / 当前会话 / 修改账号密码。"""
 import re
+import secrets
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 
@@ -23,16 +24,16 @@ _DUMMY_HASH = auth.hash_password("timing-equalizer-sentinel")
 @router.post("/auth/login")
 def login(body: dict, request: Request, response: Response):
     ip = _client_ip(request)
-    username = str(body.get("username", ""))[:64]
-    password = str(body.get("password", ""))
-    if len(password) > 128:
-        auth.record_login_fail(ip)
-        raise HTTPException(400, "密码过长", headers={"Retry-After": "60"})
     if auth.login_throttled(ip):
         logstream.warn("system", f"登录请求被限速（来源 {ip}）")
         raise HTTPException(429, "失败次数过多，请 1 分钟后再试", headers={"Retry-After": "60"})
+    username = str(body.get("username") or "")[:64]
+    password = str(body.get("password") or "")
+    if len(password) > 128:
+        auth.record_login_fail(ip)
+        raise HTTPException(400, "密码过长")
     stored = db.get_setting("web_password_hash", "")
-    username_ok = username == _web_username()
+    username_ok = secrets.compare_digest(username.encode("utf-8"), _web_username().encode("utf-8"))
     if not username_ok:
         # 用户名不匹配时比对预计算的伪哈希以拉平耗时，避免错误用户名反而跑双倍迭代
         auth.verify_password(password, _DUMMY_HASH)
@@ -59,17 +60,17 @@ def logout(request: Request, response: Response, _=Depends(require_user)):
     """
     auth.revoke_all_tokens()
     secure_flag = _is_https(request)
-    response.delete_cookie(AUTH_COOKIE, path="/", secure=secure_flag, httponly=True)
+    response.delete_cookie(AUTH_COOKIE, path="/", secure=secure_flag, httponly=True, samesite="strict")
     for p in ("/api/tmdb/poster", "/api/media/poster"):
-        response.delete_cookie(POSTER_COOKIE, path=p, secure=secure_flag, httponly=True)
+        response.delete_cookie(POSTER_COOKIE, path=p, secure=secure_flag, httponly=True, samesite="lax")
     return {"ok": True}
 
 
 @router.get("/auth/me")
 def me(request: Request, response: Response, authorization: str = Header(default="")):
     require_user(request, response, authorization)
-    if authorization.startswith("Bearer "):
-        # 仅当该 Bearer Token 本身经验证有效时才下发 Cookie（防同时带无效 Bearer + 有效 Cookie 时覆写会话）
+    if authorization.startswith("Bearer ") and not response.headers.get("X-Renewed-Token"):
+        # 仅当该 Bearer Token 有效且未触发滑动续期时才同步写入 Cookie（避免用旧 Token 覆写新 Cookie）
         token = authorization[7:]
         if auth.check_token(token):
             _set_poster_cookie(response, request, token)
@@ -91,17 +92,26 @@ def change_pwd(body: dict, request: Request, response: Response, _=Depends(requi
     if auth.login_throttled(ip):
         raise HTTPException(429, "失败次数过多，请 1 分钟后再试", headers={"Retry-After": "60"})
     stored = db.get_setting("web_password_hash", "")
-    if not auth.verify_password(old, stored):
+    if len(old) > 128 or not auth.verify_password(old, stored):
         auth.record_login_fail(ip)  # 旧密码连续错误同样触发限速，防止已登录会话被暴力猜密码
         raise HTTPException(400, "旧密码错误")
     username = str(body.get("username") or "").strip()
     new = str(body.get("new") or "")
     if not username and not new:
         raise HTTPException(400, "新用户名与新密码至少填写一项")
+    cur_username = _web_username()
+    update_username = bool(username and username != cur_username)
+    if update_username and not _USERNAME_RE.fullmatch(username):
+        raise HTTPException(400, "用户名需为 2-32 位，仅限中英文、数字、@ . _ -")
+    if new:
+        if not new.strip():
+            raise HTTPException(400, "新密码不能全为空格")
+        if len(new) < 8:
+            raise HTTPException(400, "新密码至少 8 位")
+        if len(new) > 128:
+            raise HTTPException(400, "新密码最长 128 位")
     changed = []
-    if username and username != _web_username():
-        if not _USERNAME_RE.fullmatch(username):
-            raise HTTPException(400, "用户名需为 2-32 位，仅限中英文、数字、@ . _ -")
+    if update_username:
         db.set_setting("web_username", username)
         changed.append(f"用户名 → {username}")
         try:  # 改用户名同样清掉随机初始密码文件（已完成使命）
@@ -109,10 +119,6 @@ def change_pwd(body: dict, request: Request, response: Response, _=Depends(requi
         except OSError:
             pass
     if new:
-        if len(new) < 8:
-            raise HTTPException(400, "新密码至少 8 位")
-        if len(new) > 128:
-            raise HTTPException(400, "新密码最长 128 位")
         auth.change_password(new)
         changed.append("密码")
     if not changed:

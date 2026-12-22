@@ -1,6 +1,6 @@
 <template>
   <el-dialog :model-value="modelValue" title="手动导入 115 Cookie" :width="'min(600px, calc(100vw - 36px))'" align-center
-             :close-on-click-modal="false" @update:model-value="emitVisible" @open="cookie = ''">
+             destroy-on-close :close-on-click-modal="false" @update:model-value="emitVisible" @open="cookie = ''" @close="cookie = ''">
     <el-alert type="info" :closable="false" show-icon class="ci-scene">
       <template #title>适用场景：服务器在海外/机房，扫码确认后被 115 风控拦截</template>
       <div class="ci-steps">
@@ -13,7 +13,7 @@
     </el-alert>
     <el-input v-model="cookie" type="textarea" :rows="5"
               placeholder="UID=xxx;CID=xxx;SEID=xxx" class="ci-input" />
-    <p class="ci-tip">⚠️ Cookie 等同于账号登录凭证，仅保存在你服务器的 data/ 目录，请勿泄露给他人。</p>
+    <div class="tip-box is-warn" style="margin-top: 10px">⚠️ Cookie 等同于账号登录凭证，仅保存在你服务器的 data/ 目录，请勿泄露给他人。</div>
     <template #footer>
       <div class="ci-footer">
         <el-button @click="emitVisible(false)">取消</el-button>
@@ -38,10 +38,12 @@ const busy = ref(false)
 const emitVisible = (v) => emit('update:modelValue', v)
 
 const submit = async () => {
+  if (busy.value) return
   if (!cookie.value.trim()) { alertWarning({ title: '请完善输入', message: '请先粘贴 Cookie' }); return }
   busy.value = true
   try {
     const { data } = await api.post('/api/account/115/cookie', { cookie: cookie.value })
+    cookie.value = ''
     ElMessage.success(`Cookie 已导入，账号「${data.name || '未知'}」校验通过`)
     emitVisible(false)
     emit('success')
@@ -60,15 +62,5 @@ const submit = async () => {
   font-family: var(--font-family-mono); font-size: var(--fs-caption); color: var(--el-color-primary);
 }
 .ci-input { margin-top: 4px; }
-.ci-tip {
-  font-size: var(--fs-caption);
-  color: var(--text-warn);
-  background: rgba(217, 119, 6, 0.08);
-  border: 1px dashed rgba(217, 119, 6, 0.28);
-  border-radius: var(--r-sm);
-  padding: 6px 10px;
-  line-height: 1.5;
-  margin: 10px 0 0;
-}
 .ci-footer { display: flex; justify-content: flex-end; gap: 10px; }
 </style>

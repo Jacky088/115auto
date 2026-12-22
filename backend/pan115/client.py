@@ -156,7 +156,10 @@ _SPACE_LOCK_TIMEOUT = 10.0
 class Pan115Error(Exception):
     # Cookie 特征字段（p115client 部分异常会把带凭据的请求上下文带进消息）：
     # 异常统一在构造时脱敏，避免 UID/CID/SEID 值经日志 / WS 日志流 / 接口响应外泄
-    _COOKIE_RE = re.compile(r"((?:UID|CID|SEID|KID)\s*=\s*)[^;\"'\s&]+", re.IGNORECASE)
+    _COOKIE_RE = re.compile(
+        r"((?:UID|CID|SEID|KID)['\"]?\s*[=:]\s*['\"]?)[^;\"'\s&,]+",
+        re.IGNORECASE,
+    )
 
     @staticmethod
     def _scrub(text: str) -> str:
@@ -180,7 +183,7 @@ def _get_client(account_id: int | None = None):
         cookie_path = _mgr.get_cookie_path(rt.account_id)
         if not cookie_path.exists():
             raise Pan115Error("115 未登录，请到「账号管理」重新扫码登录或导入 Cookie")
-        cookie = cookie_path.read_text().strip()
+        cookie = cookie_path.read_text(encoding="utf-8").strip()
         if not cookie:
             raise Pan115Error("115 Cookie 为空，请到「账号管理」重新扫码登录或导入 Cookie")
         from p115client import P115Client
@@ -332,33 +335,47 @@ def check_login(force: bool = False, account_id: int | None = None) -> dict:
                 data = resp.get("data", {})
                 pan_name = str(data.get("user_name", "") or data.get("uname", "") or "").strip()
                 uid_val = str(data.get("user_id") or "").strip()
-                if rt.account_id == db.get_default_account_id():
-                    db.set_setting("cookie_ok", True)
-                db.set_account_setting(rt.account_id, "cookie_ok", True)
-                if pan_name:
-                    db.set_account_setting(rt.account_id, "pan_name", pan_name)
-                if uid_val:
-                    db.update_account(rt.account_id, uid=uid_val)
+                if db.get_account(rt.account_id):
+                    db.set_account_setting(rt.account_id, "cookie_ok", True)
+                    upd: dict = {"cookie_ok": 1}
+                    if pan_name:
+                        db.set_account_setting(rt.account_id, "pan_name", pan_name)
+                    if uid_val:
+                        dup = db.query(
+                            "SELECT id, name FROM accounts WHERE uid=? AND id!=?",
+                            (uid_val, rt.account_id),
+                            one=True,
+                        )
+                        if dup:
+                            from ..core import logstream
+                            logstream.warn(
+                                "115",
+                                f"检测到工作区 #{rt.account_id} 与工作区「{dup['name']}」疑似绑定同一 115 账号（{uid_val}）",
+                                account_id=rt.account_id,
+                            )
+                        else:
+                            upd["uid"] = uid_val
+                    db.update_account(rt.account_id, **upd)
                 result = {"ok": True, "name": pan_name}
                 ttl = _LOGIN_OK_TTL
             elif _is_transient_login_err(resp):
-                result = {"ok": None, "err": f"115 接口临时繁忙: {str(resp)[:160]}", "transient": True}
+                result = {"ok": None, "err": f"115 接口临时繁忙: {Pan115Error._scrub(str(resp)[:160])}", "transient": True}
                 ttl = _LOGIN_TRANSIENT_TTL
             else:
-                if rt.account_id == db.get_default_account_id():
-                    db.set_setting("cookie_ok", False)
-                db.set_account_setting(rt.account_id, "cookie_ok", False)
-                result = {"ok": False, "err": str(resp)[:200]}
+                if db.get_account(rt.account_id):
+                    db.set_account_setting(rt.account_id, "cookie_ok", False)
+                    db.update_account(rt.account_id, cookie_ok=0)
+                result = {"ok": False, "err": Pan115Error._scrub(str(resp)[:200])}
                 ttl = _LOGIN_BAD_TTL
         except Exception as e:
-            if isinstance(e, _NET_EXC_TYPES):
-                result = {"ok": None, "err": f"网络异常，无法确认 Cookie 状态: {e}", "network": True}
+            if isinstance(e, (*_NET_EXC_TYPES, ValueError)):
+                result = {"ok": None, "err": f"网络或响应异常，无法确认 Cookie 状态: {Pan115Error._scrub(str(e)[:180])}", "network": True}
                 ttl = _LOGIN_TRANSIENT_TTL
             else:
-                if rt.account_id == db.get_default_account_id():
-                    db.set_setting("cookie_ok", False)
-                db.set_account_setting(rt.account_id, "cookie_ok", False)
-                result = {"ok": False, "err": str(e)[:200]}
+                if db.get_account(rt.account_id):
+                    db.set_account_setting(rt.account_id, "cookie_ok", False)
+                    db.update_account(rt.account_id, cookie_ok=0)
+                result = {"ok": False, "err": Pan115Error._scrub(str(e)[:200])}
                 ttl = _LOGIN_BAD_TTL
 
         latency = round((time.monotonic() - t0) * 1000)

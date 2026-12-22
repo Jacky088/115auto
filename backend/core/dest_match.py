@@ -35,6 +35,23 @@ def title_keys(*names: str) -> list[str]:
     return keys
 
 
+def best_score(entry_name: str, names) -> int:
+    """计算单个目录条目名与候选标题集合的最高匹配分（100=完全相等，80-95=键在条目中，60-75=条目在键中）。"""
+    keys = title_keys(*names)
+    ec = _clean(str(entry_name or ""))
+    if not keys or not ec:
+        return 0
+    best = 0
+    for k in keys:
+        if ec == k:
+            best = max(best, 100)
+        elif len(k) >= 3 and k in ec:
+            best = max(best, 80 + min(len(k), 15))
+        elif len(ec) >= 3 and ec in k:
+            best = max(best, 60 + min(len(ec), 15))
+    return best
+
+
 def pick_dest_entry(entries: list[dict], names) -> dict | None:
     """在目标目录条目中挑选与给定标题最匹配的唯一条目；无把握时返回 None。"""
     keys = title_keys(*names)
@@ -44,19 +61,9 @@ def pick_dest_entry(entries: list[dict], names) -> dict | None:
     for e in entries:
         if not isinstance(e, dict):
             continue
-        ec = _clean(str(e.get("name") or ""))
-        if not ec:
-            continue
-        best = 0
-        for k in keys:
-            if ec == k:
-                best = max(best, 100)
-            elif len(k) >= 3 and k in ec:
-                best = max(best, 80 + min(len(k), 15))
-            elif len(ec) >= 3 and ec in k:
-                best = max(best, 60 + min(len(ec), 15))
-        if best > 0:
-            scored.append((best, e))
+        score = best_score(str(e.get("name") or ""), keys)
+        if score > 0:
+            scored.append((score, e))
     if not scored:
         return None
     scored.sort(key=lambda x: x[0], reverse=True)
@@ -65,4 +72,4 @@ def pick_dest_entry(entries: list[dict], names) -> dict | None:
     return scored[0][1]
 
 
-__all__ = ["pick_dest_entry", "title_keys"]
+__all__ = ["best_score", "pick_dest_entry", "title_keys"]

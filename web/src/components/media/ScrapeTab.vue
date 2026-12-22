@@ -135,6 +135,7 @@
           <el-radio-button value="need_confirm">待确认 ({{ status.counts.need_confirm || 0 }})</el-radio-button>
           <el-radio-button value="commit_group">待提交执行 ({{ (status.counts.staged || 0) + (status.counts.queued || 0) + (status.counts.running || 0) }})</el-radio-button>
           <el-radio-button value="failed">失败 ({{ status.counts.failed || 0 }})</el-radio-button>
+          <el-radio-button value="done">已落盘 ({{ status.counts.done || 0 }})</el-radio-button>
         </el-radio-group>
       </div>
       <div class="cb-actions">
@@ -206,12 +207,12 @@
     </div>
 
     <div v-if="!tasks.length" class="empty-box">
-      当前暂无待核对或待提交的刮削任务。新刮削结果可在下方「最近一轮刮削战报」或「记录查询 → 刮削记录」查看。
+      当前筛选下暂无刮削任务。新刮削结果可在下方「最近一轮刮削战报」或「记录查询 → 刮削记录」查看。
     </div>
 
     <div v-else class="task-list">
       <ScrapeTaskCard
-        v-for="t in pagedTasks"
+        v-for="t in tasks"
         :key="t.id"
         :t="t"
         :expanded="!!expandedGroups[t.id]"
@@ -229,17 +230,19 @@
       />
     </div>
 
-    <!-- 刮削结果分页栏（与整理结果完全对齐） -->
-    <div v-if="tasks.length" class="pagination-bar">
+    <!-- 刮削结果服务端分页栏 -->
+    <div v-if="taskTotal > 0" class="pagination-bar">
       <el-pagination
         v-model:current-page="taskPage"
         v-model:page-size="taskPageSize"
         :page-sizes="[5, 10, 20, 50]"
-        :total="tasks.length"
+        :total="taskTotal"
         :layout="paginationLayout"
         :pager-count="isMobile ? 5 : 7"
         background
         size="small"
+        @current-change="loadTasks"
+        @size-change="onTaskPageSizeChange"
       />
     </div>
     </div>
@@ -249,14 +252,8 @@
   <ScrapeReportCard :report="latestReport" :loading="reportLoading" @refresh="loadLatestReport" />
   </div>
 
-  <!-- 手动搜索 TMDB 弹窗 -->
-  <ScrapeManualDialog
-    :dialog="manualDialog"
-    :rebinding="rebinding"
-    :tmdb-url="tmdbUrl"
-    @search="searchManualTmdb"
-    @pick="pickManualResult"
-  />
+  <!-- 手动搜索 TMDB / 纠偏改绑弹窗 -->
+  <ScrapeManualDialog ref="manualDialogRef" @done="onManualDone" />
 
   <!-- 本地元数据 NFO / 海报 / STRM 预览弹窗 -->
   <ScrapeMetaDialog v-model="metaDialog.open" :task-id="metaDialog.taskId" :data="metaDialog.data" />
@@ -265,12 +262,19 @@
 
 <script setup>
 import { computed, inject, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { api, errMsg, fmtTime, toast } from '../../api'
 import { confirmAction } from '../../composables/confirmDialog'
 import ScrapeReportCard from './ScrapeReportCard.vue'
 import ScrapeMetaDialog from './ScrapeMetaDialog.vue'
 import ScrapeManualDialog from './ScrapeManualDialog.vue'
 import ScrapeTaskCard from './ScrapeTaskCard.vue'
+
+const VALID_FILTERS = ['need_confirm', 'commit_group', 'failed', 'done']
+const route = useRoute()
+const initialFilter = typeof route.query.filter === 'string' && VALID_FILTERS.includes(route.query.filter)
+  ? route.query.filter
+  : 'need_confirm'
 
 const {
   status,
@@ -293,26 +297,23 @@ const {
   switchTab,
 } = inject('mediaCtx')
 
-const taskFilter = ref('need_confirm')
+const taskFilter = ref(initialFilter)
 const taskPage = ref(1)
 const taskPageSize = ref(10)
 const tasks = ref([])
+const taskTotal = ref(0)
 const latestReport = ref({ empty: true })
 const reportLoading = ref(false)
 const startingScrape = ref(false)
 const committing = ref(false)
-
-const pagedTasks = computed(() => {
-  const start = (taskPage.value - 1) * taskPageSize.value
-  return tasks.value.slice(start, start + taskPageSize.value)
-})
-watch(taskPageSize, () => { taskPage.value = 1 })
+const manualDialogRef = ref(null)
 
 const scrapeEnabled = computed(() => !!status.value.enabled?.scrape)
 const scrapeBtnDisabled = computed(() => !status.value.running || !scrapeEnabled.value || isBusy.value || !status.value.tmdb_configured || activeScrapeRules.value.length === 0)
 const commitDisabled = computed(() =>
   !status.value.running
   || !scrapeEnabled.value
+  || !status.value.tmdb_configured
   || (status.value.counts.staged || 0) === 0
   || ['organize', 'auto_move', 'strm', 'dedupe'].includes(status.value.gate.active_mode)
 )
@@ -326,10 +327,16 @@ const scrapeBtnTip = computed(() => {
 })
 
 const expandedGroups = ref({})
-
 function toggleGroupExpand(taskId) {
   expandedGroups.value[taskId] = !expandedGroups.value[taskId]
 }
+
+watch(() => route.query.filter, (val) => {
+  if (typeof val === 'string' && VALID_FILTERS.includes(val) && val !== taskFilter.value) {
+    taskFilter.value = val
+    onTaskFilterChange()
+  }
+})
 
 let taskLoadSeq = 0
 async function loadLatestReport() {
@@ -346,20 +353,37 @@ async function loadTasks() {
   try {
     const [{ data }] = await Promise.all([
       api.get('/api/media/tasks', {
-        params: { status: taskFilter.value, task_kind: 'scrape', limit: 150 },
+        params: {
+          status: taskFilter.value,
+          task_kind: 'scrape',
+          page: taskPage.value,
+          page_size: taskPageSize.value,
+          include_total: true,
+        },
       }),
       loadLatestReport(),
     ])
     if (seq !== taskLoadSeq) return
-    tasks.value = data
-    const maxPage = Math.max(1, Math.ceil((data?.length || 0) / taskPageSize.value))
-    if (taskPage.value > maxPage) taskPage.value = maxPage
+    const items = Array.isArray(data?.items) ? data.items : []
+    const total = Number(data?.total ?? items.length)
+    tasks.value = items
+    taskTotal.value = total
+    const maxPage = Math.max(1, Math.ceil(total / taskPageSize.value))
+    if (taskPage.value > maxPage) {
+      taskPage.value = maxPage
+      await loadTasks()
+    }
   } catch (e) {
     if (seq === taskLoadSeq) toast.error(errMsg(e))
   }
 }
 
 async function onTaskFilterChange() {
+  taskPage.value = 1
+  await loadTasks()
+}
+
+async function onTaskPageSizeChange() {
   taskPage.value = 1
   await loadTasks()
 }
@@ -513,80 +537,15 @@ async function clearFailedTasks() {
   finally { clearingTasks.value = false }
 }
 
-// ---------- 手动搜索 TMDB ----------
-const manualDialog = ref({ open: false, mode: 'stage', task: null, q: '', kind: 'multi', year: '', loading: false, results: [] })
-const rebinding = ref(false)
-
 function openManualSearch(task, mode = 'stage') {
-  manualDialog.value = {
-    open: true,
-    mode,
-    task,
-    q: task.selected_title || task.parsed?.title || task.orig_name.replace(/\.[^.]+$/, ''),
-    kind: (task.selected_kind || task.media_type) === 'tv' ? 'tv' : 'multi',
-    year: task.selected_year || task.parsed?.year || '',
-    loading: false,
-    results: [],
-  }
-  searchManualTmdb()
+  manualDialogRef.value?.open(task, mode)
 }
 
-let manualSearchSeq = 0
-async function searchManualTmdb() {
-  if (!manualDialog.value.q.trim()) return
-  const seq = ++manualSearchSeq
-  manualDialog.value.loading = true
-  try {
-    const { data } = await api.get('/api/media/tmdb/search', {
-      params: { q: manualDialog.value.q, kind: manualDialog.value.kind, year: manualDialog.value.year },
-    })
-    if (seq === manualSearchSeq) manualDialog.value.results = data
-  } catch (e) {
-    if (seq === manualSearchSeq) toast.error(errMsg(e))
-  } finally {
-    if (seq === manualSearchSeq) manualDialog.value.loading = false
-  }
-}
-
-async function pickManualResult(r) {
-  if (!manualDialog.value.task) return
-  if (manualDialog.value.mode === 'rebind') {
-    if (rebinding.value) return
-    if (!await confirmAction({
-      title: `确认纠偏改绑为「${r.title}${r.year ? ` (${r.year})` : ''}」？`,
-      message: '将把 115 网盘内已落盘文件迁移至新片名目录、清理旧错误本地元数据并重建 NFO/海报（若已开启 STRM 生成及刮削后自动增量生成则同步重建 .strm）。',
-      confirmText: '确认改绑',
-      type: 'warning',
-    })) return
-    rebinding.value = true
-    try {
-      const { data } = await api.post(`/api/media/tasks/${manualDialog.value.task.id}/rebind`, {
-        tmdb_id: r.tmdb_id,
-        kind: r.kind,
-      })
-      toast.success(data.msg || '纠偏改绑完成')
-      manualDialog.value.open = false
-      await Promise.all([loadStatus(), loadTasks()])
-    } catch (e) { toast.error(errMsg(e)) }
-    finally { rebinding.value = false }
-    return
-  }
-  if (rebinding.value) return
-  rebinding.value = true
-  try {
-    const { data } = await api.post(`/api/media/tasks/${manualDialog.value.task.id}/select`, {
-      tmdb_id: r.tmdb_id,
-      kind: r.kind,
-    })
-    toast.success(data.msg)
-    manualDialog.value.open = false
-    await Promise.all([loadStatus(), loadTasks()])
-  } catch (e) { toast.error(errMsg(e)) }
-  finally { rebinding.value = false }
+async function onManualDone() {
+  await Promise.all([loadStatus(), loadTasks()])
 }
 
 const metaDialog = ref({ open: false, taskId: 0, data: null })
-
 async function openMetaModal(task) {
   try {
     const { data } = await api.get('/api/media/meta/inspect', { params: { task_id: task.id } })

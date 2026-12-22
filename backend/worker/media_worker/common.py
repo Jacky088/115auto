@@ -283,6 +283,7 @@ def _hints_signature(aid: int) -> tuple:
         (aid,), one=True,
     )
     return (
+        str(getattr(db, "DB_PATH", "") or ""),
         int(subs["c"] if subs else 0), int(subs["m"] if subs else 0),
         int(trs["c"] if trs else 0), int(trs["m"] if trs else 0),
     )

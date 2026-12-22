@@ -1,6 +1,15 @@
 <template>
   <!-- 手动转存 / Web Share Target 接收弹窗 -->
-  <el-dialog v-model="manualDialog.open" title="手动添加转存" width="min(540px, calc(100vw - 36px))" align-center class="pc-dialog">
+  <el-dialog
+    v-model="manualDialog.open"
+    title="手动添加转存"
+    width="min(540px, calc(100vw - 36px))"
+    align-center
+    class="pc-dialog"
+    :close-on-click-modal="!manualDialog.submitting"
+    :close-on-press-escape="!manualDialog.submitting"
+    :show-close="!manualDialog.submitting"
+  >
     <el-form :model="manualDialog" label-width="84px" @submit.prevent>
       <el-form-item label="转存内容" required>
         <el-input v-model="manualDialog.text" type="textarea" :rows="4"
@@ -40,7 +49,7 @@
     </el-form>
     <template #footer>
       <div class="dialog-footer">
-        <el-button @click="manualDialog.open = false">取消</el-button>
+        <el-button :disabled="manualDialog.submitting" @click="manualDialog.open = false">取消</el-button>
         <el-button type="primary" :loading="manualDialog.submitting" @click="submitManualTransfer">
           加入转存队列
         </el-button>
@@ -81,7 +90,15 @@ const onPickManualDir = (path) => {
   manualDialog.target_dir = path
 }
 
+const resetForm = () => {
+  manualDialog.text = ''
+  manualDialog.mode = 'route'
+  manualDialog.category = ''
+  manualDialog.target_dir = ''
+}
+
 const open = (initialText = '') => {
+  resetForm()
   if (initialText) manualDialog.text = initialText
   manualDialog.open = true
 }
@@ -106,12 +123,12 @@ const submitManualTransfer = async () => {
     if (res.queued > 0) {
       saveOk('转存任务已入队', `已添加 ${res.queued} 个任务${res.duplicates ? `，重复跳过 ${res.duplicates} 个` : ''}`)
       manualDialog.open = false
-      manualDialog.text = ''
-      manualDialog.category = ''
+      resetForm()
       emit('submitted')
     } else if (res.duplicates > 0) {
       ElMessage.info(`链接已存在，重复跳过 ${res.duplicates} 个任务`)
       manualDialog.open = false
+      resetForm()
       emit('submitted')
     } else if (res.blocked) {
       alertWarning({ title: '链接已被拦截', message: '该链接命中黑名单规则，无法加入转存队列' })
@@ -134,7 +151,7 @@ defineExpose({ open })
 
 <style scoped>
 .route-opt-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; }
-.route-opt-dir { font-size: var(--fs-caption); color: var(--text-muted); max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
+.route-opt-dir { font-size: var(--fs-caption); color: var(--text-muted); max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .route-opt-dir.skip { color: var(--el-color-warning); }
 .manual-dir-row { display: flex; align-items: center; gap: 8px; width: 100%; }
 .manual-dir-btn { flex: 1; min-width: 0; justify-content: flex-start; }

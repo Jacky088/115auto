@@ -12,17 +12,19 @@
             <span class="trend-pill is-vol">累计 <b>{{ summary.gb }} GB</b></span>
           </div>
         </div>
-        <div class="capsule-toggle">
+        <div class="seg-group" role="group" aria-label="趋势时间范围">
           <button
             type="button"
-            class="capsule-seg"
-            :class="{ 'is-active': range === 7 }"
+            class="seg-btn"
+            :class="{ active: range === 7 }"
+            :aria-pressed="range === 7"
             @click="range = 7"
           >近 7 天</button>
           <button
             type="button"
-            class="capsule-seg"
-            :class="{ 'is-active': range === 30 }"
+            class="seg-btn"
+            :class="{ active: range === 30 }"
+            :aria-pressed="range === 30"
             @click="range = 30"
           >近 30 天</button>
         </div>
@@ -59,13 +61,14 @@ const sliced = computed(() => {
 const summary = computed(() => {
   let success = 0
   let failed = 0
-  let gb = 0
+  let totalBytes = 0
   for (const d of sliced.value) {
     success += Number(d.success || 0)
     failed += Number(d.failed || 0) + Number(d.blocked || 0)
-    gb += Number(d.size_gb || 0)
+    if (d.size_bytes != null) totalBytes += Number(d.size_bytes || 0)
+    else totalBytes += Number(d.size_gb || 0) * (1024 ** 3)
   }
-  return { success, failed, gb: gb.toFixed(2) }
+  return { success, failed, gb: (totalBytes / (1024 ** 3)).toFixed(2) }
 })
 
 const renderChart = () => {
@@ -75,8 +78,12 @@ const renderChart = () => {
   const textCol = dark ? '#9da4b3' : '#64748b'
   const lineCol = dark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.08)'
   const dates = sliced.value.map((d) => d.date)
-  const okData = sliced.value.map((d) => Number(d.success || 0))
   const badData = sliced.value.map((d) => Number(d.failed || 0) + Number(d.blocked || 0))
+  const okData = sliced.value.map((d, i) => ({
+    value: Number(d.success || 0),
+    // 当同日无失败/拦截时才在「转存成功」顶部做圆角，避免堆叠处出现缺口
+    itemStyle: { borderRadius: (badData[i] || 0) > 0 ? [0, 0, 0, 0] : [5, 5, 0, 0] },
+  }))
   const gbData = sliced.value.map((d) => Number(d.size_gb || 0))
 
   chart.setOption({
@@ -124,7 +131,6 @@ const renderChart = () => {
             { offset: 0, color: '#3b82f6' },
             { offset: 1, color: '#256bf5' },
           ]),
-          borderRadius: [5, 5, 0, 0],
         },
         data: okData,
       },
@@ -164,7 +170,14 @@ const renderChart = () => {
   })
 }
 
-watch([sliced], () => renderChart(), { deep: true })
+let lastTrendFp = ''
+const trendFp = (arr) => arr.map((d) => `${d.date}:${d.success}:${d.failed}:${d.blocked}:${d.size_bytes ?? d.size_gb}`).join('|')
+watch(sliced, (arr) => {
+  const fp = trendFp(arr)
+  if (fp === lastTrendFp) return
+  lastTrendFp = fp
+  renderChart()
+})
 
 onMounted(() => {
   renderChart()
@@ -223,27 +236,5 @@ html.dark .trend-pill.is-vol { color: #34d399; background: rgba(16, 185, 129, 0.
 .trend-chart {
   width: 100%;
   height: 220px;
-}
-.capsule-toggle {
-  display: inline-flex;
-  padding: 2px;
-  border-radius: 8px;
-  background: var(--el-fill-color-light);
-  border: 1px solid var(--saas-line);
-}
-.capsule-seg {
-  border: 0;
-  background: transparent;
-  padding: 4px 12px;
-  font-size: var(--fs-caption);
-  border-radius: 6px;
-  cursor: pointer;
-  color: var(--saas-text-sub);
-  transition: all .15s ease;
-}
-.capsule-seg.is-active {
-  background: var(--el-color-primary, #256bf5);
-  color: #ffffff;
-  font-weight: 600;
 }
 </style>

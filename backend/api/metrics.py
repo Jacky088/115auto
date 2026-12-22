@@ -43,7 +43,10 @@ def _transfer_counts() -> dict:
 
 def _oldest_queued_wait() -> tuple[float | None, int | None]:
     row = db.query(
-        "SELECT MIN(created_at) m FROM transfers WHERE status='queued'", one=True)
+        "SELECT MIN(created_at) m FROM transfers"
+        " WHERE status='queued' AND account_id IN (SELECT id FROM accounts WHERE enabled=1)",
+        one=True,
+    )
     oldest = row["m"] if row else None
     if oldest is None:
         return None, None

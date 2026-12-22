@@ -416,11 +416,11 @@ def set_worker_task(task: asyncio.Task | None):
 
 
 def is_worker_stalled(threshold_seconds: float = 600.0) -> bool:
-    """判断转存工作器是否失联卡死：已启动且超过阈值无心跳且未处于计划休眠、独占挂起或转存活跃中。"""
+    """判断转存工作器是否失联卡死：已启动且超过阈值无心跳且未处于计划休眠、任意工作区独占挂起或转存活跃中。"""
     now = time.time()
     if now < _worker_sleeping_until:
         return False
-    if transfer_gate.is_transfer_active() or transfer_gate.is_exclusive_busy():
+    if transfer_gate.any_transfer_active() or transfer_gate.any_exclusive_busy():
         return False
     if _worker_heartbeat_at <= 0.0:
         return False
@@ -443,8 +443,9 @@ def restart_worker_task() -> asyncio.Task:
 
 async def queue_worker():
     logstream.info("transfer", "转存工作器启动（等待「开始运行」）")
-    consecutive_fails = 0
-    consecutive_success = 0
+    consecutive_fails_by_acc: dict[int, int] = {}
+    consecutive_success_by_acc: dict[int, int] = {}
+    fail_pause_until: dict[int, float] = {}
     schedule_logged = False
     pause_logged = False
     stopped_logged = False
@@ -572,6 +573,17 @@ async def queue_worker():
             job = claimed
             job_aid = int(job.get("account_id") or 1)
 
+            pause_rem = fail_pause_until.get(job_aid, 0.0) - time.time()
+            if pause_rem > 0:
+                await asyncio.to_thread(
+                    db.execute,
+                    "UPDATE transfers SET status='queued', error=?, next_retry_at=?"
+                    " WHERE id=? AND status='running'",
+                    (f"连续失败熔断冷却中（剩余 {int(pause_rem)} 秒）", fail_pause_until[job_aid], job["id"]),
+                )
+                await asyncio.sleep(2 if len(aids) > 1 else min(60, max(5, pause_rem)))
+                continue
+
             # cookie 检查（不消耗重试次数：长时间失效不应把排队任务打成 failed）
             st = await pan.run_pan_thread(pan.check_login, account_id=job_aid)
             if not st.get("ok"):
@@ -584,7 +596,11 @@ async def queue_worker():
                     " WHERE id=? AND status='running'",
                     (err[:500], time.time() + 60, job["id"]),
                 )
-                logstream.warn("transfer", f"{err_prefix}（账户 #{job_aid}），任务 #{job['id']} 暂缓 60 秒（不计入重试次数）")
+                logstream.warn(
+                    "transfer",
+                    f"{err_prefix}（账户 #{job_aid}），任务 #{job['id']} 暂缓 60 秒（不计入重试次数）",
+                    account_id=job_aid,
+                )
                 await asyncio.sleep(2 if len(aids) > 1 else 60)
                 continue
 
@@ -594,23 +610,28 @@ async def queue_worker():
             transfer_gate.mark_transfer_active(True, account_id=job_aid)
             try:
                 await pan.run_pan_thread(_process_one, job)
-                consecutive_fails = 0
-                consecutive_success += 1
+                consecutive_fails_by_acc[job_aid] = 0
+                consecutive_success_by_acc[job_aid] = consecutive_success_by_acc.get(job_aid, 0) + 1
 
-                # 拟人化连存小憩机制
-                def _batch_rest_cfg():
-                    en = bool(db.get_setting("batch_rest_enabled", True))
-                    cnt = max(1, int(float(db.get_setting("batch_rest_count", 3) or 3)))
-                    min_m = max(1, int(float(db.get_setting("batch_rest_min_min", 2) or 2)))
-                    max_m = max(min_m, int(float(db.get_setting("batch_rest_max_min", 5) or 5)))
+                # 拟人化连存小憩机制（按工作区独立计数）
+                def _batch_rest_cfg(aid=job_aid):
+                    with pan_mgr.account_scope(aid):
+                        en = bool(db.get_setting("batch_rest_enabled", True))
+                        cnt = max(1, int(float(db.get_setting("batch_rest_count", 3) or 3)))
+                        min_m = max(1, int(float(db.get_setting("batch_rest_min_min", 2) or 2)))
+                        max_m = max(min_m, int(float(db.get_setting("batch_rest_max_min", 5) or 5)))
                     return en, cnt, min_m, max_m
 
                 rest_on, rest_count, min_m, max_m = await asyncio.to_thread(_batch_rest_cfg)
                 if rest_on:
-                    if consecutive_success >= rest_count:
-                        consecutive_success = 0
+                    if consecutive_success_by_acc[job_aid] >= rest_count:
+                        consecutive_success_by_acc[job_aid] = 0
                         rest_sec = random.randint(min_m * 60, max_m * 60)
-                        logstream.info("transfer", f"☕ 已连续完成 {rest_count} 笔转存，触发拟人化小憩（休息 {rest_sec // 60} 分 {rest_sec % 60} 秒后继续）...")
+                        logstream.info(
+                            "transfer",
+                            f"☕ 已连续完成 {rest_count} 笔转存，触发拟人化小憩（休息 {rest_sec // 60} 分 {rest_sec % 60} 秒后继续）...",
+                            account_id=job_aid,
+                        )
                         mark_worker_sleeping(rest_sec)
                         await asyncio.sleep(rest_sec)
                         mark_worker_alive()
@@ -622,31 +643,39 @@ async def queue_worker():
                     " AND status='running'",
                     (job["attempts"] + 1, str(e)[:500], job["id"]),
                 )
-                logstream.error("transfer", f"任务永久失败: {str(e)}")
+                logstream.error("transfer", f"任务永久失败: {str(e)}", account_id=job_aid)
                 pan.note_115_error(str(e), account_id=job_aid)
-                await run_ext_thread(
-                    jobs.notify_failure, job.get("kind", "share"),
-                    classifier.headline(job.get("title", "")) or job.get("title", ""),
-                    job.get("category", ""), job.get("channel", ""),
-                    str(e), retry_info="💡 该链接无法被 115 处理，不会自动重试")
-                consecutive_fails = 0  # 任务自身问题不计入熔断
+                with pan_mgr.account_scope(job_aid):
+                    headline = classifier.headline(job.get("title", "")) or job.get("title", "")
+                    # 失败通知与日志归属任务所属工作区（避免 [工作区名] 前缀丢失与日志落到 account_id=0）
+                    await run_ext_thread(
+                        jobs.notify_failure, job.get("kind", "share"),
+                        headline,
+                        job.get("category", ""), job.get("channel", ""),
+                        str(e), retry_info="💡 该链接无法被 115 处理，不会自动重试")
+                consecutive_fails_by_acc[job_aid] = 0  # 任务自身问题不计入熔断
             except Exception as e:
-                consecutive_fails += 1
-                consecutive_success = 0
+                fails = consecutive_fails_by_acc.get(job_aid, 0) + 1
+                consecutive_fails_by_acc[job_aid] = fails
+                consecutive_success_by_acc[job_aid] = 0
                 pan.note_115_error(str(e), account_id=job_aid)
-                await asyncio.to_thread(_fail, job, str(e))
-                if consecutive_fails >= 5:
-                    logstream.error("transfer", "连续失败 5 次，暂停转存 30 分钟")
-                    mark_worker_sleeping(1800)
-                    await asyncio.sleep(1800)
-                    mark_worker_alive()
-                    consecutive_fails = 0
+                with pan_mgr.account_scope(job_aid):
+                    await asyncio.to_thread(_fail, job, str(e))
+                if fails >= 5:
+                    logstream.error("transfer", "连续失败 5 次，本工作区暂停转存 30 分钟", account_id=job_aid)
+                    fail_pause_until[job_aid] = time.time() + 1800
+                    consecutive_fails_by_acc[job_aid] = 0
+                    if len(aids) <= 1:
+                        mark_worker_sleeping(1800)
+                        await asyncio.sleep(1800)
+                        mark_worker_alive()
             finally:
                 transfer_gate.mark_transfer_active(False, account_id=job_aid)
                 hb.cancel()
                 mark_worker_alive()
 
-            wait_sec = await asyncio.to_thread(_interval)
+            with pan_mgr.account_scope(job_aid):
+                wait_sec = await asyncio.to_thread(_interval, job_aid)
             mark_worker_sleeping(wait_sec)
             await asyncio.sleep(wait_sec)
             mark_worker_alive()

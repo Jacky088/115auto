@@ -34,6 +34,7 @@ from .backup import (
     backup_payload,
     ensure_restore_idle_guard,
     export_db_snapshot,
+    invalidate_runtime_caches_after_restore,
     is_runtime_setting_key,
     parse_backup_bytes,
     restore_db_snapshot,
@@ -94,4 +95,5 @@ __all__ = [
     "_collect_conn_counts",
     "export_db_snapshot",
     "restore_db_snapshot",
+    "invalidate_runtime_caches_after_restore",
 ]

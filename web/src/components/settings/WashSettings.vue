@@ -22,7 +22,7 @@
           <el-option label="1080p 及以上" value="1080p" />
           <el-option label="2160p (4K)" value="2160p" />
         </el-select>
-        <span class="tip">明确识别为低于该画质的分享直接跳过；订阅页可为单个订阅单独设置（优先于此处）</span>
+        <div class="tip-box mt8" style="width: 100%">明确识别为低于该画质的分享直接跳过；订阅页可为单个订阅单独设置（优先于此处）</div>
       </el-form-item>
       <el-form-item label="洗版升级">
         <div class="switch-row">

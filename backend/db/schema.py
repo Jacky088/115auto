@@ -164,6 +164,7 @@ CREATE TABLE IF NOT EXISTS auto_move_rules(
     media_type TEXT NOT NULL DEFAULT 'auto',   -- auto | movie | tv：movie 规则跳过带集数标识文件
     category TEXT NOT NULL DEFAULT '',         -- 限定转存分类（空=不限）：按转存记录分类认领文件，解同名剧跨库冲突
     dir_match INTEGER NOT NULL DEFAULT 0,      -- 1=按父目录名匹配（云下载目录专用，仅任务子目录参与）
+    allow_english INTEGER NOT NULL DEFAULT 0,  -- 1=允许纯英文目录与文件参与匹配
     enabled INTEGER NOT NULL DEFAULT 1,
     created_at REAL NOT NULL,
     last_run_at REAL,
@@ -426,6 +427,7 @@ DEFAULT_SETTINGS = {
     "auto_move_season_folder": True,  # 季目录分流：若剧集目录下存在对应季文件夹（如 Season 1/第一季），自动归入
     "auto_move_fuzzy_t2s": True,      # 简繁互通：标题匹配时自动兼容繁体与简体
     "auto_move_dedup_by_episode": True,  # 按季集防重：同剧目标已有同季同集视频时跳过，防止不同命名重复归档
+    "auto_move_dir_match_root_files": False,  # 云下载目录模式下根部散落单文件是否回落按文件名匹配
     # ---- 整理刮削（独立四模块，默认全部关闭，开启后不影响既有规则即可使用）----
     "media_organize_enabled": False,         # 目录整理功能总开关（关闭后手动与自动均不可执行）
     "media_scrape_enabled": False,           # 媒体刮削功能总开关（关闭后手动与自动均不可执行）

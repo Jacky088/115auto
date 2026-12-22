@@ -6,9 +6,11 @@
         <el-icon><Timer /></el-icon>
         <span>定时计划调度</span>
       </div>
-      <span class="schedule-risk-badge" title="受系统设置防风控定时计划保护">
-        <el-icon><Lock /></el-icon> 受防风控时段保护
-      </span>
+      <el-tooltip content="受系统设置防风控定时计划保护" placement="top" effect="dark">
+        <span class="schedule-risk-badge">
+          <el-icon><Lock /></el-icon> 受防风控时段保护
+        </span>
+      </el-tooltip>
     </div>
 
     <div class="tip-box is-neutral" style="margin-bottom: 10px">
@@ -24,10 +26,11 @@
             : '当前为【每天固定时间点】：在每天设定的指定整点准时排队扫描并归档'"
           placement="top"
         >
-          <div class="capsule-toggle">
+          <div class="capsule-toggle" role="group" aria-label="调度方式">
             <button
               type="button"
               class="capsule-seg"
+              :aria-pressed="settings.auto_move_schedule_type === 'interval'"
               :class="{ 'is-active': settings.auto_move_schedule_type === 'interval' }"
               @click="emit('change-schedule-type', 'interval')"
             >
@@ -37,6 +40,7 @@
             <button
               type="button"
               class="capsule-seg"
+              :aria-pressed="settings.auto_move_schedule_type === 'fixed_times'"
               :class="{ 'is-active': settings.auto_move_schedule_type === 'fixed_times' }"
               @click="emit('change-schedule-type', 'fixed_times')"
             >
@@ -95,7 +99,7 @@
             placeholder="选择时间点"
             style="width: 140px"
           />
-          <el-button type="primary" plain :disabled="!localTime" @click="emit('add-time', localTime)">
+          <el-button type="primary" plain :disabled="!localTime" @click="onAddTime">
             <el-icon><Plus /></el-icon>
             <span>添加时段</span>
           </el-button>
@@ -107,7 +111,7 @@
     <div v-if="nextRuns && nextRuns.length" class="prediction-box">
       <div class="prediction-header">
         <el-icon style="color: var(--el-color-primary)"><Calendar /></el-icon>
-        <span>{{ !settings.auto_move_enabled ? '按当前设定（总开关开启后生效）预计时间点：' : (systemRunning ? '接下来 2 天（48 小时）预计开启时间点：' : '定时已开启（点击顶栏「开始运行」后按下列时间点执行）：') }}</span>
+        <span>{{ !settings.auto_move_enabled ? '按当前设定（总开关开启后生效）预计时间点：' : (systemRunning ? '接下来 2 天（48 小时）预计执行时间点：' : '定时已开启（点击顶栏「开始运行」后按下列时间点执行）：') }}</span>
       </div>
       <div class="prediction-tags">
         <el-tag
@@ -135,4 +139,9 @@ defineProps({
 })
 const emit = defineEmits(['change-schedule-type', 'add-time', 'remove-time', 'update-interval'])
 const localTime = ref('')
+const onAddTime = () => {
+  if (!localTime.value) return
+  emit('add-time', localTime.value)
+  localTime.value = ''
+}
 </script>

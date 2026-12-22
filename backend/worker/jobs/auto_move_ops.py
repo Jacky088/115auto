@@ -23,10 +23,27 @@ def _am():
     return auto_move
 
 
+def _is_ascii_digits(v) -> bool:
+    if isinstance(v, bool):
+        return False
+    s = str(v or "").strip()
+    return bool(s) and s.isascii() and s.isdigit()
+
+
+def _is_missing_dir_err(err_msg: str) -> bool:
+    low = str(err_msg or "").lower()
+    return any(k in low for k in ("不存在", "not found", "目录已被删除", "父目录"))
+
+
 async def preview_auto_move(rule_ids: list[int] | None = None, ctx=None, account_id: int | None = None) -> dict:
     """整理前预览（dry_run）：按当前工作区的启用规则扫描源目录，返回「将会移动哪些文件」的计划。"""
     am = _am()
     aid = pan_mgr.resolve_account_id(account_id)
+    with pan_mgr.account_scope(aid):
+        return await _preview_auto_move_inner(am, aid, rule_ids=rule_ids, ctx=ctx)
+
+
+async def _preview_auto_move_inner(am, aid: int, rule_ids: list[int] | None = None, ctx=None) -> dict:
 
     def _preflight():
         return (str(db.get_setting("running", False)).lower() == "true",
@@ -37,10 +54,13 @@ async def preview_auto_move(rule_ids: list[int] | None = None, ctx=None, account
         return {"ok": False, "msg": "系统处于停止状态，请先在顶栏点击「开始运行」后再预览"}
     if not am_enabled:
         return {"ok": False, "msg": "当前工作区的定时自动归档分流功能未开启，请先打开功能总开关"}
+    cool = pan.risk_cooldown_remaining(aid)
+    if cool > 0:
+        return {"ok": False, "msg": f"当前处于 115 风控冷却期（剩余约 {int(cool)} 秒），请稍后再预览"}
     if transfer_gate.is_exclusive_busy(account_id=aid):
         return {"ok": False, "msg": f"当前有互斥任务（{transfer_gate.get_active_mode_label(account_id=aid)}）执行中，请待结束后再预览"}
 
-    lock = am._get_auto_move_lock()
+    lock = am._get_auto_move_lock(aid)
     if lock.locked():
         return {"ok": False, "msg": "整理任务正在执行中，请稍后再预览"}
 
@@ -49,7 +69,7 @@ async def preview_auto_move(rule_ids: list[int] | None = None, ctx=None, account
             db.query, "SELECT * FROM auto_move_rules WHERE account_id=? AND enabled=1 ORDER BY id ASC", (aid,))]
         rules = list(all_enabled_rules)
         if rule_ids:
-            want = {int(x) for x in rule_ids if str(x).isdigit()}
+            want = {int(x) for x in rule_ids if _is_ascii_digits(x)}
             rules = [r for r in rules if r["id"] in want]
         if not rules:
             return {"ok": True, "total_planned": 0, "rules": []}
@@ -80,22 +100,37 @@ async def preview_auto_move(rule_ids: list[int] | None = None, ctx=None, account
             em = rm if rm in ("library", "exact") else global_mode
             if em == "library" and r.get("target_dir", "").strip():
                 lib_targets.append(r["target_dir"].strip())
+        lib_targets = [norm_move_dir(t) for t in lib_targets]
         lib_targets = list(dict.fromkeys(lib_targets))  # 同一总库被多条规则指向只算一个
         ambiguous_kws: set[str] = set()
-        if len(lib_targets) >= 2:
-            ambiguous_kws = await pan.run_pan_thread(
-                pan.collect_library_keyword_conflicts, lib_targets, fuzzy_t2s, scan_cache, False)
-
+        truncated = False
         out_rules: list[dict] = []
         total_planned = 0
         risk_aborted = False
-        truncated = False
+        seen_planned_ids: set[str] = set()
+        any_allow_en = any(
+            bool(r.get("allow_english"))
+            for r in all_enabled_rules
+            if (r.get("mode") if r.get("mode") in ("library", "exact") else global_mode) == "library"
+        )
+        if len(lib_targets) >= 2:
+            if ctx is not None:
+                if not await asyncio.to_thread(ctx.can_continue) or not ctx.begin_dir():
+                    truncated = True
+            if not truncated:
+                ambiguous_kws = await pan.run_pan_thread(
+                    pan.collect_library_keyword_conflicts, lib_targets, fuzzy_t2s, scan_cache, False, any_allow_en)
 
         for r in rules:
+            if truncated:
+                break
             if ctx is not None:
-                if not ctx.can_continue() or not ctx.begin_dir():
+                if not await asyncio.to_thread(ctx.can_continue) or not ctx.begin_dir():
                     truncated = True
                     break
+            if transfer_gate.is_cancel_requested():
+                truncated = True
+                break
             s_dir = r.get("source_dir", "").strip()
             t_dir = r.get("target_dir", "").strip()
             rule_mode = r.get("mode") or "default"
@@ -107,12 +142,13 @@ async def preview_auto_move(rule_ids: list[int] | None = None, ctx=None, account
             if rule_cat or exclude_cats:
                 src_key = norm_move_dir(s_dir)
                 if src_key not in cat_maps:
-                    cat_maps[src_key] = build_transfer_category_context(aid, s_dir)
+                    cat_maps[src_key] = await asyncio.to_thread(build_transfer_category_context, aid, s_dir)
                 cat_map, folder_map = cat_maps[src_key]
             entry = {"rule_id": r["id"], "source_dir": s_dir, "target_dir": t_dir,
                      "mode": effective_mode, "keyword": kw, "rule_category": rule_cat,
                      "planned": [], "skip_ep": 0, "skip_ep_samples": [],
                      "skip_movie": 0, "skip_ambiguous": 0, "skip_ambiguous_samples": [],
+                     "skip_junk": 0, "skip_dedup": 0,
                      "skip_category": 0, "skip_category_samples": [], "error": ""}
 
             ok_root, root_msg = scan_index.validate_scan_root(s_dir)
@@ -126,7 +162,7 @@ async def preview_auto_move(rule_ids: list[int] | None = None, ctx=None, account
                 entry["error"] = "目标文件夹名为空，无法提取匹配关键词"
                 out_rules.append(entry)
                 continue
-            if r.get("dir_match") and s_dir not in cd_dirs:
+            if r.get("dir_match") and norm_move_dir(s_dir) not in cd_dirs:
                 entry["error"] = (f"源目录 {s_dir} 不是当前配置的云下载目录"
                                   f"（{'、'.join(cd_dirs) or '未配置'}），云下载模式未生效")
                 out_rules.append(entry)
@@ -154,7 +190,16 @@ async def preview_auto_move(rule_ids: list[int] | None = None, ctx=None, account
                     dir_match_root_files=dir_match_root_files,
                 )
                 if isinstance(plan, dict):
-                    entry["planned"] = plan.get("items", [])
+                    raw_planned = plan.get("items", [])
+                    dedup_planned = []
+                    for it in raw_planned:
+                        fid = str(it.get("id") or "")
+                        if fid and fid in seen_planned_ids:
+                            continue
+                        if fid:
+                            seen_planned_ids.add(fid)
+                        dedup_planned.append(it)
+                    entry["planned"] = dedup_planned
                     entry["skip_ep"] = int(plan.get("skip_ep") or 0)
                     entry["skip_ep_samples"] = list(plan.get("skip_ep_samples") or [])
                     entry["skip_movie"] = int(plan.get("skip_movie") or 0)
@@ -199,23 +244,32 @@ async def preview_auto_move(rule_ids: list[int] | None = None, ctx=None, account
 
 
 def _undo_auto_move_sync(records: list[dict]) -> dict:
-    """同步撤销整理账本记录：把文件从账本目标目录移回源目录（经 pan_call 串行节流）。"""
+    """同步撤销整理账本记录：把文件从账本目标目录按目标 CID 批量移回源目录（经 pan_call 串行节流）。"""
     undone = 0
     failed = 0
     skipped: list[dict] = []
+    risk_aborted = False
 
     def _dir_ids(cid: int) -> set[str] | None:
         try:
             return {str(e["id"]) for e in pan.list_entries(cid, limit=10000)}
-        except Exception:
+        except Exception as e:
+            if pan._hits_risk_keyword(str(e).lower()):
+                raise
             return None
 
     dest_cache: dict[int, set[str] | None] = {}
     src_cache: dict[int, set[str] | None] = {}
+    # 按目标目录 CID 分组批量移回，降低 API 调用频次与风控风险
+    pending_by_dest: dict[int, list[tuple[dict, int, str, int]]] = {}
 
     for rec in records:
+        if transfer_gate.is_cancel_requested(check_running=False):
+            skipped.append({"name": str(rec.get("orig_name") or ""), "reason": "收到安全取消信号"})
+            continue
         fid = str(rec["file_id"] or "")
         name = str(rec["orig_name"] or "")
+        acc_id = int(rec.get("account_id") or 1)
         try:
             dest_cid = int(str(rec.get("dest_cid") or 0) or 0)
             from_cid = int(str(rec.get("parent_cid") or 0) or 0)
@@ -225,19 +279,27 @@ def _undo_auto_move_sync(records: list[dict]) -> dict:
 
             if dest_cid not in dest_cache:
                 dest_cache[dest_cid] = _dir_ids(dest_cid)
-            in_dest = dest_cache[dest_cid] is not None and fid in dest_cache[dest_cid]
+            if dest_cache[dest_cid] is None:
+                failed += 1
+                logstream.warn("auto_move", f"撤销记录 #{rec['id']}({name}) 失败：目标目录列举失败（网络或风控异常）")
+                continue
+            in_dest = fid in dest_cache[dest_cid]
 
             if not in_dest:
                 if from_cid > 0:
                     if from_cid not in src_cache:
                         src_cache[from_cid] = _dir_ids(from_cid)
-                    if src_cache[from_cid] is not None and fid in src_cache[from_cid]:
-                        db.execute("UPDATE organized_records SET undone=1, undo_note=? WHERE id=?",
-                                   ("文件已在原位置", rec["id"]))
+                    if src_cache[from_cid] is None:
+                        failed += 1
+                        logstream.warn("auto_move", f"撤销记录 #{rec['id']}({name}) 失败：源目录列举失败（网络或风控异常）")
+                        continue
+                    if fid in src_cache[from_cid]:
+                        db.execute("UPDATE organized_records SET undone=1, undo_note=? WHERE id=? AND account_id=?",
+                                   ("文件已在原位置", rec["id"], acc_id))
                         undone += 1
                         continue
-                db.execute("UPDATE organized_records SET undo_note=? WHERE id=? AND undone=0",
-                           ("位置已变化（文件已不在记录的目标目录），请人工核对", rec["id"]))
+                db.execute("UPDATE organized_records SET undo_note=? WHERE id=? AND account_id=? AND undone=0",
+                           ("位置已变化（文件已不在记录的目标目录），请人工核对", rec["id"], acc_id))
                 skipped.append({"name": name, "reason": "位置已变化，请人工核对"})
                 continue
 
@@ -245,30 +307,69 @@ def _undo_auto_move_sync(records: list[dict]) -> dict:
             if target_from_cid <= 0 or target_from_cid == dest_cid:
                 target_from_cid = pan.mkdirs(orig_path) if orig_path else 0
             if target_from_cid <= 0 or target_from_cid == dest_cid:
-                db.execute("UPDATE organized_records SET undo_note=? WHERE id=? AND undone=0",
-                           ("源目录不可用，无法移回，请人工核对", rec["id"]))
+                db.execute("UPDATE organized_records SET undo_note=? WHERE id=? AND account_id=? AND undone=0",
+                           ("源目录不可用，无法移回，请人工核对", rec["id"], acc_id))
                 skipped.append({"name": name, "reason": "源目录不可用"})
                 continue
 
-            try:
-                pan.move_entries([fid], target_from_cid)
-            except Exception:
-                if not orig_path:
-                    raise
-                rebuilt = pan.mkdirs(orig_path)
-                if not rebuilt or rebuilt == dest_cid:
-                    raise
-                pan.move_entries([fid], rebuilt)
-                target_from_cid = rebuilt
-            db.execute("UPDATE organized_records SET undone=1, undo_note='' WHERE id=?", (rec["id"],))
-            undone += 1
-            if dest_cache.get(dest_cid) is not None:
-                dest_cache[dest_cid].discard(fid)
-            time.sleep(0.6 * pan.pace_factor())
+            pending_by_dest.setdefault(target_from_cid, []).append((rec, dest_cid, orig_path, acc_id))
         except Exception as e:
             failed += 1
             logstream.warn("auto_move", f"撤销记录 #{rec['id']}({name}) 失败: {e}")
-    return {"undone": undone, "failed": failed, "skipped": skipped}
+            if pan._hits_risk_keyword(str(e).lower()):
+                risk_aborted = True
+                logstream.error("auto_move", f"⚠️ 撤销过程检测到 115 风控信号，立即停止后续操作: {e}")
+                break
+
+    if not risk_aborted:
+        for target_from_cid, batch_all in pending_by_dest.items():
+            if risk_aborted:
+                break
+            for i in range(0, len(batch_all), 30):
+                if transfer_gate.is_cancel_requested(check_running=False):
+                    skipped.append({"name": "", "reason": "收到安全取消信号"})
+                    break
+                chunk = batch_all[i:i + 30]
+                fids = [str(r["file_id"]) for r, _dc, _op, _aid in chunk]
+                try:
+                    pan.move_entries(fids, target_from_cid)
+                    for r, dc, _op, acc_id in chunk:
+                        db.execute("UPDATE organized_records SET undone=1, undo_note='' WHERE id=? AND account_id=?",
+                                   (r["id"], acc_id))
+                        if dest_cache.get(dc) is not None:
+                            dest_cache[dc].discard(str(r["file_id"]))
+                    undone += len(chunk)
+                    time.sleep(0.6 * pan.pace_factor())
+                except Exception as e:
+                    err_str = str(e)
+                    if pan._hits_risk_keyword(err_str.lower()):
+                        failed += len(chunk)
+                        risk_aborted = True
+                        logstream.error("auto_move", f"⚠️ 撤销移动检测到 115 风控信号，立即停止: {err_str}")
+                        break
+                    # 仅在明确提示父目录不存在时才尝试重建原路径并单条重试，避免网络/限流放大 3 倍请求
+                    if _is_missing_dir_err(err_str):
+                        for r, dc, op, acc_id in chunk:
+                            try:
+                                rebuilt = pan.mkdirs(op) if op else 0
+                                if not rebuilt or rebuilt == dc:
+                                    raise RuntimeError("无法重建源目录")
+                                pan.move_entries([str(r["file_id"])], rebuilt)
+                                db.execute("UPDATE organized_records SET undone=1, undo_note='' WHERE id=? AND account_id=?",
+                                           (r["id"], acc_id))
+                                if dest_cache.get(dc) is not None:
+                                    dest_cache[dc].discard(str(r["file_id"]))
+                                undone += 1
+                            except Exception as e2:
+                                failed += 1
+                                logstream.warn("auto_move", f"撤销记录 #{r['id']}({r.get('orig_name')}) 失败: {e2}")
+                                if pan._hits_risk_keyword(str(e2).lower()):
+                                    risk_aborted = True
+                                    break
+                    else:
+                        failed += len(chunk)
+                        logstream.warn("auto_move", f"批量撤销移动到目录 {target_from_cid} 失败（{len(chunk)} 项）: {err_str}")
+    return {"undone": undone, "failed": failed, "skipped": skipped, "risk_aborted": risk_aborted}
 
 
 async def undo_auto_move_records(record_id: int = 0, batch_id: str = "",
@@ -277,12 +378,15 @@ async def undo_auto_move_records(record_id: int = 0, batch_id: str = "",
     am = _am()
     from ...pan115 import manager as pan_mgr
     aid = pan_mgr.resolve_account_id(None)
+    cool = pan.risk_cooldown_remaining(aid)
+    if cool > 0:
+        return {"ok": False, "msg": f"当前处于 115 风控冷却期（剩余约 {int(cool)} 秒），请稍后再撤销"}
     if transfer_gate.is_exclusive_busy(account_id=aid):
         return {"ok": False, "msg": f"当前有互斥任务（{transfer_gate.get_active_mode_label(account_id=aid)}）执行中，请待结束后再撤销"}
     if not record_id and not batch_id:
         return {"ok": False, "msg": "请指定要撤销的记录或批次"}
 
-    lock = am._get_auto_move_lock()
+    lock = am._get_auto_move_lock(aid)
     if lock.locked():
         return {"ok": False, "msg": "定时整理或撤销操作正在执行中，请稍后再试"}
 
@@ -291,6 +395,9 @@ async def undo_auto_move_records(record_id: int = 0, batch_id: str = "",
         if not ok:
             return {"ok": False, "msg": busy_msg or "当前有互斥任务执行中，请待结束后再撤销"}
         try:
+            drained = await transfer_gate.prepare_and_drain_transfers(mode="auto_move", account_id=aid)
+            if drained is False or transfer_gate.is_cancel_requested(check_running=False):
+                return {"ok": False, "msg": "排队等待期间已取消"}
             if record_id:
                 rows = [dict(r) for r in await asyncio.to_thread(
                     db.query, "SELECT * FROM organized_records WHERE account_id=? AND id=? AND action='auto_move' AND undone=0",
@@ -303,14 +410,20 @@ async def undo_auto_move_records(record_id: int = 0, batch_id: str = "",
                 return {"ok": False, "msg": "没有可撤销的记录（可能已撤销或不存在）"}
 
             involved = {int(r["task_id"] or 0) for r in rows if r["task_id"]}
-            stop_ids = [int(x) for x in (stop_rule_ids or []) if str(x).isdigit() and int(x) in involved]
+            stop_ids = [int(x) for x in (stop_rule_ids or []) if _is_ascii_digits(x) and int(x) in involved]
 
             with pan_mgr.account_scope(aid):
                 res = await pan.run_pan_thread(_undo_auto_move_sync, rows)
 
             def _disable_rules_sync() -> list[int]:
                 out: list[int] = []
-                if res["undone"] > 0 and stop_ids:
+                # 仅在未因取消信号中断、且确有撤销或位置已变化跳过时才停用规则
+                non_cancel_skips = [
+                    s for s in (res.get("skipped") or [])
+                    if "安全取消" not in str(s.get("reason") if isinstance(s, dict) else s)
+                ]
+                cancel_hit = len(non_cancel_skips) != len(res.get("skipped") or [])
+                if not cancel_hit and (res["undone"] > 0 or non_cancel_skips) and stop_ids:
                     for rid in stop_ids:
                         db.execute("UPDATE auto_move_rules SET enabled=0 WHERE id=? AND account_id=?", (rid, aid))
                         out.append(rid)
@@ -338,5 +451,5 @@ async def undo_auto_move_records(record_id: int = 0, batch_id: str = "",
                     "failed": res["failed"], "skipped": res["skipped"],
                     "disabled_rules": disabled_rules}
         finally:
-            transfer_gate.clear_cancel()
-            transfer_gate.resume_all()
+            transfer_gate.clear_cancel(account_id=aid)
+            transfer_gate.resume_all(account_id=aid)

@@ -1,20 +1,29 @@
 <template>
   <!-- 撤销确认弹窗：说明「再移走」后果，可选停用涉及规则 -->
-  <el-dialog v-model="undoDialog.visible" title="撤销分流" width="min(480px, calc(100vw - 36px))" align-center>
+  <el-dialog
+    v-model="undoDialog.visible"
+    title="撤销分流"
+    width="min(480px, calc(100vw - 36px))"
+    align-center
+    :close-on-click-modal="!undoDialog.loading"
+    :close-on-press-escape="!undoDialog.loading"
+    :show-close="!undoDialog.loading"
+  >
     <p style="margin: 0 0 8px">
       将撤销 <b>{{ undoDialog.label }}</b>，文件会被移回分流前的源目录。
     </p>
-    <el-alert type="warning" :closable="false" show-icon style="margin-bottom: 10px"
-              title="规则未停用时，下次定时分流会再次移走该文件" />
+    <div class="tip-box is-warn mb12">
+      ⚠️ 规则未停用时，下次定时分流会再次移走该文件
+    </div>
     <div class="feature-switch-pill" :class="{ 'is-active': undoDialog.stopRules }">
       <div class="feature-meta">
         <span class="feature-name">同时停用涉及的分流规则</span>
         <span class="feature-hint">{{ undoDialog.ruleLabels || '无' }}</span>
       </div>
-      <el-switch v-model="undoDialog.stopRules" />
+      <el-switch v-model="undoDialog.stopRules" :disabled="undoDialog.loading || !undoDialog.stopRuleIds.length" />
     </div>
     <template #footer>
-      <el-button @click="undoDialog.visible = false">取消</el-button>
+      <el-button :disabled="undoDialog.loading" @click="undoDialog.visible = false">取消</el-button>
       <el-button type="danger" :loading="undoDialog.loading" @click="doUndo">撤销并移回</el-button>
     </template>
   </el-dialog>
@@ -31,7 +40,6 @@ const undoDialog = reactive({
   visible: false, loading: false, label: '', ruleLabels: '',
   record_id: 0, batch_id: '', stopRules: false,
   stopRuleIds: [],
-  batchSize: 0,
 })
 
 const openOne = (row) => {

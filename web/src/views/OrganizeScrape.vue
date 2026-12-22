@@ -1,8 +1,20 @@
 <template>
   <div class="media-page" v-loading="pageLoading">
-    <!-- 顶部系统运行状态联动警告 -->
+    <!-- 顶部状态加载失败或系统运行状态联动警告 -->
     <el-alert
-      v-if="!status.running"
+      v-if="statusLoadError"
+      type="error"
+      show-icon
+      :closable="false"
+      class="mb16"
+      :title="`媒体中心状态加载失败：${statusLoadError}`"
+    >
+      <template #default>
+        <el-button size="small" type="danger" plain class="mt8" @click="loadStatus">重新加载状态</el-button>
+      </template>
+    </el-alert>
+    <el-alert
+      v-else-if="statusLoaded && !status.running"
       type="warning"
       show-icon
       :closable="false"
@@ -89,7 +101,7 @@
 
 <script setup>
 import { computed, onMounted, onUnmounted, provide, ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { api, errMsg, toast } from '../api'
 import { confirmAction } from '../composables/confirmDialog'
 import { usePolling } from '../composables/usePolling'
@@ -105,7 +117,8 @@ import MediaSettingsTab from '../components/media/MediaSettingsTab.vue'
 import MediaRuleDialog from '../components/media/MediaRuleDialog.vue'
 
 const route = useRoute()
-const activeTab = usePersistedTab('media', ['organize', 'scrape', 'strm', 'dedupe', 'settings'], 'organize', route)
+const router = useRouter()
+const activeTab = usePersistedTab('media', ['organize', 'scrape', 'strm', 'dedupe', 'settings'], 'organize', route, router)
 const pageLoading = ref(true)
 
 const organizeTabRef = ref(null)
@@ -145,6 +158,8 @@ const status = ref({
 
 const rules = ref([])
 const stopping = ref(false)
+const statusLoaded = ref(false)
+const statusLoadError = ref('')
 
 const organizeRules = computed(() => rules.value.filter(r => !!r.organize_enabled))
 const scrapeRules = computed(() => rules.value.filter(r => !!r.scrape_enabled))
@@ -200,7 +215,13 @@ async function loadStatus() {
   try {
     const { data } = await api.get('/api/media/status')
     status.value = data
-  } catch {}
+    statusLoaded.value = true
+    statusLoadError.value = ''
+  } catch (e) {
+    if (!statusLoaded.value) {
+      statusLoadError.value = errMsg(e)
+    }
+  }
 }
 
 async function loadRules() {
@@ -284,6 +305,7 @@ provide('mediaCtx', {
   openScrapeRuleDialog,
   toggleRuleEnabled,
   delRule,
+  clearPreviewCache: () => organizeTabRef.value?.clearPreviewCache?.(),
   fmtSizeMb,
   tmdbUrl,
   switchTab: (tab) => { activeTab.value = tab; onTabChange(tab) },
@@ -315,27 +337,34 @@ function onTabChange(tab) {
 
 let prevPollMode = 'none'
 let prevScrapePending = 0
+let prevScrapeSig = ''
 const mediaPoll = usePolling(async () => {
   await loadStatus()
   const mode = status.value.gate.active_mode
-  const curPending = Number(status.value.counts?.running || 0) + Number(status.value.counts?.queued || 0)
+  const cnt = status.value.counts || {}
+  const curPending = Number(cnt.running || 0) + Number(cnt.queued || 0)
+  const curScrapeSig = `${cnt.need_confirm || 0}:${cnt.staged || 0}:${cnt.failed || 0}:${cnt.done || 0}`
+  const scrapeCountsChanged = prevScrapeSig !== '' && curScrapeSig !== prevScrapeSig
   const finishedOrganize = prevPollMode === 'organize' && mode !== 'organize'
-  const finishedScrape = (prevPollMode === 'scrape' && mode !== 'scrape') || (prevScrapePending > 0 && curPending === 0)
+  const finishedScrape = (prevPollMode === 'scrape' && mode !== 'scrape')
+    || (prevScrapePending > 0 && curPending === 0)
+    || scrapeCountsChanged
   const finishedStrm = prevPollMode === 'strm' && mode !== 'strm'
   const finishedDedupe = prevPollMode === 'dedupe' && mode !== 'dedupe'
 
-  if (activeTab.value === 'organize' && (mode === 'organize' || finishedOrganize || !organizeTabRef.value?.hasRecords())) {
+  if (activeTab.value === 'organize' && (mode === 'organize' || finishedOrganize || !organizeTabRef.value?.hasLoadedRecords?.())) {
     await organizeTabRef.value?.loadRecords()
   } else if (activeTab.value === 'scrape' && (mode === 'scrape' || curPending > 0 || finishedScrape)) {
     await scrapeTabRef.value?.loadTasks()
-  } else if (activeTab.value === 'strm' && (mode === 'strm' || finishedStrm || !strmTabRef.value?.hasLogs())) {
+  } else if (activeTab.value === 'strm' && (mode === 'strm' || finishedStrm || !strmTabRef.value?.hasLoadedLogs?.())) {
     await strmTabRef.value?.loadLogs()
-  } else if (activeTab.value === 'dedupe' && (mode === 'dedupe' || finishedDedupe || !dedupeTabRef.value?.hasRecords())) {
+  } else if (activeTab.value === 'dedupe' && (mode === 'dedupe' || finishedDedupe || !dedupeTabRef.value?.hasLoadedRecords?.())) {
     await dedupeTabRef.value?.loadDedupeRecords()
   }
 
   prevPollMode = mode
   prevScrapePending = curPending
+  prevScrapeSig = curScrapeSig
 }, 2500)
 
 onMounted(async () => {

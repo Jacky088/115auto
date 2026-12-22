@@ -427,9 +427,9 @@ def test_sub_progress_notification_includes_details(monkeypatch):
         target="/媒体库/电视剧/通知测试剧", category="电视剧", wash_from=7,
         defer_disable=True)
     msg = sent[-1]
-    assert "🎞 已更新到：S01E05" in msg
-    assert "🏷 订阅：" in msg and "通知测试剧" in msg
-    assert "🗂 分类：电视剧" in msg
-    assert "📂 目标：/媒体库/电视剧/通知测试剧" in msg
+    assert "S01E05" in msg
+    assert "订阅：" in msg and "通知测试剧" in msg
+    assert "分类：电视剧" in msg
+    assert "目标：/媒体库/电视剧/通知测试剧" in msg
     assert "♻️ 洗版升级：旧版 #7" in msg
-    assert "📡 来源：@notifych" in msg
+    assert "@notifych" in msg

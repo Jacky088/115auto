@@ -17,7 +17,7 @@
               type="password"
               autocomplete="new-password"
               show-password
-              placeholder="输入自定义 Token 或点击右侧生成（留空保存即关闭对外 API）"
+              placeholder="输入自定义 Token 或点击右侧生成"
               clearable
             />
             <el-button @click="genToken">生成随机 Token</el-button>
@@ -45,7 +45,8 @@
 import { reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api, errMsg, SECRET_MASK } from '../../api'
-import { confirmAction } from '../../composables/confirmDialog'
+import { alertWarning, confirmAction } from '../../composables/confirmDialog'
+import { copyText } from '../files/clipboardUtils'
 import SecretConfig from '../SecretConfig.vue'
 
 const props = defineProps({
@@ -55,7 +56,7 @@ const props = defineProps({
   },
 })
 
-const emit = defineEmits(['syncF'])
+const emit = defineEmits(['sync-f'])
 
 const af = reactive({ token: '' })
 const disabling = ref(false)
@@ -84,21 +85,25 @@ const genToken = async () => {
 const copyToken = async () => {
   const val = String(af.token || '').trim()
   if (!val) return
-  try {
-    await navigator.clipboard.writeText(val)
-    ElMessage.success('API Token 已复制')
-  } catch {
-    ElMessage.warning('复制失败，请手动复制')
-  }
+  await copyText(val)
 }
 
 const saveToken = async () => {
   const val = String(af.token || '').trim()
+  if (!val) {
+    await alertWarning({
+      title: '请输入 API Token',
+      message: props.f.api_token
+        ? 'API Token 不能为空；如需关闭对外 API，请点击下方的「关闭对外 API」按钮。'
+        : '请先输入自定义 Token 或点击「生成随机 Token」后再保存。',
+    })
+    throw new Error('invalid')
+  }
   try {
     await api.put('/api/settings', { api_token: val })
-    emit('syncF', { api_token: val ? SECRET_MASK : '' })
+    emit('sync-f', { api_token: SECRET_MASK })
     af.token = ''
-    ElMessage.success(val ? 'API Token 已保存（不回显）' : '已关闭对外 API')
+    ElMessage.success('API Token 已保存（不回显）')
   } catch (e) {
     ElMessage.error(errMsg(e))
     throw e
@@ -115,7 +120,7 @@ const disableApi = async () => {
   disabling.value = true
   try {
     await api.put('/api/settings', { api_token: '' })
-    emit('syncF', { api_token: '' })
+    emit('sync-f', { api_token: '' })
     af.token = ''
     ElMessage.success('已关闭对外 API')
   } catch (e) {

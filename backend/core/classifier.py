@@ -557,11 +557,12 @@ def test_text(text: str, channel: str | None = None, account_id: int | None = No
     offline_cnt = sum(1 for l in links if l.get("kind", "share") == "offline")
     target_kind = "offline" if "offline" in kinds else ("share" if kinds else "")
     if not category:
-        act = "" if unclassified_action == "skip" else str(unclassified_action)
+        is_skip = not unclassified_action or str(unclassified_action).strip().lower() == "skip"
+        act = "" if is_skip else str(unclassified_action)
         share_target = offline_target = act
-        share_skipped = offline_skipped = unclassified_action == "skip"
+        share_skipped = offline_skipped = is_skip
         share_skip_reason = offline_skip_reason = (
-            "未分类，且「未分类动作」设为跳过" if unclassified_action == "skip" else "")
+            "未分类，且「未分类动作」设为跳过" if is_skip else "")
     else:
         share_target = resolve_target(category, kind="share", account_id=aid)
         offline_target = resolve_target(category, kind="offline", account_id=aid)
@@ -598,7 +599,7 @@ def test_text(text: str, channel: str | None = None, account_id: int | None = No
     matched_subs = [s["keyword"] for s in subscribe.match_all(text, account_id=aid) if s.get("keyword")]
     sub_only = bool(db.get_setting("subscription_only", False))
     if ch:
-        ch_row = db.query("SELECT sub_only FROM channels WHERE account_id=? AND name=?", (aid, ch), one=True)
+        ch_row = db.query("SELECT sub_only FROM channels WHERE account_id=? AND name=? COLLATE NOCASE", (aid, ch), one=True)
         if ch_row and ch_row["sub_only"] is not None:
             sub_only = bool(int(ch_row["sub_only"]))
     sub_only_skipped = bool(sub_only and not matched_subs)

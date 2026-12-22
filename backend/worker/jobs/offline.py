@@ -155,7 +155,10 @@ async def offline_check_loop():
     while True:
         try:
             subs = [dict(r) for r in await asyncio.to_thread(
-                db.query, "SELECT * FROM transfers WHERE status='submitted'")]
+                db.query,
+                "SELECT t.* FROM transfers t JOIN accounts a ON a.id=t.account_id"
+                " WHERE t.status='submitted' AND a.enabled=1",
+            )]
             if not subs:
                 await asyncio.sleep(60)
                 continue
@@ -416,4 +419,4 @@ def _finish_offline(job, ok: bool, name: str = "", reason: str = "", size: int =
         logstream.error("transfer", f"❌ 云下载任务失败: {job['title'][:60]} — {reason}")
         _jobs().notify_failure("offline", job["title"], job.get("category", ""),
                        job.get("channel", ""), reason,
-                       retry_info="💡 该任务已提交 115 云下载但未成功，请检查链接有效性后重新添加")
+                       retry_info="请检查链接有效性后重新添加")

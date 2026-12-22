@@ -124,7 +124,7 @@
 html.dark .settings-page .settings-form .el-form-item__content > .tip:not(.tip-inline),
 html.dark .settings-page .settings-form .tip[style*="100%"],
 html.dark .settings-page .range-tip,
-html.dark .settings-page .row-hint,
+html.dark .settings-page .range-row > .row-hint,
 html.dark .settings-page .channel-desc,
 html.dark .settings-page .bundle-core-guarantee,
 html.dark .settings-page .tip-box {
@@ -299,11 +299,6 @@ html.dark .settings-page .tip-box--warn {
   100% { box-shadow: 0 0 0 0 rgba(37, 107, 245, 0); }
 }
 
-.settings-page .tab-pane-highlight {
-  animation: settingsHighlightFlash 1.6s ease-out;
-  border-radius: 12px;
-}
-
 .settings-page .tip {
   color: var(--saas-text-sub);
   font-size: var(--fs-caption);
@@ -373,6 +368,17 @@ html.dark .settings-page .tip-box--warn {
 .settings-page .dir-pick-row .dir-btn {
   flex: 1;
   min-width: 0;
+  max-width: 100%;
+}
+
+.settings-page .dir-pick-row .dir-btn > span {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .settings-page .ub-inline {
@@ -408,29 +414,6 @@ html.dark .settings-page .tip-box--warn {
 
 .settings-page .range-row > .meta-empty-tip {
   margin-left: 0;
-}
-
-/* 复选框组改为纵向等距排列，长选项不再横向挤成锯齿 */
-.settings-page .settings-form .el-checkbox-group {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
-}
-
-.settings-page .settings-form .el-checkbox {
-  margin-right: 0;
-  height: auto;
-  align-items: flex-start;
-}
-
-.settings-page .settings-form .el-checkbox__input {
-  margin-top: 1px;
-}
-
-.settings-page .settings-form .el-checkbox__label {
-  line-height: 1.55;
-  white-space: normal;
 }
 
 /* 行内操作组固定靠右，与只读信息分离 */
@@ -488,42 +471,5 @@ html.dark .settings-page .tip-box--warn {
   }
   .settings-page .input-btn-row .el-input {
     flex: 1 1 160px;
-  }
-}
-
-/* 底部浮动保存条：仅在存在未保存修改时出现，不遮挡表单操作 */
-.save-dock {
-  position: fixed;
-  left: 50%;
-  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
-  transform: translateX(-50%);
-  z-index: 2000;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  max-width: calc(100vw - 32px);
-  box-sizing: border-box;
-  padding: 8px 10px 8px 16px;
-  border-radius: var(--r-pill);
-  background: var(--glass-bg-strong);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
-  border: 1px solid var(--glass-border);
-  box-shadow: var(--glass-shadow-lg);
-}
-
-.dock-hint {
-  font-size: var(--fs-caption);
-  color: var(--text-muted);
-  white-space: nowrap;
-}
-
-@media (max-width: 420px) {
-  .save-dock {
-    gap: 0;
-    padding: 8px;
-  }
-  .dock-hint {
-    display: none;
   }
 }

@@ -71,7 +71,7 @@
     </el-table>
 
     <div class="btn-row end" style="margin-top: 14px">
-      <span v-if="dirty" class="tip-text">修改需点击「保存映射」后生效</span>
+      <span v-if="dirty" style="font-size: var(--fs-caption); color: var(--el-color-warning)">修改需点击「保存映射」后生效</span>
       <el-button :disabled="!dirty" :loading="saving" @click="load">取消更改</el-button>
       <el-button type="primary" :disabled="!dirty || saving" :loading="saving" @click="save">保存映射</el-button>
     </div>
@@ -83,6 +83,7 @@ import { nextTick, onMounted, ref, watch } from 'vue'
 import { InfoFilled } from '@element-plus/icons-vue'
 import { api, errMsg, saveOk } from '../../api'
 import { alertWarning, confirmAction } from '../../composables/confirmDialog'
+import { useUnsavedGuard } from '../../composables/unsavedGuard'
 
 defineProps({
   categories: { type: Array, default: () => [] },
@@ -206,5 +207,6 @@ const resetDefault = async () => {
   }
 }
 
+useUnsavedGuard(dirty)
 onMounted(load)
 </script>

@@ -43,10 +43,13 @@ async def _fetch_before(client: httpx.AsyncClient, name: str, before: int) -> li
     return await asyncio.to_thread(_parse_page, resp.text)
 
 
-def _daily_backfill_budget() -> int:
-    """每轮补漏的消息处理上限：与每日转存限额挂钩（限额的 2 倍，最低 40）。"""
+def _daily_backfill_budget(account_id: int | None = None) -> int:
+    """每轮补漏的消息处理上限：与对应工作区每日转存限额挂钩（限额的 2 倍，最低 40）。"""
     try:
-        limit = max(1, int(db.get_setting("daily_limit", 50)))
+        if account_id is not None:
+            limit = max(1, int(db.get_account_setting(account_id, "daily_limit", 50) or 50))
+        else:
+            limit = max(1, int(db.get_setting("daily_limit", 50)))
     except Exception:
         limit = 50
     return max(40, limit * 2)
@@ -67,8 +70,9 @@ async def backfill_channel(client: httpx.AsyncClient, ch: dict, newest_min_id: i
     未补完时不会推进 last_message_id，下一轮从 _backfill_state 记录的游标继续。
     """
     name = ch["name"]
+    ch_aid = int(ch.get("account_id") or 1)
     until_id = int(ch["last_message_id"])
-    budget = await asyncio.to_thread(_daily_backfill_budget)
+    budget = await asyncio.to_thread(_daily_backfill_budget, ch_aid)
     processed = 0
 
     state = _backfill_state.get(ch["id"])
@@ -76,20 +80,24 @@ async def backfill_channel(client: httpx.AsyncClient, ch: dict, newest_min_id: i
         # 继续上一轮未补完的缺口（游标指向下一处未处理的右边界，且上方已全部处理）
         before = int(state["before"])
         hi = int(state.get("hi", newest_min_id))
+        empty_pages = int(state.get("empty_pages", 0))
         logstream.info("backfill", f"[{name}] 继续补漏缺口（{until_id + 1} ~ {before - 1}），"
-                                   f"本轮预算 {budget} 条")
+                                   f"本轮预算 {budget} 条", account_id=ch_aid)
     else:
         before = int(newest_min_id)
         hi = int(newest_min_id)
+        empty_pages = 0
         if before <= until_id:
             _backfill_state.pop(ch["id"], None)  # 无缺口：清掉可能残留的续补状态
             return True
-        _backfill_state[ch["id"]] = {"until_id": until_id, "before": before, "hi": hi}
+        _backfill_state[ch["id"]] = {"until_id": until_id, "before": before, "hi": hi, "empty_pages": 0}
         logstream.info("backfill", f"[{name}] 检测到消息缺口（{until_id + 1} ~ {hi - 1}），"
-                                   f"开始按页回溯（本轮预算 {budget} 条）")
+                                   f"开始按页回溯（本轮预算 {budget} 条）", account_id=ch_aid)
 
-    def remember(before_cursor: int):
-        _backfill_state[ch["id"]] = {"until_id": until_id, "before": int(before_cursor), "hi": hi}
+    def remember(before_cursor: int, empty_cnt: int = 0):
+        _backfill_state[ch["id"]] = {
+            "until_id": until_id, "before": int(before_cursor), "hi": hi, "empty_pages": int(empty_cnt),
+        }
 
     async def finish_complete() -> bool:
         """缺口全部覆盖：接缝推进到缺口右端（hi-1）。"""
@@ -102,32 +110,29 @@ async def backfill_channel(client: httpx.AsyncClient, ch: dict, newest_min_id: i
             )
             ch["last_message_id"] = marker
         _backfill_state.pop(ch["id"], None)
-        logstream.info("backfill", f"[{name}] 缺口补漏完成，本轮共处理 {processed} 条")
+        logstream.info("backfill", f"[{name}] 缺口补漏完成，本轮共处理 {processed} 条", account_id=ch_aid)
         return True
 
     def partial(cursor: int) -> bool:
         remaining = max(cursor - until_id - 1, 0)
         logstream.info("backfill", f"[{name}] 本轮预算用完，已补 {processed} 条，"
-                                   f"剩余约 {remaining} 条下一轮继续（接缝保持 {until_id}）")
+                                   f"剩余约 {remaining} 条下一轮继续（接缝保持 {until_id}）", account_id=ch_aid)
         return False
 
     # 从测试注入的采集器（存在时记录每次翻页的 ID 范围，便于测试与调试）
     import sys
     page_log = getattr(sys.modules[__name__], "_page_log", None)
 
-    empty_pages = 0  # 连续空页计数：区分「已到频道最早消息」与「t.me 解析失效/风控空壳页」
+    # empty_pages 已从 _backfill_state 恢复，跨轮次累计连续空页数（避免局部变量永远只到 1）
     while True:
         msgs = await _fetch_before(client, name, before)
         if not msgs:
-            # 真正翻到频道头时应连续拿到空页；单次空页可能是解析失效或风控返回空壳页，
-            # 此时推进接缝会把真实缺口永久标记为已补完。连续 2 次空页才判完成，
-            # 期间保留缺口，下一轮补漏会重试（fail-safe：宁可多翻一轮也不静默丢历史）
             empty_pages += 1
             if empty_pages >= 2:
                 return await finish_complete()  # 已到频道最早消息，缺口范围内再没有可补的消息
             logstream.warn("backfill", f"[{name}] 翻页返回空（第 {empty_pages} 次），"
-                                       f"保留缺口下一轮复核（防止 t.me 解析失效被误判为已补完）")
-            remember(before)
+                                       f"保留缺口下一轮复核（防止 t.me 解析失效被误判为已补完）", account_id=ch_aid)
+            remember(before, empty_pages)
             return False
         empty_pages = 0
         ids = [m["id"] for m in msgs]
@@ -140,11 +145,10 @@ async def backfill_channel(client: httpx.AsyncClient, ch: dict, newest_min_id: i
         if page_log is not None:
             page_log.append((min(ids), max(ids)))
 
-        # 只处理缺口范围内的（从旧到新）；已入过库的（上次截断点之后重复拉到的）不重复计数
-        in_range = sorted([m for m in msgs if until_id < m["id"] < before], key=lambda m: m["id"])
+        # 按 ID 降序处理（从新到旧）：预算在页内耗尽时 remember(m["id"]+1) 可确保 <=m["id"] 全部在下轮继续拉取，绝不丢同页消息
+        in_range = sorted([m for m in msgs if until_id < m["id"] < before], key=lambda m: m["id"], reverse=True)
         for m in in_range:
             if processed >= budget:
-                # 预算在页中间用完：把游标停在第一条未处理消息上，下一轮从这里继续
                 remember(m["id"] + 1)
                 return partial(m["id"] + 1)
             exists = await asyncio.to_thread(
@@ -164,7 +168,12 @@ async def backfill_channel(client: httpx.AsyncClient, ch: dict, newest_min_id: i
                     else:
                         await asyncio.to_thread(_remember_message, name, m, account_id=int(ch.get("account_id") or 1))
                 except Exception as e:
-                    logstream.error("backfill", f"[{name}] 补漏消息 {m['id']} 处理失败（本轮跳过，不标记已处理）: {e}")
+                    logstream.error(
+                        "backfill",
+                        f"[{name}] 补漏消息 {m['id']} 处理失败（本轮跳过，未标记已处理；"
+                        f"若本轮缺口推进完成将不再自动回溯）: {e}",
+                        account_id=ch_aid,
+                    )
             else:
                 await asyncio.to_thread(_remember_message, name, m, account_id=int(ch.get("account_id") or 1))
             processed += 1

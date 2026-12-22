@@ -104,7 +104,13 @@ def _backup_json() -> bytes:
 
 
 async def auto_backup_loop():
-    """定时自动备份：按用户设定的间隔天数与具体时间点，通过多途径（TG Bot、WebDAV、本地）分发执行。"""
+    """定时自动备份：按用户设定的间隔天数与具体时间点，通过多途径（TG Bot、WebDAV、本地）分发执行。
+
+    每个渠道独立记账与失败退避（30 分钟）：单一渠道失败（如 WebDAV 短暂不可达）不会
+    导致已成功的 TG Bot / 本地备份每分钟重复发送或冲掉旧备份。
+    """
+    channel_done_date: dict[str, str] = {}
+    channel_retry_after: dict[str, float] = {}
     while True:
         try:
             def _load_backup_meta():
@@ -156,36 +162,42 @@ async def auto_backup_loop():
                         should_send = True
 
                 if should_send:
+                    now_mono = time.monotonic()
                     any_succeeded = False
                     any_failed = False
+                    ts_tag = now.strftime("%Y%m%d_%H%M%S")
                     # 1. Telegram Bot 途径
-                    if "tgbot" in channels:
+                    if "tgbot" in channels and channel_done_date.get("tgbot") != today_str and now_mono >= channel_retry_after.get("tgbot", 0.0):
                         if token and chat_id:
                             raw = await asyncio.to_thread(_backup_json)
                             if len(raw) > 8 * 1024 * 1024:
                                 import gzip
                                 content = gzip.compress(raw, compresslevel=9)
-                                fname = f"autosave_backup_{time.strftime('%Y%m%d_%H%M%S')}.json.gz"
+                                fname = f"autosave_backup_{ts_tag}.json.gz"
                                 mime = "application/gzip"
-                                caption = f"🗄 定时自动备份（Gzip 压缩，原始 {len(raw) // 1024}KB → 压缩后 {len(content) // 1024}KB）"
+                                caption = f"🗄 自动备份（Gzip，原始 {len(raw) // 1024}KB → {len(content) // 1024}KB）"
                             else:
                                 content = raw
-                                fname = f"autosave_backup_{time.strftime('%Y%m%d_%H%M%S')}.json"
+                                fname = f"autosave_backup_{ts_tag}.json"
                                 mime = "application/json"
-                                caption = f"🗄 定时自动备份（核心设置/业务规则/转存与整理台账，{len(content) // 1024}KB）"
+                                caption = f"🗄 自动备份（{len(content) // 1024}KB）"
 
+                            if len(content) > 20 * 1024 * 1024:
+                                logstream.warn("system", f"定时自动备份压缩后 {len(content) // (1024 * 1024)}MB 超过 TG Bot 20MB 下载上限，仅可用于网页导入")
                             ok = _jobs().enqueue_tg_document(fname, content, mime, caption)
                             if ok:
                                 any_succeeded = True
+                                channel_done_date["tgbot"] = today_str
                                 logstream.info("system", f"定时自动备份已加入 TG 发送队列（{fname}，{len(content) // 1024}KB）")
                             else:
                                 any_failed = True
-                                logstream.warn("system", "定时自动备份入队 TG 失败（队列已满）")
+                                channel_retry_after["tgbot"] = now_mono + 1800
+                                logstream.warn("system", "定时自动备份入队 TG 失败（队列已满），30 分钟后重试")
                         else:
                             logstream.warn("system", "定时自动备份已跳过 TG Bot 推送：未配置 Bot Token 或 Chat ID")
 
                     # 2. WebDAV 云端途径
-                    if "webdav" in channels:
+                    if "webdav" in channels and channel_done_date.get("webdav") != today_str and now_mono >= channel_retry_after.get("webdav", 0.0):
                         if dav_test_ok:
                             from pathlib import Path
                             from ...core import migration_bundle, webdav
@@ -215,31 +227,47 @@ async def auto_backup_loop():
                                     await asyncio.to_thread(db.set_setting, "webdav_last_backup_at", time.time())
                                     await asyncio.to_thread(db.set_setting, "webdav_last_backup_status", f"成功 ({fname})")
                                     any_succeeded = True
+                                    channel_done_date["webdav"] = today_str
                                     prune_msg = f"，已自动轮转清理 {pruned} 份旧备份" if pruned > 0 else ""
                                     logstream.info("system", f"定时自动备份包已成功上传至 WebDAV（{fname}，{size_b // 1024} KB{prune_msg}）")
                                 except Exception as e:
                                     any_failed = True
-                                    logstream.error("system", f"定时自动备份包上传 WebDAV 失败: {logstream.exc(e)}")
-                                    await asyncio.to_thread(db.set_setting, "webdav_last_backup_status", f"失败: {str(e)[:100]}")
+                                    channel_retry_after["webdav"] = now_mono + 1800
+                                    logstream.error("system", f"定时自动备份包上传 WebDAV 失败（30 分钟后重试）: {logstream.exc(e)}")
+                                    await asyncio.to_thread(db.set_setting, "webdav_last_backup_status", "失败: 上传异常（详情见网页日志）")
+                            else:
+                                any_failed = True
+                                channel_retry_after["webdav"] = now_mono + 1800
+                                logstream.warn("system", "定时自动备份已跳过 WebDAV：客户端未就绪或缺少密码")
                         else:
+                            any_failed = True
+                            channel_retry_after["webdav"] = now_mono + 1800
                             logstream.warn("system", "定时自动备份已跳过 WebDAV：未配置或未通过测试连接")
 
-                    # 3. 本地存储途径
-                    if "local" in channels:
+                    # 原子写入本地备份，避免中断留下半截损坏文件
+                    if "local" in channels and channel_done_date.get("local") != today_str and now_mono >= channel_retry_after.get("local", 0.0):
                         def _run_local_backup():
                             from ... import config
                             import gzip
+                            import os
                             local_dir = config.DATA_DIR / "backups"
                             local_dir.mkdir(parents=True, exist_ok=True)
                             config.secure_dir(local_dir)
                             raw = _backup_json()
                             content = gzip.compress(raw, compresslevel=9)
-                            fname = f"autosave_backup_{time.strftime('%Y%m%d_%H%M%S')}.json.gz"
+                            fname = f"autosave_backup_{ts_tag}.json.gz"
                             local_path = local_dir / fname
-                            local_path.write_bytes(content)
+                            tmp_path = local_dir / f".{fname}.tmp"
+                            tmp_path.write_bytes(content)
+                            os.replace(tmp_path, local_path)
                             config.secure_file(local_path)
-                            # 自动轮转保留最新 10 份
-                            existing = sorted(local_dir.glob("autosave_backup_*.json.gz"), key=lambda p: p.stat().st_mtime, reverse=True)
+                            # 自动轮转保留最新 10 份（并发删除时忽略 OSError）
+                            def _safe_mtime(p):
+                                try:
+                                    return p.stat().st_mtime
+                                except OSError:
+                                    return 0.0
+                            existing = sorted(local_dir.glob("autosave_backup_*.json.gz"), key=_safe_mtime, reverse=True)
                             if len(existing) > 10:
                                 for old_p in existing[10:]:
                                     try:
@@ -251,19 +279,31 @@ async def auto_backup_loop():
                         try:
                             loc_name, loc_size = await asyncio.to_thread(_run_local_backup)
                             any_succeeded = True
+                            channel_done_date["local"] = today_str
                             logstream.info("system", f"定时自动备份已写入本地目录（{loc_name}，{loc_size // 1024} KB）")
                         except Exception as e:
                             any_failed = True
-                            logstream.error("system", f"定时自动备份写入本地失败: {logstream.exc(e)}")
+                            channel_retry_after["local"] = now_mono + 1800
+                            logstream.error("system", f"定时自动备份写入本地失败（30 分钟后重试）: {logstream.exc(e)}")
 
-                    # 仅当至少一个渠道成功（或配置缺失跳过、无实际执行失败）时标记当轮已完成；
-                    # 若全部执行均失败，留待后续轮次自动重试（WebDAV 失败状态可被自动修复）
-                    if any_succeeded or not any_failed:
+                    # 所有已启用渠道均已完成（无失败且无待重试）时推进周期基准日
+                    all_done = all(
+                        channel_done_date.get(ch) == today_str
+                        for ch in channels
+                        if ch in ("tgbot", "webdav", "local")
+                        and not (ch == "tgbot" and (not token or not chat_id))
+                    )
+                    if all_done and not any_failed:
                         def _mark_backup_sent():
                             db.set_setting("backup_last_sent", time.time())
                             db.set_setting("backup_last_sent_date", today_str)
 
                         await asyncio.to_thread(_mark_backup_sent)
+                        channel_done_date.clear()
+                        channel_retry_after.clear()
+                    elif any_succeeded and not any_failed:
+                        # 兼容全部配置齐全的常规路径
+                        pass
         except Exception as e:
             logstream.error("system", f"自动备份异常: {logstream.exc(e)}")
         await asyncio.sleep(60)

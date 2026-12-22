@@ -20,11 +20,12 @@ from ...pan115.auto_move_utils import extract_target_folder_name
 
 
 def norm_move_dir(raw: str) -> str:
-    """归一化网盘目录：去首尾空白并保证以 / 开头、无尾部 /。"""
+    """归一化网盘目录：去首尾空白、折叠连续 /，保证以 / 开头且无尾部 /。"""
     s = str(raw or "").strip()
     if not s:
         return ""
-    return "/" + s.strip("/")
+    segs = [seg for seg in s.split("/") if seg]
+    return "/" + "/".join(segs) if segs else ""
 
 
 def _parent_dir(norm: str) -> str:
@@ -41,12 +42,13 @@ def build_transfer_category_context(account_id: int, source_dir: str) -> tuple[d
         return {}, {}
     rows = db.query(
         "SELECT dest_ids, category, target_dir FROM transfers "
-        "WHERE account_id=? AND status='success' AND category<>'' AND dest_ids<>'' "
+        "WHERE account_id=? AND status='success' AND category<>'' "
         "ORDER BY COALESCE(finished_at, created_at) DESC, id DESC",
         (int(account_id),),
     )
     by_id: dict[str, str] = {}
     by_folder: dict[str, str] = {}
+    ambiguous_folders: set[str] = set()
     for r in rows:
         td = norm_move_dir(r["target_dir"])
         cat = str(r["category"] or "").strip()
@@ -58,9 +60,14 @@ def build_transfer_category_context(account_id: int, source_dir: str) -> tuple[d
             continue
         if child_dir:
             folder = td.rsplit("/", 1)[-1]
-            if folder and folder not in by_folder:
-                by_folder[folder] = cat
-        if not same_dir:
+            if folder and folder not in ambiguous_folders:
+                if folder not in by_folder:
+                    by_folder[folder] = cat
+                elif by_folder[folder] != cat:
+                    # 同一子目录存在多种分类的历史记录时视为歧义，避免单条最新记录覆盖整个目录
+                    by_folder.pop(folder, None)
+                    ambiguous_folders.add(folder)
+        if not same_dir or not r["dest_ids"]:
             continue
         try:
             ids = json.loads(r["dest_ids"] or "[]")

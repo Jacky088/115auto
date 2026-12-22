@@ -1,4 +1,5 @@
 """消息处理管道：去重 → 黑名单 → 提取链接 → 分类 → 订阅过滤 → 生成转存任务入队。"""
+import re
 import sqlite3
 import time
 
@@ -14,7 +15,8 @@ def process_message(channel: str, message_id: int, text: str,
                     bypass: bool = False, increment: bool = False,
                     priority: int = 0, anchor: dict | None = None,
                     force_category: str = "", force_target: str = "",
-                    account_id: int | None = None) -> dict:
+                    account_id: int | None = None,
+                    skip_msg_dedup: bool = False) -> dict:
     """处理一条 TG 消息，返回处理摘要（供测试与调试）。"""
     aid = _pan_mgr.resolve_account_id(account_id)
     tok = _pan_mgr.current_account_id.set(aid)
@@ -23,6 +25,7 @@ def process_message(channel: str, message_id: int, text: str,
             aid, channel, message_id, text,
             bypass=bypass, increment=increment, priority=priority,
             anchor=anchor, force_category=force_category, force_target=force_target,
+            skip_msg_dedup=skip_msg_dedup,
         )
     finally:
         _pan_mgr.current_account_id.reset(tok)
@@ -40,16 +43,17 @@ def _process_message_for_account(
     anchor: dict | None = None,
     force_category: str = "",
     force_target: str = "",
+    skip_msg_dedup: bool = False,
 ) -> dict:
     result = {"account_id": aid, "channel": channel, "message_id": message_id, "links": 0, "queued": 0,
               "duplicates": 0, "blocked": False, "skipped": 0}
 
-    # 1. 消息去重（按 account_id 隔离）
+    # 1. 消息去重（按 account_id 隔离；向前补全显式重放历史帖时传 skip_msg_dedup=True）
     cur = db.execute(
         "INSERT OR IGNORE INTO messages(account_id,channel,message_id,text,processed_at) VALUES(?,?,?,?,?)",
         (aid, channel, message_id, (text or "")[:2000], time.time()),
     )
-    if cur == 0:
+    if cur == 0 and not skip_msg_dedup:
         result["duplicate"] = True
         return result
 
@@ -103,8 +107,10 @@ def _process_message_for_account(
         category, matched = classifier.classify(text or "", account_id=aid, channel=channel)
     display_title = classifier.headline(text or "") or (text or "")[:300]
 
-    sub_hits = subscribe.match_all(f"{display_title}\n{text or ''}", account_id=aid)
-    ch_row = db.query("SELECT sub_only FROM channels WHERE account_id=? AND name=?", (aid, channel), one=True)
+    # 匹配订阅时剥离 URL 与常见磁力/hash 串，避免随机分享码撞上短英文/数字关键词
+    match_text = re.sub(r"https?://\S+|t\.me/\S+|magnet:\?\S+|ed2k://\S+", " ", f"{display_title}\n{text or ''}", flags=re.I)
+    sub_hits = subscribe.match_all(match_text, account_id=aid)
+    ch_row = db.query("SELECT sub_only FROM channels WHERE account_id=? AND name=? COLLATE NOCASE", (aid, channel), one=True)
     sub_only = bool(ch_row["sub_only"]) if ch_row else subscribe.subscription_only()
     if sub_only and not sub_hits and anchor is None and not bypass:
         key = f"_sub_skip_logged_{aid}_{channel}"
@@ -237,10 +243,10 @@ def _process_message_for_account(
             elif q_sub_id and q_ep_key and q_info["score"] > 0:
                 old = db.query(
                     "SELECT id, status, quality_score, quality_tag FROM transfers"
-                    " WHERE sub_id=? AND episode_key=? AND kind='share'"
+                    " WHERE account_id=? AND sub_id=? AND episode_key=? AND kind='share'"
                     " AND status IN ('queued','running','submitted','success')"
                     " AND quality_score>0 ORDER BY quality_score DESC, id DESC LIMIT 1",
-                    (q_sub_id, q_ep_key), one=True)
+                    (aid, q_sub_id, q_ep_key), one=True)
                 if old:
                     old_tag = f"#{old['id']} {old['quality_tag'] or str(old['quality_score']) + ' 分'}"
                     if old["quality_score"] >= q_info["score"]:
@@ -253,10 +259,10 @@ def _process_message_for_account(
                     elif old["status"] in ("queued", "running", "submitted"):
                         succ = db.query(
                             "SELECT id, quality_score, quality_tag FROM transfers"
-                            " WHERE sub_id=? AND episode_key=? AND kind='share'"
+                            " WHERE account_id=? AND sub_id=? AND episode_key=? AND kind='share'"
                             " AND status='success' AND quality_score>0"
                             " ORDER BY quality_score DESC, id DESC LIMIT 1",
-                            (q_sub_id, q_ep_key), one=True)
+                            (aid, q_sub_id, q_ep_key), one=True)
                         if not wash_on:
                             if old["status"] in ("running", "submitted"):
                                 skip_reason = (f"已有在途较低画质版本（{old_tag}），"
@@ -345,10 +351,22 @@ def _process_message_for_account(
                              category=first_queued.get("category", ""),
                              wash_from=int(first_queued.get("wash_from") or 0),
                              defer_disable=True)
+        # 若命中的电影订阅遇到的是「历史已转存成功」的重复分享，直接在入队阶段同步自动停用
+        if not result["queued"] and result["duplicates"]:
+            for sub in sub_hits:
+                if str(sub.get("kind") or "") != "movie":
+                    continue
+                if any(
+                    db.query(
+                        "SELECT 1 FROM transfers WHERE account_id=? AND share_code=? AND status='success' LIMIT 1",
+                        (aid, lk["share_code"]), one=True)
+                    for lk in links if lk.get("kind", "share") == "share"
+                ):
+                    subscribe.disable_movie_on_success(sub["id"], account_id=aid)
 
     # 统计口径：仅计入真实处理过的消息（入队或含链接的跳过），重复消息不重复计数
     if result["queued"] or result["links"]:
-        db.execute("UPDATE channels SET msg_count=msg_count+1 WHERE account_id=? AND name=?", (aid, channel))
+        db.execute("UPDATE channels SET msg_count=msg_count+1 WHERE account_id=? AND name=? COLLATE NOCASE", (aid, channel))
     return result
 
 
@@ -386,19 +404,22 @@ def _record_sub_progress(subs: list[dict], title: str, text: str,
         try:
             from ..worker import jobs as _jobs
             first = new_subs[0]
-            lines = ["🎬 追剧更新", "", "📺 " + (title or first.get("keyword", ""))[:80]]
-            if display:
-                lines.append("🎞 已更新到：" + display)
+            head_name = (title or first.get("keyword", ""))[:80]
+            if display and display.lower() not in head_name.lower():
+                head_name += f" → {display}"
+            lines = ["🎬 追剧更新", head_name]
+            ctx = []
             kws = [str(s.get("keyword") or "").strip() for s in new_subs if str(s.get("keyword") or "").strip()]
             if kws:
-                lines.append("🏷 订阅：" + "、".join(kws[:3]) + (" 等" if len(kws) > 3 else ""))
+                ctx.append("订阅：" + "、".join(kws[:3]) + (" 等" if len(kws) > 3 else ""))
             if category:
-                lines.append("🗂 分类：" + category)
+                ctx.append(f"分类：{category}")
+            ctx.append("@" + channel.lstrip("@"))
+            lines.append(" · ".join(ctx))
             if target:
-                lines.append("📂 目标：" + target)
+                lines.append(f"目标：{target}")
             if wash_from:
-                lines.append(f"♻️ 洗版升级：旧版 #{wash_from} 将在成功后移入归档")
-            lines.append("📡 来源：@" + channel.lstrip("@"))
+                lines.append(f"♻️ 洗版升级：旧版 #{wash_from} 成功后移入归档")
             _jobs.notify("\n".join(lines))
         except Exception as e:
             logstream.warn("subscribe", f"追剧更新通知发送失败: {logstream.exc(e)}")

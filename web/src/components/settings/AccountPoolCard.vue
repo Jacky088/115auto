@@ -37,11 +37,11 @@
             <el-tag v-else-if="acc.cookie_ok === true" size="small" type="success">有效</el-tag>
             <el-tag v-else size="small" type="info">待检测</el-tag>
             <el-tag v-if="acc.gate_busy" size="small" type="warning" effect="plain">
-              {{ acc.active_mode === 'organizing' ? '整理中' : '转存中' }}
+              {{ activeModeLabel(acc.active_mode) }}
             </el-tag>
           </div>
           <div class="pool-item-meta">
-            <span>115 账号：{{ acc.pan_name || (acc.cookie_ok === true ? '已登录' : acc.cookie_ok === false ? '未绑定 · 需切换到此工作区后登录' : '待检测 · 切换后自动检测') }}</span>
+            <span>115 账号：{{ acc.pan_name ? `${acc.pan_name}${acc.cookie_ok === false ? '（已失效）' : ''}` : (acc.cookie_ok === true ? '已登录' : acc.cookie_ok === false ? '未绑定 · 需切换到此工作区后登录' : '待检测 · 切换后自动检测') }}</span>
             <span v-if="acc.space_total > 0">
               容量：{{ fmtSize(acc.space_used) }} / {{ fmtSize(acc.space_total) }}
             </span>
@@ -57,7 +57,8 @@
             <el-switch
               :model-value="acc.enabled"
               size="small"
-              :loading="busyId === acc.id"
+              :loading="isBusy(acc.id)"
+              :disabled="isBusy(acc.id)"
               @change="(val) => toggleEnabled(acc, val)"
             />
           </div>
@@ -66,6 +67,7 @@
             size="small"
             type="primary"
             plain
+            :disabled="isBusy(acc.id)"
             @click="onSwitch(acc)"
           >
             {{ acc.cookie_ok === true ? '切换' : '切换并登录' }}
@@ -74,18 +76,20 @@
             v-if="!acc.is_default"
             size="small"
             plain
-            :loading="busyId === acc.id"
+            :loading="isBusy(acc.id)"
+            :disabled="isBusy(acc.id)"
             @click="onSetDefault(acc)"
           >
             设为默认
           </el-button>
-          <el-button size="small" plain @click="openRename(acc)">重命名</el-button>
+          <el-button size="small" plain :disabled="isBusy(acc.id)" @click="openRename(acc)">重命名</el-button>
           <el-button
             v-if="accounts.length > 1"
             size="small"
             type="danger"
             plain
-            :loading="busyId === acc.id"
+            :loading="isBusy(acc.id)"
+            :disabled="isBusy(acc.id)"
             @click="onDelete(acc)"
           >
             删除
@@ -95,7 +99,7 @@
     </div>
 
     <!-- 新建工作区弹窗 -->
-    <el-dialog v-model="addVisible" title="新建工作区" width="480px" destroy-on-close>
+    <el-dialog v-model="addVisible" title="新建工作区" :width="'min(480px, calc(100vw - 36px))'" align-center destroy-on-close>
       <el-form label-position="top">
         <el-form-item label="工作区名称">
           <el-input v-model="addForm.name" placeholder="例如：备用号工作区 / 剧集专用" maxlength="40" />
@@ -103,10 +107,12 @@
 
         <el-form-item>
           <template #label>
-            <span>从已有账户复制初始配置</span>
-            <el-tooltip placement="top" effect="dark" content="新账户默认拥有空白独立的配置；如需快速复用现有账户的规则或媒体设置，可在此选择来源账户。频道与追剧订阅默认不复制，避免重复转存。">
-              <el-icon class="info-tip-icon" :size="14" tabindex="0"><InfoFilled /></el-icon>
-            </el-tooltip>
+            <span class="info-tip-label">
+              <span>从已有账户复制初始配置</span>
+              <el-tooltip placement="top" effect="dark" content="新账户默认拥有空白独立的配置；如需快速复用现有账户的规则或工作区偏好，可在此选择来源账户。频道与追剧订阅默认不复制，避免重复转存。">
+                <el-icon class="info-tip-icon" :size="14" tabindex="0"><InfoFilled /></el-icon>
+              </el-tooltip>
+            </span>
           </template>
           <el-select v-model="addForm.clone_from_id" clearable placeholder="不复制（从空白配置开始）" style="width: 100%">
             <el-option v-for="acc in accounts" :key="acc.id" :label="acc.name" :value="acc.id" />
@@ -160,7 +166,7 @@
     </el-dialog>
 
     <!-- 重命名弹窗 -->
-    <el-dialog v-model="renameVisible" title="重命名工作区" width="380px" destroy-on-close>
+    <el-dialog v-model="renameVisible" title="重命名工作区" :width="'min(380px, calc(100vw - 36px))'" align-center destroy-on-close>
       <el-input v-model="renameValue" placeholder="请输入新的工作区名称" maxlength="40" @keyup.enter="submitRename" />
       <template #footer>
         <el-button @click="renameVisible = false">取消</el-button>
@@ -176,6 +182,7 @@ import { InfoFilled } from '@element-plus/icons-vue'
 import { api, errMsg, fmtSize, saveOk } from '../../api'
 import { useAccountStore } from '../../composables/accountStore'
 import { alertWarning, confirmAction } from '../../composables/confirmDialog'
+import { confirmDiscardIfDirty } from '../../composables/unsavedGuard'
 import WorkspaceStateTag from '../WorkspaceStateTag.vue'
 
 const emit = defineEmits(['switched', 'login-requested'])
@@ -188,7 +195,17 @@ const {
   switchAccount,
 } = useAccountStore()
 
-const busyId = ref(null)
+const busyIds = reactive(new Set())
+const isBusy = (id) => busyIds.has(id)
+
+const ACTIVE_MODE_LABELS = {
+  auto_move: '自动归档中',
+  organize: '整理中',
+  scrape: '刮削中',
+  strm: '生成 STRM 中',
+  dedupe: '去重中',
+}
+const activeModeLabel = (mode) => ACTIVE_MODE_LABELS[mode] || '转存中'
 
 const dotClass = (acc) => {
   if (!acc?.enabled) return 'is-muted'
@@ -198,22 +215,17 @@ const dotClass = (acc) => {
   return 'is-muted'
 }
 
-const onSwitch = (acc) => {
+const onSwitch = async (acc) => {
+  if (isBusy(acc.id)) return
+  if (acc.id !== currentAccountId.value && !(await confirmDiscardIfDirty('切换工作区'))) return
   if (switchAccount(acc.id)) {
-    const loggedIn = acc.cookie_ok === true
-    saveOk(
-      `已切换至「${acc.name}」`,
-      loggedIn
-        ? '下方配置与登录态已切换为该账户工作区'
-        : '该工作区尚未绑定 115 登录态，请在下方「115 网盘」卡片完成登录',
-    )
-    emit('switched', acc)
-    // 未绑定时把视线引导到当前工作区的 115 登录卡片，避免用户改到其他工作区的账号
-    if (!loggedIn) emit('login-requested', acc)
+    // Layout.vue 通过 :key 重建当前路由组件，此处不再向旧实例触发重复 reload
+    if (acc.cookie_ok !== true) emit('login-requested', acc)
   }
 }
 
 const toggleEnabled = async (acc, val) => {
+  if (isBusy(acc.id)) return
   if (!val) {
     if (!await confirmAction({
       title: `确定停用工作区「${acc.name}」？`,
@@ -222,7 +234,7 @@ const toggleEnabled = async (acc, val) => {
       danger: true,
     })) return
   }
-  busyId.value = acc.id
+  busyIds.add(acc.id)
   try {
     await api.patch(`/api/accounts/${acc.id}`, { enabled: !!val })
     await loadAccounts()
@@ -233,40 +245,56 @@ const toggleEnabled = async (acc, val) => {
       message: errMsg(e),
     })
   } finally {
-    busyId.value = null
+    busyIds.delete(acc.id)
   }
 }
 
 const onSetDefault = async (acc) => {
-  busyId.value = acc.id
+  if (isBusy(acc.id)) return
+  const enableHint = acc.enabled
+    ? '该工作区当前已处于启用状态。'
+    : '该工作区当前为停用状态：须先通过就绪校验（已绑定有效 115 登录态且有启用频道）后方可设为默认并同步启用，否则将被拦截。'
+  if (!await confirmAction({
+    title: `将「${acc.name}」设为默认工作区？`,
+    message: `默认工作区将作为 Telegram Bot 指令操作对象、对外 API 未指定工作区时的默认目标及新开页面默认入口。${enableHint}`,
+    confirmText: '确认设为默认',
+  })) return
+  busyIds.add(acc.id)
   try {
-    await api.post(`/api/accounts/${acc.id}/default`)
+    const { data } = await api.post(`/api/accounts/${acc.id}/default`)
     await loadAccounts()
-    saveOk(`已将「${acc.name}」设为默认工作区`)
+    saveOk(
+      `已将「${acc.name}」设为默认工作区`,
+      data?.auto_enabled ? '已同步自动启用该工作区' : '',
+    )
   } catch (e) {
     await alertWarning({ title: '设置失败', message: errMsg(e) })
   } finally {
-    busyId.value = null
+    busyIds.delete(acc.id)
   }
 }
 
 const onDelete = async (acc) => {
+  if (isBusy(acc.id)) return
   if (!await confirmAction({
-    title: `确定删除工作区「${acc.name}」？`,
-    message: '删除后将移除该工作区的独立频道、规则、订阅与日志记录（网盘内已保存的文件不会被删除），此操作不可恢复。',
-    confirmText: '确认删除',
+    title: `确定永久删除工作区「${acc.name}」？`,
+    message: `删除后将彻底清除工作区「${acc.name}」的 115 登录态文件，以及该工作区全部独立频道、匹配规则与分流路由、黑名单、追剧订阅、转存/自动归档/目录整理/媒体刮削/STRM/重复清理规则与历史记录、操作账本、工作区日志与本地缓存（115 网盘内已保存的文件不会被删除）。此操作不可恢复！`,
+    confirmText: '确认永久删除',
     danger: true,
   })) return
-  busyId.value = acc.id
+  const wasCurrent = acc.id === currentAccountId.value
+  busyIds.add(acc.id)
   try {
     await api.delete(`/api/accounts/${acc.id}`)
     await loadAccounts()
     saveOk(`已删除工作区「${acc.name}」`)
-    emit('switched', currentAccount.value)
+    if (wasCurrent && currentAccountId.value !== acc.id) {
+      emit('switched', currentAccount.value)
+    }
   } catch (e) {
     await alertWarning({ title: '删除失败', message: errMsg(e) })
   } finally {
-    busyId.value = null
+    busyIds.delete(acc.id)
   }
 }
 
@@ -293,11 +321,13 @@ const openAddDialog = () => {
 }
 
 const submitAdd = async () => {
+  if (addSaving.value) return
   const name = addForm.name.trim()
   if (!name) {
     await alertWarning({ title: '请填写工作区名称', message: '请先输入便于识别的工作区名称（例如：115 备用号）。' })
     return
   }
+  const switchAfter = !!addForm.switch_after_create
   addSaving.value = true
   try {
     const payload = {
@@ -311,10 +341,14 @@ const submitAdd = async () => {
     const { data } = await api.post('/api/accounts', payload)
     await loadAccounts()
     addVisible.value = false
-    if (addForm.switch_after_create && data?.account?.id) {
-      switchAccount(data.account.id)
-      emit('switched', data.account)
-      saveOk(`已创建并切换至「${name}」`, '默认处于停用状态，请先绑定 115 登录态并添加频道后再启用')
+    if (switchAfter && data?.account?.id) {
+      if (await confirmDiscardIfDirty('切换工作区')) {
+        switchAccount(data.account.id)
+        emit('login-requested', data.account)
+        saveOk(`已创建并切换至「${name}」`, '默认处于停用状态，请先绑定 115 登录态并添加频道后再启用')
+      } else {
+        saveOk(`已创建工作区「${name}」`, '当前页面有未保存修改，已留在当前工作区')
+      }
     } else {
       saveOk(`已创建工作区「${name}」`, '已留在当前工作区，可在顶部工作区列表切换')
     }
@@ -338,6 +372,7 @@ const openRename = (acc) => {
 }
 
 const submitRename = async () => {
+  if (renameSaving.value) return
   const name = renameValue.value.trim()
   if (!name) {
     await alertWarning({ title: '请填写工作区名称', message: '工作区名称不能为空。' })
@@ -420,7 +455,7 @@ const submitRename = async () => {
 .pool-dot.is-warn { background: #f59e0b; }
 .pool-dot.is-danger { background: #ef4444; }
 .pool-dot.is-muted { background: #94a3b8; }
-.pool-name { font-weight: 600; font-size: 14px; }
+.pool-name { font-weight: 600; font-size: 14px; overflow-wrap: anywhere; }
 .pool-item-meta {
   display: flex;
   gap: 16px;

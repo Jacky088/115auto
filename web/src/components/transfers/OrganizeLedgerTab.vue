@@ -39,7 +39,15 @@
       </el-table-column>
       <el-table-column label="操作" width="90" fixed="right">
         <template #default="{ row }">
-          <el-button v-if="!row.undone && (!row.status || row.status === 'done')" link type="danger" size="small" @click="undoOne(row)">撤销</el-button>
+          <el-button
+            v-if="!row.undone && (!row.status || row.status === 'done')"
+            link
+            type="danger"
+            size="small"
+            :loading="undoingId === row.id"
+            :disabled="undoingId > 0 && undoingId !== row.id"
+            @click="undoOne(row)"
+          >撤销</el-button>
           <el-button v-else-if="row.status === 'failed'" link type="primary" size="small" @click="$router.push('/media?tab=organize')">前往重扫</el-button>
         </template>
       </el-table-column>
@@ -72,6 +80,7 @@ const pageSize = ref(30)
 const statusFilter = ref('')
 const search = ref('')
 const loading = ref(false)
+const undoingId = ref(0)
 
 let loadSeq = 0
 async function load() {
@@ -104,18 +113,22 @@ function loadFromFirst() {
 }
 
 async function undoOne(row) {
+  if (undoingId.value) return
   if (!await confirmAction({
     title: '确定撤销该条目录整理？',
     message: `将把「${row.dest_name || row.orig_name}」还原为原名「${row.orig_name}」并移回原路径「${row.orig_path}」。`,
     confirmText: '撤销并移回',
     danger: true,
   })) return
+  undoingId.value = row.id
   try {
     const { data } = await api.post('/api/media/records/undo', { record_id: row.id })
     ElMessage.success(data.msg || '已撤销')
     load()
   } catch (e) {
     ElMessage.error(errMsg(e))
+  } finally {
+    undoingId.value = 0
   }
 }
 

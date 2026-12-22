@@ -7,7 +7,7 @@
     @update:model-value="$emit('update:modelValue', $event)"
   >
     <div class="rb-head">
-      <span class="rb-tip">支持单个或批量还原回原目录（防误删不提供彻底清空，如需清空请前往 115 网盘网页端）。</span>
+      <div class="tip-box rb-tip">支持单个或批量还原回原目录（防误删不提供彻底清空，如需清空请前往 115 网盘网页端）。</div>
       <div class="rb-actions">
         <el-button
           type="primary"
@@ -43,7 +43,7 @@
             <el-icon :size="16" :class="rowIconClass(row)">
               <component :is="rowIconName(row)" />
             </el-icon>
-            <span class="file-text" :title="row.name">{{ row.name }}</span>
+            <span class="file-text">{{ row.name }}</span>
             <el-tag v-if="row.is_dir" size="small" type="warning" effect="plain" class="dir-tag">目录</el-tag>
           </div>
         </template>
@@ -145,9 +145,12 @@ const loadRecycleBin = async () => {
 }
 
 const revertRecycleItems = async (rows) => {
-  if (!rows || !rows.length) return
+  if (rbReverting.value || !rows || !rows.length) return
+  const desc = rows.length === 1
+    ? `${rows[0].is_dir ? '文件夹' : '文件'}「${String(rows[0].name || '').slice(0, 32)}」`
+    : `「${String(rows[0].name || '').slice(0, 20)}」等 ${rows.length} 项内容`
   const ok = await confirmAction({
-    title: `还原选中的 ${rows.length} 项内容？`,
+    title: `还原选中的 ${desc}？`,
     message: '将还原回删除前的原目录。',
     confirmText: '还原',
     type: 'primary',

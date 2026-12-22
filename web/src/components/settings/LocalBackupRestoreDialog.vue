@@ -4,6 +4,9 @@
     title="本地历史备份查看与恢复（data/backups/）"
     width="740px"
     align-center
+    :close-on-click-modal="!restoringFile"
+    :close-on-press-escape="!restoringFile"
+    :show-close="!restoringFile"
     @update:model-value="$emit('update:modelValue', $event)"
   >
     <div v-loading="loading" class="local-restore-dialog">
@@ -31,6 +34,7 @@
                 plain
                 size="small"
                 :loading="restoringFile === row.name"
+                :disabled="!!restoringFile || !!deletingFile"
                 @click="restoreItem(row)"
               >
                 恢复
@@ -48,6 +52,7 @@
                 link
                 size="small"
                 :loading="deletingFile === row.name"
+                :disabled="!!restoringFile || !!deletingFile"
                 @click="deleteItem(row)"
               >
                 删除
@@ -74,7 +79,7 @@ const props = defineProps({
   modelValue: { type: Boolean, default: false },
 })
 
-defineEmits(['update:modelValue'])
+const emit = defineEmits(['update:modelValue', 'clear-dirty'])
 
 const loading = ref(false)
 const backups = ref([])
@@ -106,7 +111,7 @@ const fmtBackupCounts = (s) => (
 )
 
 const restoreItem = async (row) => {
-  if (!row?.name) return
+  if (!row?.name || restoringFile.value) return
   restoringFile.value = row.name
   try {
     // 1. 获取预览摘要
@@ -131,19 +136,35 @@ const restoreItem = async (row) => {
     // 2. 执行恢复
     const { data: restResp } = await api.post(`/api/backup/local/restore?filename=${encodeURIComponent(row.name)}`)
     const stats = restResp.stats || {}
-    await ElMessageBox.alert(
-      `恢复完成：设置 ${stats.settings || 0} 项、${fmtBackupCounts(stats)}。页面即将刷新以加载恢复后的数据。`,
-      '恢复成功',
-      { confirmButtonText: '刷新页面' },
-    )
-    location.reload()
+    try {
+      await ElMessageBox.alert(
+        `恢复完成：设置 ${stats.settings || 0} 项、${fmtBackupCounts(stats)}。页面即将刷新以加载恢复后的数据。`,
+        '恢复成功',
+        { confirmButtonText: '刷新页面' },
+      )
+    } catch { /* 关闭弹窗仍继续刷新 */ } finally {
+      emit('clear-dirty')
+      location.reload()
+    }
   } catch (e) {
-    if (e !== 'cancel' && e?.message !== 'cancel') {
+    if (e !== 'cancel' && e !== 'close' && e?.message !== 'cancel' && e?.message !== 'close') {
       ElMessage.error(errMsg(e, '恢复本地备份失败'))
     }
   } finally {
     restoringFile.value = ''
   }
+}
+
+const extractBlobErr = async (e, fallback = '下载备份文件失败') => {
+  const d = e?.response?.data
+  if (d instanceof Blob) {
+    try {
+      const txt = await d.text()
+      const parsed = JSON.parse(txt)
+      if (parsed?.detail) return String(parsed.detail)
+    } catch { /* ignore */ }
+  }
+  return errMsg(e, fallback)
 }
 
 const downloadItem = async (row) => {
@@ -157,9 +178,9 @@ const downloadItem = async (row) => {
     a.href = url
     a.download = row.name
     a.click()
-    URL.revokeObjectURL(url)
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
   } catch (e) {
-    ElMessage.error(errMsg(e, '下载备份文件失败'))
+    ElMessage.error(await extractBlobErr(e, '下载备份文件失败'))
   }
 }
 

@@ -36,11 +36,26 @@ except Exception:  # pragma: no cover - 兼容不同 Telethon 版本
 _lock = asyncio.Lock()
 client: TelegramClient | None = None
 _login_flow: dict = {}  # 网页登录中间状态
+_bg_tasks: set[asyncio.Task] = set()
 # 系统停机期间收到过消息的标记：恢复运行后触发一轮 catch_up 补漏（对齐轮询缺口回补）
 _missed_while_stopped = False
+_TG_IO_TIMEOUT = 25.0
 
 _LOGIN_SESSION = config.TG_SESSION_FILE.parent / "tg_login"
 _SESSION_SUFFIXES = (".session", ".session-journal")
+
+
+def _track_task(coro, name: str) -> asyncio.Task:
+    t = asyncio.create_task(coro, name=name)
+    _bg_tasks.add(t)
+    t.add_done_callback(_bg_tasks.discard)
+    return t
+
+
+def _secure_session_files(base: Path) -> None:
+    for path in _session_files(base):
+        if path.exists():
+            config.secure_file(path)
 
 
 def _session_files(base: Path) -> list[Path]:
@@ -92,6 +107,7 @@ def _make(api_id: int, api_hash: str, session_path: Path | None = None) -> Teleg
 
 
 async def status() -> dict:
+    await _expire_stale_flow()
     connected = False
     if client is not None:
         try:
@@ -132,7 +148,10 @@ async def test() -> dict:
     who = getattr(me, "username", None) or getattr(me, "first_name", "") or ""
 
     rows = [dict(r) for r in await asyncio.to_thread(
-        db.query, "SELECT name FROM channels WHERE type='userbot' AND enabled=1")]
+        db.query,
+        "SELECT DISTINCT c.name FROM channels c JOIN accounts a ON a.id=c.account_id"
+        " WHERE c.type='userbot' AND c.enabled=1 AND a.enabled=1",
+    )]
     channels: list[dict] = []
     ok_all = True
     if rows:
@@ -217,8 +236,10 @@ async def login_start(api_id: int, api_hash: str, phone: str) -> dict:
         await _cleanup_flow()
         c = _make(api_id, api_hash, _LOGIN_SESSION)
         try:
-            await c.connect()
-            sent = await c.send_code_request(phone)
+            await asyncio.wait_for(c.connect(), timeout=_TG_IO_TIMEOUT)
+            _secure_session_files(_LOGIN_SESSION)
+            sent = await asyncio.wait_for(c.send_code_request(phone), timeout=_TG_IO_TIMEOUT)
+            _secure_session_files(_LOGIN_SESSION)
         except Exception:
             try:
                 await c.disconnect()
@@ -238,12 +259,48 @@ async def login_start(api_id: int, api_hash: str, phone: str) -> dict:
         return {"sent": True}
 
 
+async def cancel_login() -> dict:
+    """显式取消进行中的 Userbot 登录并清理临时会话文件。"""
+    async with _lock:
+        await _cleanup_flow()
+    return {"ok": True}
+
+
+async def logout() -> dict:
+    """退出并清除全局 Userbot 会话与保存的凭据。"""
+    global client
+    async with _lock:
+        await _cleanup_flow()
+        old = client
+        client = None
+        await _cancel_bg_tasks()
+        if old is not None:
+            try:
+                if old.is_connected():
+                    await asyncio.wait_for(old.log_out(), timeout=_TG_IO_TIMEOUT)
+            except Exception:
+                pass
+            try:
+                await old.disconnect()
+            except Exception:
+                pass
+        _remove_session_files(config.TG_SESSION_FILE)
+        await asyncio.to_thread(db.set_setting, "userbot_ok", False)
+        await asyncio.to_thread(db.set_setting, "tg_api_id", "")
+        await asyncio.to_thread(db.set_setting, "tg_api_hash", "")
+        await asyncio.to_thread(db.set_setting, "tg_phone", "")
+    logstream.info("userbot", "Userbot 已退出登录并清理会话")
+    return {"ok": True}
+
+
 async def login_submit(code: str) -> dict:
     async with _lock:
         await _expire_stale_flow()
         flow = _login_flow
         if not flow.get("pending"):
             raise RuntimeError("没有进行中的登录，请先发送验证码")
+        if flow.get("needs_password"):
+            raise RuntimeError("当前等待两步验证密码，请直接输入两步验证密码")
         # 验证码错误次数上限：防止会话内无限暴力尝试（TG 侧也有错误次数限制，超限会封 session）
         tries = int(flow.get("code_tries", 0))
         if tries >= 5:
@@ -251,16 +308,20 @@ async def login_submit(code: str) -> dict:
             raise RuntimeError("验证码错误次数过多，登录流程已取消，请重新发送验证码")
         c: TelegramClient = flow["client"]
         try:
-            await c.sign_in(phone=flow["phone"], code=code,
-                            phone_code_hash=flow["phone_code_hash"])
+            await asyncio.wait_for(
+                c.sign_in(phone=flow["phone"], code=code, phone_code_hash=flow["phone_code_hash"]),
+                timeout=_TG_IO_TIMEOUT,
+            )
         except SessionPasswordNeededError:
             flow["needs_password"] = True
             return {"needs_password": True}
         except (PhoneCodeExpiredError, SessionExpiredError):
             await _cleanup_flow()
             raise RuntimeError("验证码已失效，请重新发送验证码")
-        except Exception:
-            flow["code_tries"] = tries + 1
+        except Exception as e:
+            err_name = type(e).__name__
+            if err_name in ("PhoneCodeInvalidError", "PhoneCodeEmptyError"):
+                flow["code_tries"] = tries + 1
             raise
         try:
             await _finish_login(c, flow)
@@ -283,9 +344,10 @@ async def login_password(pwd: str) -> dict:
             raise RuntimeError("两步验证密码错误次数过多，登录流程已取消，请重新发送验证码")
         c: TelegramClient = flow["client"]
         try:
-            await c.sign_in(password=pwd)
-        except Exception:
-            flow["pwd_tries"] = tries + 1
+            await asyncio.wait_for(c.sign_in(password=pwd), timeout=_TG_IO_TIMEOUT)
+        except Exception as e:
+            if type(e).__name__ in ("PasswordHashInvalidError",):
+                flow["pwd_tries"] = tries + 1
             raise
         try:
             await _finish_login(c, flow)
@@ -296,49 +358,83 @@ async def login_password(pwd: str) -> dict:
 
 
 async def _finish_login(c: TelegramClient, flow: dict):
-    """登录成功：用临时 session 替换主 session，并拉起接收循环。"""
+    """登录成功：先备份旧 session，用临时 session 替换主 session 并校验授权后才写 DB 凭据；失败自动回滚。"""
     global client
-    me = await c.get_me()
+    me = await asyncio.wait_for(c.get_me(), timeout=_TG_IO_TIMEOUT)
     await c.disconnect()
+    _secure_session_files(_LOGIN_SESSION)
 
-    # 断开旧客户端，确保主 session 文件可替换
+    # 断开旧客户端与后台任务，确保主 session 文件可安全替换
     old = client
     client = None
+    await _cancel_bg_tasks()
     if old is not None:
         try:
             await old.disconnect()
         except Exception:
             pass
 
-    _remove_session_files(config.TG_SESSION_FILE)
-    for suffix in _SESSION_SUFFIXES:
-        src = _LOGIN_SESSION.with_name(_LOGIN_SESSION.name + suffix)
-        dst = config.TG_SESSION_FILE.with_name(config.TG_SESSION_FILE.name + suffix)
-        if src.exists():
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            src.replace(dst)
-            # session 文件等价于 TG 账号完全控制权：替换落盘立即收紧权限，
-            # 不等下次进程重启（启动时的 _harden_credential_files 只覆盖已存在文件）
-            config.secure_file(dst)
+    backups: list[tuple[Path, Path]] = []
+    dst_paths = _session_files(config.TG_SESSION_FILE)
+    for dst in dst_paths:
+        if dst.exists():
+            bak = dst.with_name(dst.name + ".bak")
+            try:
+                bak.unlink(missing_ok=True)
+                dst.replace(bak)
+                backups.append((bak, dst))
+            except OSError:
+                pass
+
+    c2: TelegramClient | None = None
+    try:
+        for suffix in _SESSION_SUFFIXES:
+            src = _LOGIN_SESSION.with_name(_LOGIN_SESSION.name + suffix)
+            dst = config.TG_SESSION_FILE.with_name(config.TG_SESSION_FILE.name + suffix)
+            if src.exists():
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                config.secure_file(src)
+                src.replace(dst)
+                config.secure_file(dst)
+
+        # 用新的主 session 重新连接并校验，确认登录态真正可用后再写入 DB 凭据
+        c2 = _make(int(flow["api_id"]), flow["api_hash"])
+        await asyncio.wait_for(c2.connect(), timeout=_TG_IO_TIMEOUT)
+        if not await asyncio.wait_for(c2.is_user_authorized(), timeout=_TG_IO_TIMEOUT):
+            raise RuntimeError("登录状态校验失败，请重新发起登录")
+    except Exception:
+        if c2 is not None:
+            try:
+                await c2.disconnect()
+            except Exception:
+                pass
+        _remove_session_files(config.TG_SESSION_FILE)
+        for bak, dst in backups:
+            try:
+                if bak.exists():
+                    bak.replace(dst)
+                    config.secure_file(dst)
+            except OSError:
+                pass
+        await asyncio.to_thread(db.set_setting, "userbot_ok", False)
+        raise
+
+    for bak, _ in backups:
+        try:
+            bak.unlink(missing_ok=True)
+        except OSError:
+            pass
 
     await asyncio.to_thread(db.set_setting, "tg_api_id", int(flow["api_id"]))
     await asyncio.to_thread(db.set_setting, "tg_api_hash", flow["api_hash"])
     await asyncio.to_thread(db.set_setting, "tg_phone", flow["phone"])
-
-    # 用新的主 session 重新连接并校验，确认登录态真正可用
-    c2 = _make(int(flow["api_id"]), flow["api_hash"])
-    await c2.connect()
-    if not await c2.is_user_authorized():
-        await c2.disconnect()
-        raise RuntimeError("登录状态校验失败，请重新发起登录")
-
     client = c2
     await asyncio.to_thread(db.set_setting, "userbot_ok", True)
     _login_flow.clear()
     _remove_session_files(_LOGIN_SESSION)
     _register_handlers(c2)
-    asyncio.create_task(_pump(c2), name="userbot-pump")
-    asyncio.create_task(catch_up(c2), name="userbot-catchup")
+    _track_task(_pump(c2), name="userbot-pump")
+    _track_task(catch_up(c2), name="userbot-catchup")
     logstream.info("userbot",
                    f"Userbot 登录成功: {getattr(me, 'username', None) or getattr(me, 'first_name', '')}")
 
@@ -368,12 +464,12 @@ async def _pump(c: TelegramClient):
             if await c.is_user_authorized():
                 logstream.info("userbot", "Userbot 自动重连成功")
                 await asyncio.to_thread(db.set_setting, "userbot_ok", True)
-                asyncio.create_task(catch_up(c), name="userbot-catchup")
-                asyncio.create_task(_pump(c), name="userbot-pump")
+                _track_task(catch_up(c), name="userbot-catchup")
+                _track_task(_pump(c), name="userbot-pump")
                 return
             await c.disconnect()
         except Exception as e:
-            logstream.warn("userbot", f"自动重连第 {attempt} 次失败: {e}")
+            logstream.warn("userbot", f"自动重连第 {attempt} 次失败: {logstream.exc(e)}")
     await asyncio.to_thread(db.set_setting, "userbot_ok", False)
     logstream.warn("userbot", "Userbot 自动重连失败，请到「账号管理」重新登录")
 
@@ -387,18 +483,23 @@ def _norm_id(value) -> str:
     return s
 
 
+def _row_matches_chat(row: dict, chat) -> bool:
+    """判断一条频道配置行是否与传入的 Telegram chat（username 或数字 ID）匹配。"""
+    name = str(row.get("name") or "").strip().lstrip("@")
+    if not name:
+        return False
+    username = (getattr(chat, "username", None) or "").strip().lstrip("@").lower()
+    if username and name.lower() == username:
+        return True
+    chat_id = _norm_id(getattr(chat, "id", ""))
+    return bool(chat_id and _norm_id(name) == chat_id)
+
+
 def _match_channel(rows, chat) -> str | None:
     """按 username 或数字 id 匹配已配置的 userbot 频道，返回配置里的频道名。"""
-    username = (getattr(chat, "username", None) or "").strip().lstrip("@").lower()
-    chat_id = _norm_id(getattr(chat, "id", ""))
     for r in rows:
-        name = str(r["name"] or "").strip().lstrip("@")
-        if not name:
-            continue
-        if username and name.lower() == username:
-            return name
-        if chat_id and _norm_id(name) == chat_id:
-            return name
+        if _row_matches_chat(r, chat):
+            return str(r.get("name") or "").strip().lstrip("@")
     return None
 
 
@@ -419,7 +520,7 @@ def _register_handlers(c: TelegramClient):
                 _missed_while_stopped = False
                 # 从停机恢复：补漏一轮（对齐轮询的缺口回补）。catch_up 依据 messages
                 # 表已处理集合去重，只补停机期间真正漏掉的消息
-                asyncio.create_task(catch_up(c), name="userbot-catchup")
+                _track_task(catch_up(c), name="userbot-catchup")
             chat = await event.get_chat()
             watched_rows = [dict(r) for r in await asyncio.to_thread(
                 db.query,
@@ -429,8 +530,11 @@ def _register_handlers(c: TelegramClient):
             name = _match_channel(watched_rows, chat)
             if name is None:
                 return
-            target_aids = [int(r.get("account_id") or 1) for r in watched_rows
-                           if str(r.get("name") or "").strip().lower() == name.lower()]
+            target_aids = [
+                int(r.get("account_id") or 1)
+                for r in watched_rows
+                if _row_matches_chat(r, chat)
+            ]
             if not target_aids:
                 target_aids = [1]
             text = event.message.message or ""
@@ -477,7 +581,7 @@ async def catch_up(c: TelegramClient):
             return
         for r in watched:
             aid = int(r.get("account_id") or 1)
-            name = str(r["name"] or "").strip()
+            name = str(r["name"] or "").strip().lstrip("@")
             try:
                 entity = await c.get_entity(_entity_ref(name))
             except Exception as e:
@@ -521,17 +625,35 @@ async def catch_up(c: TelegramClient):
         logstream.error("userbot", f"断线补漏异常: {logstream.exc(e)}")
 
 
+async def _cancel_bg_tasks() -> None:
+    cur = asyncio.current_task()
+    tasks = [t for t in list(_bg_tasks) if t is not cur and not t.done()]
+    for t in tasks:
+        t.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
 async def disconnect_for_restore():
-    """恢复备份/迁移包前先断开当前 Userbot 连接，确保 session 文件可安全替换。"""
+    """恢复备份/迁移包前先断开当前 Userbot 连接并取消后台任务，确保 session 文件可安全替换。"""
     global client
     async with _lock:
         old = client
         client = None
+        await _cancel_bg_tasks()
         if old is not None:
             try:
                 await old.disconnect()
             except Exception:
                 pass
+
+
+async def reconnect_with_current_proxy() -> None:
+    """代理配置变更后按新代理重建 Userbot 客户端连接。"""
+    await disconnect_for_restore()
+    mode = await asyncio.to_thread(db.get_setting, "tg_mode", "polling")
+    if mode in ("userbot", "both"):
+        await start_if_configured()
 
 
 async def start_if_configured():
@@ -541,24 +663,29 @@ async def start_if_configured():
     api_hash = await asyncio.to_thread(db.get_setting, "tg_api_hash")
     if not (api_id and api_hash):
         return
-    try:
-        c = _make(int(api_id), api_hash)
-        await c.connect()
-        if await c.is_user_authorized():
-            async with _lock:
-                if client is not None:
-                    await c.disconnect()
-                    return
+    async with _lock:
+        if client is not None:
+            return
+        c: TelegramClient | None = None
+        try:
+            c = _make(int(api_id), api_hash)
+            await asyncio.wait_for(c.connect(), timeout=_TG_IO_TIMEOUT)
+            if await asyncio.wait_for(c.is_user_authorized(), timeout=_TG_IO_TIMEOUT):
                 client = c
-            await asyncio.to_thread(db.set_setting, "userbot_ok", True)
-            _register_handlers(c)
-            asyncio.create_task(_pump(c), name="userbot-pump")
-            asyncio.create_task(catch_up(c), name="userbot-catchup")
-            logstream.info("userbot", "Userbot 已自动连接")
-        else:
-            await c.disconnect()
+                await asyncio.to_thread(db.set_setting, "userbot_ok", True)
+                _register_handlers(c)
+                _track_task(_pump(c), name="userbot-pump")
+                _track_task(catch_up(c), name="userbot-catchup")
+                logstream.info("userbot", "Userbot 已自动连接")
+            else:
+                await c.disconnect()
+                await asyncio.to_thread(db.set_setting, "userbot_ok", False)
+                logstream.warn("userbot", "已配置但登录已失效，请到网页「账号管理」重新登录")
+        except Exception as e:
+            if c is not None:
+                try:
+                    await c.disconnect()
+                except Exception:
+                    pass
             await asyncio.to_thread(db.set_setting, "userbot_ok", False)
-            logstream.warn("userbot", "已配置但登录已失效，请到网页「账号管理」重新登录")
-    except Exception as e:
-        await asyncio.to_thread(db.set_setting, "userbot_ok", False)
-        logstream.error("userbot", f"自动连接失败: {logstream.exc(e)}")
+            logstream.error("userbot", f"自动连接失败: {logstream.exc(e)}")

@@ -1,4 +1,5 @@
 """网盘文件 API 公共层：缓存、参数校验、115 调用与响应归一（从 files 拆分的子模块）。"""
+import html
 import re
 import threading
 import time
@@ -21,23 +22,40 @@ _STAT_MIN_GAP = 0.5
 _LIST_TTL = 15.0
 _LIST_MAX_ENTRIES = 200
 _stat_cache_lock = threading.Lock()
-_stat_cache: dict[int, tuple[float, dict]] = {}
+_stat_cache: dict[tuple[int, int], tuple[float, dict]] = {}
 _name_cache: dict[tuple[int, int], tuple[float, str]] = {}
-_counts_cache: dict[tuple[int, int], tuple[float, int, int, int]] = {}  # (aid, cid) -> (expire_at, f_count, n_count, total)
+_counts_cache: dict[tuple[int, int, int], tuple[float, int, int, int]] = {}  # (aid, cid, file_type) -> (expire_at, f_count, n_count, total)
 _list_cache: dict[tuple, tuple[float, dict]] = {}
-_stat_call_lock = threading.Lock()
+_stat_call_lock = threading.Lock()  # 兼容旧测试/引用保留
 
 
-def _clear_stat_cache():
+def _prune_or_evict(cache: dict, max_entries: int, now: float) -> None:
+    """优先清理过期条目，仍超上限时仅驱逐最早过期的一批（绝不清空全部工作区）。"""
+    expired = [k for k, v in cache.items() if v[0] <= now]
+    for k in expired:
+        cache.pop(k, None)
+    if len(cache) >= max_entries:
+        drop_n = max(1, len(cache) - max_entries + 1)
+        for k in sorted(cache, key=lambda key: cache[key][0])[:drop_n]:
+            cache.pop(k, None)
+
+
+def _clear_stat_cache(account_id: int | None = None):
     with _stat_cache_lock:
-        _stat_cache.clear()
-        _name_cache.clear()
-        _counts_cache.clear()
-        _list_cache.clear()
+        if account_id is None:
+            _stat_cache.clear()
+            _name_cache.clear()
+            _counts_cache.clear()
+            _list_cache.clear()
+            return
+        aid = int(account_id)
+        for cache in (_stat_cache, _name_cache, _counts_cache, _list_cache):
+            for k in [key for key in cache if key and key[0] == aid]:
+                cache.pop(k, None)
 
 
-def _get_counts_cache(cid: int) -> tuple[int, int, int] | None:
-    key = (pan_mgr.resolve_account_id(None), cid)
+def _get_counts_cache(cid: int, file_type: int = 0) -> tuple[int, int, int] | None:
+    key = (pan_mgr.resolve_account_id(None), cid, int(file_type or 0))
     now = time.monotonic()
     with _stat_cache_lock:
         item = _counts_cache.get(key)
@@ -46,12 +64,13 @@ def _get_counts_cache(cid: int) -> tuple[int, int, int] | None:
     return None
 
 
-def _set_counts_cache(cid: int, f_count: int, n_count: int, total: int):
-    key = (pan_mgr.resolve_account_id(None), cid)
+def _set_counts_cache(cid: int, f_count: int, n_count: int, total: int, file_type: int = 0):
+    key = (pan_mgr.resolve_account_id(None), cid, int(file_type or 0))
+    now = time.monotonic()
     with _stat_cache_lock:
-        if len(_counts_cache) > _STAT_MAX_ENTRIES:
-            _counts_cache.clear()
-        _counts_cache[key] = (time.monotonic() + _STAT_TTL, f_count, n_count, total)
+        if len(_counts_cache) >= _STAT_MAX_ENTRIES:
+            _prune_or_evict(_counts_cache, _STAT_MAX_ENTRIES, now)
+        _counts_cache[key] = (now + _STAT_TTL, f_count, n_count, total)
 
 
 def _int(v, default: int = 0) -> int:
@@ -88,31 +107,45 @@ def _numeric_id(f: dict, pick_code: str) -> int:
 
 def _item(f: dict) -> dict:
     """统一列表项结构（兼容 115 网页接口、open 接口与搜索接口的字段名）。"""
-    is_dir = (bool(f.get("is_dir")) or f.get("fc") in (0, "0")
-              or f.get("fid") in (0, "0")
-              or f.get("file_category") in (0, "0"))
+    is_dir = pan._is_dir_item(f)
+    if (not is_dir and f.get("fc") is None and f.get("file_category") is None
+            and f.get("is_dir") is None and f.get("fid") in (0, "0")):
+        is_dir = True
     pick_code = f.get("pick_code") or f.get("pc") or ""
-    # 网页接口的目录项通常只有 cid（没有 fid/file_id），缺了它前端无法进入子目录
-    raw_id = f.get("fid") or f.get("file_id") or (f.get("cid") if is_dir else None)
+    # 网页接口的目录项通常只有 cid（且 fid 可能为 "0" 占位），忽略空与 "0"
+    raw_id = None
+    for k in ("fid", "file_id"):
+        v = f.get(k)
+        if v not in (None, "", 0, "0"):
+            raw_id = v
+            break
+    if raw_id is None and is_dir:
+        v = f.get("cid")
+        if v not in (None, "", 0, "0"):
+            raw_id = v
+    raw_parent = (
+        f.get("pid") if f.get("pid") is not None
+        else f.get("parent_id") if f.get("parent_id") is not None
+        else (f.get("cid") if (not is_dir and f.get("cid") is not None) else "")
+    )
+    raw_name = f.get("file_name") or f.get("fn") or f.get("n") or ""
     return {
         # 数值 id 优先（fid/file_id/cid），缺失时从 pick_code 解码还原，最后才兜底 pick_code 字符串
         "id": str(raw_id or _numeric_id(f, pick_code) or pick_code),
-        "name": f.get("file_name") or f.get("fn") or f.get("n") or "",
+        "name": html.unescape(str(raw_name)),
         "is_dir": is_dir,
         "size": _int(f.get("file_size") or f.get("fs") or f.get("s")),
         "mtime": _int(f.get("update_time") or f.get("user_utime")
                       or f.get("user_ptime") or f.get("t")),
         "ctime": _int(f.get("user_ptime") or f.get("tp") or f.get("create_time")),
-        "parent_id": str(f.get("pid") if f.get("pid") is not None
-                         else f.get("parent_id") if f.get("parent_id") is not None
-                         else f.get("cid") if f.get("cid") is not None else ""),
-        "pick_code": f.get("pick_code") or f.get("pc") or "",
+        "parent_id": str(raw_parent),
+        "pick_code": pick_code,
         "sha1": f.get("sha1") or f.get("sha") or "",
     }
 
 
 def _name(p: dict) -> str:
-    return p.get("name") or p.get("n") or p.get("file_name") or p.get("fn") or ""
+    return html.unescape(str(p.get("name") or p.get("n") or p.get("file_name") or p.get("fn") or ""))
 
 
 def _parse_items(raw) -> list[dict]:
@@ -142,7 +175,8 @@ def _breadcrumb(resp: dict, cid: int) -> list[dict]:
             elif b.isdigit() and not a.isdigit():
                 nodes.append({"id": _int(b), "pid": -1, "name": a})
             elif a.isdigit() and b.isdigit():
-                nodes.append({"id": _int(a), "pid": -1, "name": b})
+                # 115 webapi fs_files 固定返回 [name, cid]；纯数字目录名（如「2024」）必须以 b 为 id、a 为名称
+                nodes.append({"id": _int(b), "pid": -1, "name": a})
             else:
                 continue
         elif isinstance(p, dict):
@@ -226,14 +260,34 @@ def _resp_err_msg(resp: dict) -> tuple[str, str]:
     return clean_msg, full_err
 
 
+_RISK_ERRNOS = frozenset({"405", "429", "990001"})
+_AUTH_EXPIRED_ERRNOS = frozenset({"99", "990002", "990003"})
+_AUTH_EXPIRED_KEYWORDS = ("请重新登录", "未登录", "登录已过期", "cookie")
+
+
+def _status_for_115_error(clean_msg: str, errno: str) -> int:
+    err_s = str(errno or "").strip()
+    low = (clean_msg or "").lower()
+    if err_s in _RISK_ERRNOS or pan_mgr.hits_risk_keyword(f"{low} {err_s}"):
+        return 429
+    if err_s in _AUTH_EXPIRED_ERRNOS or any(k in low for k in _AUTH_EXPIRED_KEYWORDS):
+        try:
+            pan_mgr.get_runtime(None).invalidate_caches()
+        except Exception:
+            pass
+        return 401
+    return 400
+
+
 def _check(resp, action: str) -> dict:
     if not isinstance(resp, dict):
         pan.note_115_error(f"{action}返回异常")
         raise HTTPException(400, f"{action}失败: 115 返回数据异常")
     if not resp.get("state"):
+        errno = str(resp.get("errno") or resp.get("errNo") or resp.get("code") or "")
         msg, full_err = _resp_err_msg(resp)
         pan.note_115_error(full_err)
-        raise HTTPException(400, f"{action}失败: {msg}")
+        raise HTTPException(_status_for_115_error(msg, errno), f"{action}失败: {msg}")
     pan.note_115_ok()
     return resp
 
@@ -244,15 +298,16 @@ def _check_category_resp(resp, action: str) -> dict:
         pan.note_115_error(f"{action}返回异常")
         raise HTTPException(400, f"{action}失败: 115 返回数据异常")
     if resp.get("state") is False or resp.get("state") == 0 or _int(resp.get("errno"), 0) != 0:
+        errno = str(resp.get("errno") or resp.get("errNo") or resp.get("code") or "")
         msg, full_err = _resp_err_msg(resp)
         pan.note_115_error(full_err)
-        raise HTTPException(400, f"{action}失败: {msg}")
+        raise HTTPException(_status_for_115_error(msg, errno), f"{action}失败: {msg}")
     pan.note_115_ok()
     return resp
 
 
 def _call_impl(action: str, func, serialize: bool, *args, **kwargs) -> dict:
-    """调用 115 接口并统一将网络/业务异常转成可读的 400 错误。
+    """调用 115 接口并统一将网络/业务异常转成可读的 HTTP 错误。
     读写操作均受风控冷却门禁保护；只读操作经 pan.read_call 共享轻量节流，不阻塞后台长任务锁。
     """
     _check_cooldown()
@@ -269,20 +324,39 @@ def _call_impl(action: str, func, serialize: bool, *args, **kwargs) -> dict:
         except Exception as e:
             clean_err = pan.Pan115Error._scrub(str(e))
             pan.note_115_error(clean_err)
-            if attempt < max_retries and not serialize:
+            is_risk = pan_mgr.hits_risk_keyword(clean_err.lower())
+            if attempt < max_retries and not serialize and not is_risk and pan.risk_cooldown_remaining() == 0:
                 time.sleep(0.5)
                 continue
-            raise HTTPException(400, f"{action}失败: {clean_err[:150]}")
+            status = 429 if is_risk else 400
+            raise HTTPException(status, f"{action}失败: {clean_err[:150]}")
 
 
-def _call_chunked(action: str, func, ids: list[str], chunk_size: int = 30, **kwargs) -> dict:
-    """批量写操作按每批 30 项分片串行提交，批间加入风控自适应间隔。"""
+def _call_chunked(action: str, func, ids: list[str], chunk_size: int = 30,
+                  payload_builder=None, **kwargs) -> dict:
+    """批量写操作按每批 30 项分片串行提交，批间加入风控自适应间隔。
+
+    若中途分片失败，在错误消息中明确告知已完成条数与剩余条数，防止重试导致重复操作。
+    """
     last_resp: dict = {"state": True}
-    for i in range(0, len(ids), chunk_size):
+    completed = 0
+    total = len(ids)
+    for i in range(0, total, chunk_size):
         chunk = ids[i:i + chunk_size]
         if i > 0:
             time.sleep(0.4 * pan.pace_factor())
-        last_resp = _call(action, func, chunk, **kwargs)
+        try:
+            arg = payload_builder(chunk) if payload_builder is not None else chunk
+            last_resp = _call(action, func, arg, **kwargs)
+            completed += len(chunk)
+        except HTTPException as exc:
+            if completed > 0:
+                remaining = total - completed
+                raise HTTPException(
+                    exc.status_code,
+                    f"{exc.detail}（部分完成：已完成 {completed}/{total} 项，剩余 {remaining} 项未执行，请刷新核对后再决定是否重试）",
+                )
+            raise
     return last_resp
 
 
@@ -296,24 +370,29 @@ def _call_read(action: str, func, *args, **kwargs) -> dict:
     return _call_impl(action, func, False, *args, **kwargs)
 
 
-_VALID_ID_RE = re.compile(r"^[0-9A-Za-z]+$")
+_VALID_ID_RE = re.compile(r"^[0-9]+$")
 
 
 def _validate_entry_id(raw_id, label: str = "文件 ID") -> str:
-    s = str(raw_id or "").strip()
-    if not s or isinstance(raw_id, bool) or not _VALID_ID_RE.fullmatch(s):
+    if isinstance(raw_id, bool) or raw_id is None:
         raise HTTPException(400, f"{label}格式不合法")
-    if s == "0":
+    s = str(raw_id).strip()
+    if not s or not _VALID_ID_RE.fullmatch(s):
+        raise HTTPException(400, f"{label}格式不合法")
+    norm = str(int(s))
+    if norm == "0":
         raise HTTPException(400, "不允许直接操作根目录")
-    return s
+    return norm
 
 
 def _validate_entry_name(raw_name, label: str = "名称") -> str:
     name = raw_name.strip() if isinstance(raw_name, str) else ""
     if not name:
         raise HTTPException(400, f"{label}不能为空")
-    if any(ch in name for ch in ("/", "\\", "\x00", "\r", "\n")):
-        raise HTTPException(400, f"{label}不能包含 /、\\ 或换行等非法字符")
+    if name in (".", ".."):
+        raise HTTPException(400, f"{label}不能为 . 或 ..")
+    if any(ch in name for ch in ("/", "\\", "<", ">", '"', "\t", "\x00", "\r", "\n")) or any(ord(ch) < 0x20 for ch in name):
+        raise HTTPException(400, f"{label}不能包含 /、\\、<、>、\" 或控制字符")
     if len(name.encode("utf-8")) > 255:
         raise HTTPException(400, f"{label}过长（UTF-8 编码不能超过 255 字节）")
     return name
@@ -341,12 +420,16 @@ def _target(body: dict, key: str = "target_cid", *, allow_missing: bool = False)
         if allow_missing:
             return 0
         raise HTTPException(400, "未指定目标目录")
-    if isinstance(raw, bool):
+    if isinstance(raw, (bool, float)):
         raise HTTPException(400, "目标目录不合法")
-    target = _int(raw, -1)
-    if target < 0:
-        raise HTTPException(400, "目标目录不合法")
-    return target
+    if isinstance(raw, str):
+        s = raw.strip()
+        if not s.isdigit():
+            raise HTTPException(400, "目标目录不合法")
+        return int(s)
+    if isinstance(raw, int) and raw >= 0:
+        return raw
+    raise HTTPException(400, "目标目录不合法")
 
 
 def _get_list_cache(key: tuple) -> dict | None:
@@ -359,7 +442,8 @@ def _get_list_cache(key: tuple) -> dict | None:
 
 
 def _set_list_cache(key: tuple, data: dict) -> None:
+    now = time.monotonic()
     with _stat_cache_lock:
         if len(_list_cache) >= _LIST_MAX_ENTRIES:
-            _list_cache.clear()
-        _list_cache[key] = (time.monotonic() + _LIST_TTL, data)
+            _prune_or_evict(_list_cache, _LIST_MAX_ENTRIES, now)
+        _list_cache[key] = (now + _LIST_TTL, data)

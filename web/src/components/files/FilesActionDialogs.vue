@@ -1,23 +1,70 @@
 <template>
   <div>
     <!-- 新建文件夹 -->
-    <el-dialog v-model="mkdirVisible" title="新建文件夹" :width="'min(420px, calc(100vw - 36px))'" align-center>
+    <el-dialog
+      v-model="mkdirVisible"
+      class="files-dialog"
+      title="新建文件夹"
+      :width="'min(420px, calc(100vw - 36px))'"
+      align-center
+      @opened="focusMkdirInput"
+    >
       <el-form label-position="top" @submit.prevent="saveMkdir">
         <el-form-item label="文件夹名称">
-          <el-input v-model="mkdirName" :maxlength="255" placeholder="输入文件夹名称" autofocus />
+          <el-input ref="mkdirInputRef" v-model="mkdirName" :maxlength="255" placeholder="输入文件夹名称" />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="mkdirVisible = false">取消</el-button>
+        <el-button :disabled="busy" @click="mkdirVisible = false">取消</el-button>
         <el-button type="primary" :loading="busy" @click="saveMkdir">创建</el-button>
       </template>
     </el-dialog>
 
-    <!-- 重命名 -->
-    <el-dialog v-model="renameVisible" title="重命名" :width="'min(420px, calc(100vw - 36px))'" align-center>
+    <!-- 重命名（普通文件默认锁定扩展名，防误改） -->
+    <el-dialog
+      v-model="renameVisible"
+      class="files-dialog"
+      :title="renameForm.isDir ? '重命名文件夹' : '重命名文件'"
+      :width="'min(460px, calc(100vw - 36px))'"
+      align-center
+      @opened="focusRenameInput"
+    >
       <el-form label-position="top" @submit.prevent="saveRename">
         <el-form-item label="新名称">
-          <el-input v-model="renameForm.name" :maxlength="255" placeholder="输入新名称" autofocus />
+          <el-input
+            v-if="isExtLocked"
+            ref="renameBaseInputRef"
+            v-model="renameForm.base"
+            :maxlength="255 - renameForm.origExt.length"
+            placeholder="输入新文件名（已自动锁定扩展名）"
+            @keydown.enter.prevent="saveRename"
+          >
+            <template #append>
+              <span class="rename-ext-lock" :title="`已锁定扩展名 ${renameForm.origExt}`">
+                {{ renameForm.origExt }}
+              </span>
+            </template>
+          </el-input>
+          <el-input
+            v-else
+            ref="renameFullInputRef"
+            v-model="renameForm.fullName"
+            :maxlength="255"
+            :placeholder="renameForm.isDir ? '输入新文件夹名称' : '输入完整文件名（含扩展名）'"
+            @keydown.enter.prevent="saveRename"
+          />
+        </el-form-item>
+
+        <el-form-item v-if="renameForm.hasExt && !renameForm.isDir" label="扩展名保护">
+          <div class="feature-switches-grid" style="width: 100%">
+            <div class="feature-switch-pill" :class="{ 'is-active': renameForm.editExt }">
+              <div class="feature-meta">
+                <span class="feature-name">允许修改扩展名</span>
+                <span class="feature-hint">默认锁定 {{ renameForm.origExt }} 防止误改导致无法播放</span>
+              </div>
+              <el-switch v-model="renameForm.editExt" @change="onToggleEditExt" />
+            </div>
+          </div>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -29,10 +76,12 @@
 </template>
 
 <script setup>
-import { reactive, ref } from 'vue'
+import { computed, nextTick, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api, errMsg, saveOk } from '../../api'
-import { alertWarning } from '../../composables/confirmDialog'
+import { alertWarning, confirmAction } from '../../composables/confirmDialog'
+import { composeRenamedName, hasExtensionChanged, splitFileName } from './fileNameUtils'
+import { validateEntryName } from './clipboardUtils'
 
 const props = defineProps({
   cid: { type: String, default: '0' },
@@ -43,45 +92,91 @@ const emit = defineEmits(['saved'])
 const busy = ref(false)
 const mkdirVisible = ref(false)
 const mkdirName = ref('')
+const mkdirInputRef = ref(null)
 
 const renameVisible = ref(false)
-const renameForm = reactive({ id: '', name: '', origName: '' })
+const renameBaseInputRef = ref(null)
+const renameFullInputRef = ref(null)
+const renameForm = reactive({
+  id: '',
+  isDir: false,
+  origName: '',
+  hasExt: false,
+  origExt: '',
+  base: '',
+  fullName: '',
+  editExt: false,
+})
+
+const isExtLocked = computed(() =>
+  !renameForm.isDir && renameForm.hasExt && !renameForm.editExt,
+)
+
+const focusMkdirInput = () => {
+  mkdirInputRef.value?.focus?.()
+}
+
+const focusRenameInput = () => {
+  if (isExtLocked.value) {
+    renameBaseInputRef.value?.focus?.()
+    renameBaseInputRef.value?.select?.()
+  } else {
+    renameFullInputRef.value?.focus?.()
+    renameFullInputRef.value?.select?.()
+  }
+}
 
 const openMkdir = () => {
   mkdirName.value = ''
   mkdirVisible.value = true
 }
 
-const hasIllegalLineBreak = (s) => Array.from(s).some((ch) => {
-  const code = ch.charCodeAt(0)
-  return code === 0 || code === 10 || code === 13
-})
-
 const openRename = (row) => {
   if (!row) return
-  renameForm.id = String(row.id)
-  renameForm.name = row.name
-  renameForm.origName = String(row.name || '').trim()
+  const rawName = String(row.name || '')
+  const isDir = !!row.is_dir
+  const { hasExt, base, ext } = splitFileName(rawName, isDir)
+  Object.assign(renameForm, {
+    id: String(row.id),
+    isDir,
+    origName: rawName.trim(),
+    hasExt,
+    origExt: ext,
+    base,
+    fullName: rawName,
+    editExt: false,
+  })
   renameVisible.value = true
+}
+
+const onToggleEditExt = (val) => {
+  if (val) {
+    const { name } = composeRenamedName({
+      base: renameForm.base,
+      fullName: renameForm.fullName,
+      origExt: renameForm.origExt,
+      lockExt: true,
+    })
+    renameForm.fullName = name
+    nextTick(() => {
+      renameFullInputRef.value?.focus?.()
+    })
+  } else {
+    const { base } = splitFileName(renameForm.fullName, false)
+    renameForm.base = base || renameForm.base
+    nextTick(() => {
+      renameBaseInputRef.value?.focus?.()
+      renameBaseInputRef.value?.select?.()
+    })
+  }
 }
 
 const saveMkdir = async () => {
   if (busy.value) return
   const name = mkdirName.value.trim()
-  if (!name) {
-    alertWarning({ title: '请完善输入', message: '请输入文件夹名称' })
-    return
-  }
-  if (/[/\\]/.test(name)) {
-    alertWarning({ title: '名称格式不合法', message: '文件夹名称不能包含 / 或 \\' })
-    return
-  }
-  if (hasIllegalLineBreak(name)) {
-    alertWarning({ title: '名称格式不合法', message: '文件夹名称不能包含换行或空字符' })
-    return
-  }
-  if (new TextEncoder().encode(name).length > 255) {
-    alertWarning({ title: '名称过长', message: '文件夹名称不能超过 255 字节（UTF-8 编码）' })
+  const err = validateEntryName(name, '文件夹名称')
+  if (err) {
+    alertWarning({ title: '名称格式不合法', message: err })
     return
   }
   busy.value = true
@@ -100,31 +195,42 @@ const saveMkdir = async () => {
 
 const saveRename = async () => {
   if (busy.value) return
-  const name = renameForm.name.trim()
-  if (!name) {
-    alertWarning({ title: '请完善输入', message: '请输入新名称' })
-    return
-  }
-  if (/[/\\]/.test(name)) {
-    alertWarning({ title: '名称格式不合法', message: '名称不能包含 / 或 \\' })
-    return
-  }
-  if (hasIllegalLineBreak(name)) {
-    alertWarning({ title: '名称格式不合法', message: '名称不能包含换行或空字符' })
-    return
-  }
-  if (new TextEncoder().encode(name).length > 255) {
-    alertWarning({ title: '名称过长', message: '名称不能超过 255 字节（UTF-8 编码）' })
+  const { name, deduped } = isExtLocked.value
+    ? composeRenamedName({
+      base: renameForm.base,
+      fullName: renameForm.fullName,
+      origExt: renameForm.origExt,
+      lockExt: true,
+    })
+    : { name: renameForm.fullName.trim(), deduped: false }
+
+  const err = validateEntryName(name, '名称')
+  if (err) {
+    alertWarning({ title: '名称格式不合法', message: err })
     return
   }
   if (name === renameForm.origName) {
+    if (deduped) {
+      ElMessage.info(`已保留原扩展名 ${renameForm.origExt}，名称未变化`)
+    }
     renameVisible.value = false
     return
+  }
+  if (hasExtensionChanged(renameForm.origName, name, renameForm.isDir)) {
+    const nextSplit = splitFileName(name, false)
+    const ok = await confirmAction({
+      title: '确认修改文件扩展名？',
+      message: `将把扩展名从「${renameForm.origExt}」修改为「${nextSplit.hasExt ? nextSplit.ext : '无扩展名'}」，修改扩展名可能导致文件无法正常播放或识别。`,
+      confirmText: '确认修改',
+      type: 'warning',
+      danger: true,
+    })
+    if (!ok) return
   }
   busy.value = true
   try {
     await api.post('/api/files/rename', { id: renameForm.id, name })
-    saveOk('重命名成功', `已重命名为「${name}」`)
+    saveOk('重命名成功', deduped ? `已重命名为「${name}」（已自动避免重复后缀）` : `已重命名为「${name}」`)
     renameVisible.value = false
     emit('saved')
   } catch (e) {
@@ -139,3 +245,12 @@ defineExpose({
   openRename,
 })
 </script>
+
+<style scoped>
+.rename-ext-lock {
+  font-family: var(--font-family-mono);
+  font-weight: 600;
+  color: var(--saas-text-sub);
+  user-select: none;
+}
+</style>

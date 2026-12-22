@@ -94,15 +94,20 @@
       </el-form-item>
 
       <el-form-item label="自动刷新 Emby">
-        <div class="switch-row">
-          <el-switch
-            v-model="cfg.media_emby_auto_refresh"
-            :disabled="!canAutoRefreshEmby"
-            @change="onAutoRefreshChange"
-          />
-          <span class="tip-inline">
-            {{ canAutoRefreshEmby ? '每次媒体刮削有新增/清理、纠偏改绑或 STRM 生成完成后，自动通知 Emby 全库刷新（建议在 Emby 中关闭 .strm 媒体信息探测以防触发 115 并发直链请求）' : '需先填写 Emby 地址并保存 Emby API Key 后才可开启' }}
-          </span>
+        <div class="feature-switches-grid" style="width: 100%">
+          <div class="feature-switch-pill" :class="{ 'is-active': cfg.media_emby_auto_refresh && canAutoRefreshEmby }">
+            <div class="feature-meta">
+              <span class="feature-name">刮削 / 改绑 / STRM 完成后通知 Emby 刷新</span>
+              <span class="feature-hint">
+                {{ canAutoRefreshEmby ? '每次媒体刮削有新增/清理、纠偏改绑或 STRM 生成完成后，自动通知 Emby 全库刷新（建议在 Emby 中关闭 .strm 媒体信息探测以防触发 115 并发直链请求）' : '需先填写 Emby 地址并保存 Emby API Key 后才可开启' }}
+              </span>
+            </div>
+            <el-switch
+              v-model="cfg.media_emby_auto_refresh"
+              :disabled="!canAutoRefreshEmby"
+              @change="onAutoRefreshChange"
+            />
+          </div>
         </div>
       </el-form-item>
 
@@ -179,6 +184,18 @@ const canAutoRefreshEmby = computed(() =>
 )
 
 watch(
+  () => [
+    props.cfg.media_strm_openlist_url,
+    props.cfg.media_strm_openlist_mount,
+    props.cfg.media_strm_pan_root,
+    props.cfg.media_emby_url,
+  ],
+  () => {
+    checkResult.value = null
+  },
+)
+
+watch(
   () => props.cfg.media_emby_url,
   (val) => {
     if (!String(val || '').trim() && props.cfg.media_emby_auto_refresh) {
@@ -205,14 +222,15 @@ async function saveEmbyKey() {
   }
   savingEmbyKey.value = true
   try {
+    // 独立保存 API Key 时不隐式落盘未保存的 Emby 地址，避免随后点「取消更改」产生幽灵配置
     await api.post('/api/media/emby/key', {
       media_emby_api_key: key,
-      media_emby_url: String(props.cfg.media_emby_url || '').trim(),
+      media_emby_url: null,
     })
     props.cfg.media_emby_api_key_configured = true
-    savedSnapshot.value.embyUrl = String(props.cfg.media_emby_url || '').trim().replace(/\/+$/, '')
     embyKeyInput.value = ''
     editingEmbyKey.value = false
+    checkResult.value = null
     toast.success('Emby API Key 已保存并隐藏')
   } catch (e) {
     toast.error(errMsg(e))

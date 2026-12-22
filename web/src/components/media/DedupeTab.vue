@@ -9,7 +9,7 @@
       <div class="pipe-head has-body">
         <div class="pipe-title">清理规则（按 SHA1 查重）</div>
         <div class="step-ops">
-          <el-button type="warning" size="small" @click="openDedupeRuleDialog()">+ 添加清理规则</el-button>
+          <el-button type="warning" size="small" @click="ruleDialogRef?.open()">+ 添加清理规则</el-button>
         </div>
       </div>
 
@@ -35,7 +35,7 @@
         <el-table-column label="操作" width="155" align="center">
           <template #default="{ row }">
             <el-button link type="primary" size="small" :disabled="!row.enabled || !dedupeEnabled || !status.running || isBusy || dedupePreviewing" @click="previewDedupeRule(row)">扫描预览</el-button>
-            <el-button link type="primary" size="small" @click="openDedupeRuleDialog(row)">编辑</el-button>
+            <el-button link type="primary" size="small" @click="ruleDialogRef?.open(row)">编辑</el-button>
             <el-button link type="danger" size="small" @click="delDedupeRule(row.id)">删除</el-button>
           </template>
         </el-table-column>
@@ -155,175 +155,32 @@
   </div>
   </div>
 
-  <!-- 新增/编辑重复清理规则弹窗 -->
-  <el-dialog
-    v-model="dedupeRuleDialog.open"
-    :title="dedupeRuleDialog.id ? '编辑重复清理规则' : '新增重复清理规则'"
-    width="min(560px, calc(100vw - 36px))"
-    align-center
-  >
-    <el-form
-      :model="dedupeRuleDialog"
-      :label-width="isMobile ? 'auto' : '110px'"
-      :label-position="isMobile ? 'top' : 'left'"
-    >
-      <el-form-item label="规则名称">
-        <el-input v-model="dedupeRuleDialog.name" placeholder="例如：电影库重复清理（留空自动取目录名）" />
-      </el-form-item>
-      <el-form-item label="扫描目录" required>
-        <div class="dir-selector-wrap">
-          <div v-if="dedupeRuleDialog.source_dir" class="dir-selected-box">
-            <span class="dir-icon">📁</span>
-            <span class="dir-path-text" :title="dedupeRuleDialog.source_dir">{{ dedupeRuleDialog.source_dir }}</span>
-            <el-button size="small" type="primary" plain @click="openDedupeDirPicker">重新选取</el-button>
-          </div>
-          <div v-else class="dir-unselected-box">
-            <el-button type="primary" plain @click="openDedupeDirPicker">📁 选取网盘目录</el-button>
-            <span class="required-warn">（* 必选：必须选取扫描目录）</span>
-          </div>
-        </div>
-        <div class="tip-block">将在此目录内扫描 SHA1 完全相同的重复文件（必须选取）</div>
-      </el-form-item>
-      <el-form-item label="扫描范围">
-        <el-radio-group v-model="dedupeRuleDialog.include_subdirs">
-          <el-radio-button :value="true">含子目录</el-radio-button>
-          <el-radio-button :value="false">仅当前层</el-radio-button>
-        </el-radio-group>
-      </el-form-item>
-      <el-form-item label="忽略小于">
-        <div class="min-size-field">
-          <div class="min-size-row">
-            <el-input-number
-              v-model="dedupeRuleDialog.min_size_mb"
-              :min="0"
-              :max="1024000"
-              :step="10"
-              :precision="0"
-              :value-on-clear="0"
-              style="width: 150px"
-            />
-            <span class="min-size-unit">MB</span>
-          </div>
-          <div class="tip-block">0 表示不忽略任何大小（仅限 0～1024000 整数）；小文件不参与查重</div>
-        </div>
-      </el-form-item>
-      <el-form-item label="启用">
-        <el-switch v-model="dedupeRuleDialog.enabled" />
-      </el-form-item>
-    </el-form>
-    <template #footer>
-      <el-button @click="dedupeRuleDialog.open = false">取消</el-button>
-      <el-tooltip content="必须选取扫描目录方可保存规则" :disabled="!!dedupeRuleDialog.source_dir" placement="top">
-        <span>
-          <el-button type="primary" :disabled="!dedupeRuleDialog.source_dir" :loading="savingDedupeRule" @click="saveDedupeRule">
-            保存规则
-          </el-button>
-        </span>
-      </el-tooltip>
-    </template>
-  </el-dialog>
-
-  <!-- 重复文件预览与保留项选择弹窗 -->
-  <el-dialog v-model="dedupePreview.visible" title="重复文件预览 — 确认后移入 115 回收站" width="min(980px, calc(100vw - 36px))" align-center>
-    <el-alert
-      v-if="!dedupePreview.groups.length"
-      type="success"
-      :closable="false"
-      show-icon
-      class="mb12"
-      :title="`未发现 SHA1 完全相同的重复文件（已扫描 ${dedupePreview.stats.scanned || 0} 个文件）`"
-    />
-    <div class="mb12" style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center">
-      <el-tag type="warning" effect="dark" size="small">重复组 {{ dedupePreview.stats.duplicate_groups || 0 }} 个</el-tag>
-      <el-tag type="danger" size="small">可释放 {{ fmtSizeMb(dedupePreview.stats.freeable_bytes) || '0 MB' }}</el-tag>
-      <el-tag size="small">已勾选删除 {{ dedupeDeleteCount }} 个</el-tag>
-      <el-tag type="info" size="small">已扫描 {{ dedupePreview.stats.scanned || 0 }} 个文件</el-tag>
-      <span class="step-meta">
-        SHA1 为空跳过 {{ dedupePreview.stats.no_sha1 || 0 }} · 小于阈值跳过 {{ dedupePreview.stats.small_skipped || 0 }}
-      </span>
-    </div>
-
-    <div class="mb12" style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center">
-      <el-input v-model="dedupeSearch" placeholder="搜索文件名 / 路径" clearable style="width: 260px" @input="dedupeGroupPage = 1" />
-      <span class="step-meta">{{ dedupeFilteredGroups.length }} 组 · 当前页显示 {{ pagedDedupeGroups.length }} 组</span>
-    </div>
-
-    <div v-if="pagedDedupeGroups.length" class="dedupe-group-list">
-      <div v-for="g in pagedDedupeGroups" :key="g.sha1" class="dedupe-group">
-        <div class="dg-head">
-          <el-tag size="small" effect="plain">SHA1 {{ g.sha1.slice(0, 12) }}</el-tag>
-          <span>每个 {{ fmtSizeMb(g.size) }}</span>
-          <span>本组可释放 {{ fmtSizeMb(g.freeable) }}</span>
-          <span>{{ g.items.length }} 个副本</span>
-          <span style="flex: 1"></span>
-          <el-checkbox v-model="dedupeSkip[g.sha1]" size="small">跳过本组</el-checkbox>
-        </div>
-        <div class="dg-items">
-          <div v-for="it in g.items" :key="it.file_id" class="dg-item">
-            <el-radio
-              v-model="dedupeKeep[g.sha1]"
-              :value="it.file_id"
-              :disabled="dedupeSkip[g.sha1]"
-              @change="(v) => onDedupeKeepChange(g, v)"
-            >保留</el-radio>
-            <div class="dg-info">
-              <span class="dg-name">{{ it.file_name }}</span>
-              <span class="dg-path">{{ it.file_path }}</span>
-            </div>
-            <el-checkbox
-              v-model="dedupeDel[it.file_id]"
-              size="small"
-              :disabled="dedupeSkip[g.sha1] || dedupeKeep[g.sha1] === it.file_id"
-            >移入回收站</el-checkbox>
-          </div>
-        </div>
-        <div class="dg-tip">
-          {{ dedupeSkip[g.sha1]
-            ? '本组已跳过：不会执行任何删除'
-            : `保留所选 1 个文件，本次删除 ${dedupeGroupDeleteCount(g)} 个（移入回收站）` }}
-        </div>
-      </div>
-    </div>
-    <el-empty v-else :image-size="70" description="没有扫描到 SHA1 完全相同的重复文件" />
-
-    <el-pagination
-      v-if="dedupeGroupPageCount > 1"
-      style="margin-top: 12px; justify-content: flex-end"
-      layout="total, prev, pager, next"
-      :total="dedupeFilteredGroups.length"
-      :page-size="dedupeGroupPageSize"
-      v-model:current-page="dedupeGroupPage"
-    />
-
-    <template #footer>
-      <el-button :loading="dedupePreviewing" @click="rescanDedupe">重新扫描</el-button>
-      <el-button @click="dedupePreview.visible = false">取消</el-button>
-      <el-button
-        type="danger"
-        :loading="dedupeRunning"
-        :disabled="!dedupeDeleteCount"
-        @click="confirmDedupe"
-      >
-        🗑 确认执行（移入回收站 {{ dedupeDeleteCount }} 个文件）
-      </el-button>
-    </template>
-  </el-dialog>
-
-    <DirPicker v-model="dedupeDirPickerOpen" title="选择重复清理目录" @pick="onDedupeDirPicked" />
+  <DedupeRuleDialog ref="ruleDialogRef" @saved="loadDedupeRules" />
+  <DedupePreviewDialog
+    ref="previewDialogRef"
+    :status="status"
+    :dedupe-enabled="dedupeEnabled"
+    :is-busy="isBusy"
+    :previewing="dedupePreviewing"
+    :running="dedupeRunning"
+    :fmt-size-mb="fmtSizeMb"
+    @rescan="rescanDedupe"
+    @confirm="confirmDedupe"
+  />
   </div>
 </template>
 
 <script setup>
-import { computed, inject, ref, watch } from 'vue'
+import { computed, inject, onUnmounted, ref } from 'vue'
 import { api, errMsg, fmtTime, toast } from '../../api'
 import { runPreviewJob } from '../../composables/previewJob'
 import { alertWarning, confirmAction } from '../../composables/confirmDialog'
-import DirPicker from '../DirPicker.vue'
+import DedupeRuleDialog from './DedupeRuleDialog.vue'
+import DedupePreviewDialog from './DedupePreviewDialog.vue'
 
 const {
   status,
   isBusy,
-  isMobile,
   phaseLabel,
   activeProgressLabel,
   progressPercent,
@@ -334,26 +191,19 @@ const {
   switchTab,
 } = inject('mediaCtx')
 
-const dedupeDirPickerOpen = ref(false)
-function openDedupeDirPicker() {
-  dedupeDirPickerOpen.value = true
-}
-function onDedupeDirPicked(pickedPath) {
-  dedupeRuleDialog.value.source_dir = pickedPath
-  if (!dedupeRuleDialog.value.name.trim() && pickedPath) {
-    const segs = pickedPath.split('/').filter(Boolean)
-    if (segs.length) dedupeRuleDialog.value.name = `${segs[segs.length - 1]}重复清理`
-  }
-}
+const ruleDialogRef = ref(null)
+const previewDialogRef = ref(null)
 
-// ---------- 重复清理状态 ----------
 const dedupeRules = ref([])
 const activeDedupeRules = computed(() => dedupeRules.value.filter(r => !!r.enabled))
+const previewAbort = new AbortController()
+onUnmounted(() => previewAbort.abort())
+
 const dedupePreviewing = ref(false)
 const dedupeRunning = ref(false)
-const savingDedupeRule = ref(false)
 const reportLoading = ref(false)
 const latestReport = ref({ empty: true })
+const recordsLoaded = ref(false)
 
 const dedupeEnabled = computed(() => !!status.value.enabled?.dedupe)
 const dedupeBtnDisabled = computed(() =>
@@ -374,67 +224,20 @@ async function loadDedupeRules() {
   } catch (e) { toast.error(errMsg(e)) }
 }
 
+let reportLoadSeq = 0
 async function loadDedupeRecords() {
+  const seq = ++reportLoadSeq
   reportLoading.value = true
   try {
     const { data } = await api.get('/api/media/dedupe/latest-report')
+    if (seq !== reportLoadSeq) return
     latestReport.value = data || { empty: true }
-  } catch (e) { toast.error(errMsg(e)) }
-  finally { reportLoading.value = false }
-}
-
-// 重复清理规则弹窗（与整理/刮削规则完全独立）
-const dedupeRuleDialog = ref({
-  open: false, id: 0, name: '', source_dir: '', include_subdirs: true, min_size_mb: 0, enabled: true,
-})
-
-
-// ---------- 重复清理：规则 CRUD ----------
-function openDedupeRuleDialog(row = null) {
-  dedupeRuleDialog.value = row ? {
-    open: true,
-    id: row.id,
-    name: row.name || '',
-    source_dir: row.source_dir || '',
-    include_subdirs: !!row.include_subdirs,
-    min_size_mb: Number(row.min_size_mb || 0),
-    enabled: !!row.enabled,
-  } : {
-    open: true, id: 0, name: '', source_dir: '', include_subdirs: true, min_size_mb: 0, enabled: true,
+    recordsLoaded.value = true
+  } catch (e) {
+    if (seq === reportLoadSeq) toast.error(errMsg(e))
+  } finally {
+    if (seq === reportLoadSeq) reportLoading.value = false
   }
-}
-
-async function saveDedupeRule() {
-  const srcDir = String(dedupeRuleDialog.value.source_dir || '').trim()
-  if (!srcDir || srcDir === '/') {
-    dedupeRuleDialog.value.source_dir = ''
-    await alertWarning({ title: '目录无效', message: '扫描目录为必选项且不能为根目录 /，请重新选取网盘目录' })
-    return
-  }
-  const rawMin = dedupeRuleDialog.value.min_size_mb
-  const minSizeMb = rawMin === '' || rawMin === null || rawMin === undefined ? 0 : Number(rawMin)
-  if (!Number.isFinite(minSizeMb) || !Number.isInteger(minSizeMb) || minSizeMb < 0 || minSizeMb > 1024000) {
-    dedupeRuleDialog.value.min_size_mb = 0
-    await alertWarning({ title: '体积参数不合法', message: '忽略体积请输入 0～1024000 之间的整数（单位 MB）' })
-    return
-  }
-  dedupeRuleDialog.value.min_size_mb = minSizeMb
-  savingDedupeRule.value = true
-  try {
-    const payload = {
-      name: (dedupeRuleDialog.value.name || '').trim(),
-      source_dir: dedupeRuleDialog.value.source_dir,
-      include_subdirs: !!dedupeRuleDialog.value.include_subdirs,
-      min_size_mb: minSizeMb,
-      enabled: !!dedupeRuleDialog.value.enabled,
-    }
-    if (dedupeRuleDialog.value.id) await api.put(`/api/media/dedupe/rules/${dedupeRuleDialog.value.id}`, payload)
-    else await api.post('/api/media/dedupe/rules', payload)
-    dedupeRuleDialog.value.open = false
-    toast.success('清理规则保存成功')
-    await Promise.all([loadDedupeRules(), loadStatus()])
-  } catch (e) { toast.error(errMsg(e)) }
-  finally { savingDedupeRule.value = false }
 }
 
 async function toggleDedupeRule(row, val) {
@@ -467,83 +270,6 @@ async function delDedupeRule(id) {
   } catch (e) { toast.error(errMsg(e)) }
 }
 
-// ---------- 重复清理：扫描预览与确认执行 ----------
-const dedupePreview = ref({ visible: false, ruleIds: [], groups: [], stats: {} })
-const dedupeKeep = ref({})
-const dedupeDel = ref({})
-const dedupeSkip = ref({})
-const dedupeSearch = ref('')
-const dedupeGroupPage = ref(1)
-const dedupeGroupPageSize = 20
-
-const dedupeFilteredGroups = computed(() => {
-  const kw = dedupeSearch.value.trim().toLowerCase()
-  const groups = dedupePreview.value.groups || []
-  if (!kw) return groups
-  return groups.filter(g => (g.items || []).some(it =>
-    `${it.file_name || ''} ${it.file_path || ''}`.toLowerCase().includes(kw)))
-})
-const dedupeGroupPageCount = computed(() =>
-  Math.max(1, Math.ceil(dedupeFilteredGroups.value.length / dedupeGroupPageSize)))
-watch(() => dedupeFilteredGroups.value.length, (len) => {
-  const maxPage = Math.max(1, Math.ceil(len / dedupeGroupPageSize))
-  if (dedupeGroupPage.value > maxPage) dedupeGroupPage.value = maxPage
-})
-const pagedDedupeGroups = computed(() =>
-  dedupeFilteredGroups.value.slice(
-    (dedupeGroupPage.value - 1) * dedupeGroupPageSize,
-    dedupeGroupPage.value * dedupeGroupPageSize,
-  ))
-const dedupeGroupDeleteCount = (g) => {
-  if (dedupeSkip.value[g.sha1]) return 0
-  const keep = dedupeKeep.value[g.sha1] || g.keep_id
-  return (g.items || []).filter((it) =>
-    it.file_id !== keep && dedupeDel.value[it.file_id] !== false).length
-}
-const dedupeDeleteItems = computed(() => {
-  const out = []
-  for (const g of dedupePreview.value.groups || []) {
-    if (dedupeSkip.value[g.sha1]) continue
-    const keep = dedupeKeep.value[g.sha1] || g.keep_id
-    for (const it of g.items || []) {
-      if (it.file_id !== keep && dedupeDel.value[it.file_id] !== false) {
-        out.push({ file_id: it.file_id, sha1: g.sha1, size: it.size })
-      }
-    }
-  }
-  return out
-})
-const dedupeDeleteCount = computed(() => dedupeDeleteItems.value.length)
-
-// 切换保留项：新保留项取消删除勾选，其余副本恢复默认“删除”
-const onDedupeKeepChange = (g, keepId) => {
-  const next = { ...dedupeDel.value }
-  for (const it of g.items || []) next[it.file_id] = it.file_id !== keepId
-  dedupeDel.value = next
-}
-
-function applyDedupePreview(data, ruleIds) {
-  const keep = {}
-  const del = {}
-  const skip = {}
-  for (const g of data.groups || []) {
-    keep[g.sha1] = g.keep_id
-    skip[g.sha1] = false
-    for (const it of g.items || []) del[it.file_id] = it.file_id !== g.keep_id
-  }
-  dedupeKeep.value = keep
-  dedupeDel.value = del
-  dedupeSkip.value = skip
-  dedupePreview.value = {
-    visible: true,
-    ruleIds: [...ruleIds],
-    groups: data.groups || [],
-    stats: data.stats || {},
-  }
-  dedupeSearch.value = ''
-  dedupeGroupPage.value = 1
-}
-
 async function previewDedupeRule(row) {
   await openDedupePreview([row.id])
 }
@@ -560,53 +286,47 @@ async function openDedupePreview(targetRuleIds = null) {
   dedupePreviewing.value = true
   try {
     const data = await runPreviewJob('/api/media/dedupe/preview', { rule_ids: ruleIds },
-      { text: '正在扫描重复文件，请勿进行其他操作……（按 Esc 可取消扫描）' })
+      { text: '正在扫描重复文件，请勿进行其他操作……（按 Esc 可取消扫描）', signal: previewAbort.signal })
     if (!data.ok) {
       toast.error(data.msg || '预览失败')
       return
     }
     if (data.truncated) toast.warning(data.msg || '本轮扫描达到预算上限，已返回部分结果')
     const blocked = data.stats?.blocked_rules || []
-    if (blocked.length && !(data.groups || []).length) {
-      await alertWarning({ title: '源目录设置不合法', message: blocked[0].msg || '源目录设置不合法，已跳过扫描。' })
-      return
+    if (blocked.length) {
+      if (!(data.groups || []).length) {
+        await alertWarning({
+          title: '源目录设置不合法',
+          message: blocked.map((b) => `${b.source_dir || ''}: ${b.msg || '源目录不合法'}`).join('\n'),
+        })
+        return
+      }
+      toast.warning(`有 ${blocked.length} 条清理规则源目录不合规已跳过，其余规则已正常预览`)
     }
-    applyDedupePreview(data, ruleIds)
+    previewDialogRef.value?.openWithData(data, ruleIds)
   } catch (e) {
-    if (e?.silent) return  // 等待超时：已由预览任务给出提示，扫描仍在后台继续
+    if (e?.silent) return
     if (e?.cancelled) toast.info('已取消扫描')
     else toast.error(errMsg(e))
+  } finally {
+    dedupePreviewing.value = false
   }
-  finally { dedupePreviewing.value = false }
 }
 
 async function rescanDedupe() {
-  const ruleIds = dedupePreview.value.ruleIds || []
-  dedupePreview.value.visible = false
+  const ruleIds = previewDialogRef.value?.getRuleIds?.() || []
+  previewDialogRef.value?.close()
   await openDedupePreview(ruleIds.length ? ruleIds : null)
 }
 
-async function confirmDedupe() {
-  if (!status.value.running || !dedupeEnabled.value || isBusy.value) {
-    await alertWarning({
-      title: '当前无法执行重复清理',
-      message: !status.value.running
-        ? '顶栏系统处于停止状态，请先启动系统。'
-        : (!dedupeEnabled.value ? '「重复清理」总开关已关闭，请先在「策略与设置」中开启。' : '已有互斥任务正在执行，请等待结束后再试。'),
-    })
-    return
-  }
-  if (!dedupeDeleteCount.value) {
-    toast.info('每个重复组至少保留一个文件，当前没有可删除项')
-    return
-  }
+async function confirmDedupe({ ruleIds, deleteItems }) {
   dedupeRunning.value = true
   try {
     const { data } = await api.post('/api/media/dedupe/run', {
-      rule_ids: dedupePreview.value.ruleIds,
-      delete_items: dedupeDeleteItems.value,
+      rule_ids: ruleIds,
+      delete_items: deleteItems,
     })
-    dedupePreview.value.visible = false
+    previewDialogRef.value?.close()
     toast.success(data.msg || `已发起重复清理（批次 ${data.batch_id}）`)
     await Promise.all([loadStatus(), loadDedupeRecords()])
   } catch (e) { toast.error(errMsg(e)) }
@@ -616,6 +336,6 @@ async function confirmDedupe() {
 defineExpose({
   loadDedupeRules,
   loadDedupeRecords,
-  hasRecords: () => !latestReport.value.empty,
+  hasLoadedRecords: () => recordsLoaded.value,
 })
 </script>

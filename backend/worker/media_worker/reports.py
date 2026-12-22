@@ -98,9 +98,9 @@ def _format_media_detail_lines(done_items: list[dict], max_groups: int = 5) -> l
     for idx, g in enumerate(group_list[:max_groups], 1):
         icon = "📺" if g["media_type"] == "tv" else "🎬"
         yr_part = f" ({g['year']})" if g["year"] else ""
-        tmdb_part = f" ｜ TMDB ID：{g['tmdb_id']}" if g["tmdb_id"] else ""
+        tmdb_part = f" · TMDB {g['tmdb_id']}" if g["tmdb_id"] else ""
         unit = "集" if g["media_type"] == "tv" else ("套" if g["is_bdmv"] else "部")
-        sub_part = f"，含 {g['sub_count']} 个字幕" if g["sub_count"] > 0 else ""
+        sub_part = f"，含 {g['sub_count']} 字幕" if g["sub_count"] > 0 else ""
         meta_tags = []
         if g["has_nfo"]:
             meta_tags.append("NFO")
@@ -108,7 +108,7 @@ def _format_media_detail_lines(done_items: list[dict], max_groups: int = 5) -> l
             meta_tags.append("海报")
         if g.get("has_strm"):
             meta_tags.append("STRM")
-        meta_part = f"｜{' + '.join(meta_tags)}" if meta_tags else ""
+        meta_part = f"｜{'+'.join(meta_tags)}" if meta_tags else ""
 
         lines.append(f"{idx}. {icon} {g['title']}{yr_part}{tmdb_part}（{g['count']} {unit}{sub_part}{meta_part}）")
         lines.append(f"   ↳ {g['target_disp']}")
@@ -149,9 +149,9 @@ def _build_organize_tg_report(
     trig_zh = "手动执行" if trigger == "manual" else "定时计划执行"
     dur_zh = f"（耗时 {max(0, int(elapsed_sec))}s）"
     resume_line = (
-        "▶️ 主程序转存与云下载已恢复运行"
+        "▶️ 转存与云下载已恢复"
         if system_running
-        else "ℹ️ 系统当前处于停止状态，未执行部分保留原状"
+        else "ℹ️ 系统已停止，未执行部分保留原状"
     )
 
     if outcome == "risk_aborted":
@@ -161,9 +161,9 @@ def _build_organize_tg_report(
     elif outcome == "error":
         head = "❌ 115 目录整理执行异常"
     elif fail_cnt > 0 and done_cnt > 0:
-        head = "⚠️ 115 目录整理部分完成（含异常）"
+        head = "⚠️ 115 目录整理部分完成"
     elif fail_cnt > 0:
-        head = "❌ 115 目录整理执行失败"
+        head = "❌ 115 目录整理失败"
     elif done_cnt == 0:
         head = "📁 115 目录整理完成（无需变动）"
     else:
@@ -171,37 +171,33 @@ def _build_organize_tg_report(
 
     if outcome == "done" and done_cnt == 0 and fail_cnt == 0:
         scope_txt = (
-            "暂无已启用的整理规则"
+            "无已启用规则"
             if rule_cnt == 0
-            else f"{rule_cnt} 条规则，共检查 {total_candidates} 项（均已符合命名规范或已跳过）"
+            else f"{rule_cnt} 条规则，检查 {total_candidates} 项（均已规范或跳过）"
         )
         return "\n".join([
-            head,
-            "",
-            f"• 触发方式：{trig_zh}{dur_zh}",
-            f"• 扫描范围：{scope_txt}",
+            f"{head}{dur_zh}",
+            f"{trig_zh} · {scope_txt}",
             resume_line,
         ])
 
     scan_filter_parts = []
     for key, label in (("non_video", "非视频"), ("media_type_skip", "类型互斥"),
-                       ("extra_skip", "花絮/广告/微小体积"), ("dedup_seen", "其他规则已认领")):
+                       ("extra_skip", "花絮/广告"), ("dedup_seen", "已认领")):
         v = int((scan_stats or {}).get(key) or 0)
         if v > 0:
             scan_filter_parts.append(f"{label} {v}")
 
     lines = [
-        head,
-        "",
-        f"• 触发方式：{trig_zh}{dur_zh}",
-        f"• 整理统计：成功 {done_cnt} 项｜跳过 {skip_cnt} 项｜失败 {fail_cnt} 项",
+        f"{head}{dur_zh}",
+        f"{trig_zh} · 成功 {done_cnt}｜跳过 {skip_cnt}｜失败 {fail_cnt}",
     ]
     if scan_filter_parts:
-        lines.append(f"• 扫描过滤：{'｜'.join(scan_filter_parts)}（不计入整理统计）")
+        lines.append(f"过滤：{'｜'.join(scan_filter_parts)}")
     if removed_dirs > 0:
-        lines.append(f"• 空目录清理：已清理 {removed_dirs} 个搬空目录")
+        lines.append(f"已清理空目录：{removed_dirs} 个")
     if error_msg and outcome in ("risk_aborted", "cancelled", "error"):
-        lines.append(f"• 中止原因：{str(error_msg)[:180]}")
+        lines.append(f"中止原因：{str(error_msg)[:180]}")
 
     detail_lines = _format_media_detail_lines(done_items, max_groups=5)
     if detail_lines:
@@ -211,16 +207,17 @@ def _build_organize_tg_report(
 
     if fail_items:
         lines.append("")
-        lines.append("失败摘要（仅显示前 5 条）：")
+        lines.append("失败摘要（前 5 条）：")
         for fname, err_txt in fail_items[:5]:
             lines.append(f"• {fname}：{str(err_txt or '未知错误')[:120]}")
         if len(fail_items) > 5:
-            lines.append(f"• … 其余 {len(fail_items) - 5} 项请前往网页「记录查询」查看")
+            lines.append(f"… 其余 {len(fail_items) - 5} 项请前往网页「记录查询」查看")
 
     lines.append("")
-    lines.append(resume_line)
     if done_cnt > 0:
-        lines.append(f"📌 批次：{batch_id}（可在网页「记录查询 → 整理记录」按批次撤销）")
+        lines.append(f"{resume_line} · 批次 {batch_id}（可在「记录查询 → 整理记录」撤销）")
+    else:
+        lines.append(resume_line)
 
     return clamp_notify_text("\n".join(lines))
 
@@ -249,9 +246,9 @@ def _build_scrape_tg_report(
 
     dur_zh = f"（耗时 {max(0, int(elapsed_sec))}s）"
     resume_line = (
-        "▶️ 主程序转存与云下载已恢复运行"
+        "▶️ 转存与云下载已恢复"
         if system_running
-        else "ℹ️ 系统当前处于停止状态，未执行部分保留原状"
+        else "ℹ️ 系统已停止，未执行部分保留原状"
     )
     is_commit = mode == "commit_only"
     subj = "刮削提交队列" if is_commit else "媒体刮削"
@@ -263,56 +260,50 @@ def _build_scrape_tg_report(
     elif outcome == "error":
         head = f"❌ 115 {subj}执行异常"
     elif fail_cnt > 0 and (auto_cnt > 0 or confirm_cnt > 0):
-        head = f"⚠️ 115 {subj}部分完成（含异常）"
+        head = f"⚠️ 115 {subj}部分完成"
     elif fail_cnt > 0:
-        head = f"❌ 115 {subj}执行失败"
+        head = f"❌ 115 {subj}失败"
     elif is_commit:
-        head = "🚀 115 刮削提交队列执行完毕"
+        head = "🚀 115 刮削提交队列完成"
     elif auto_cnt == 0 and confirm_cnt == 0:
         head = "🎬 115 媒体刮削完成（无新增可刮削条目）"
     else:
-        head = "🎬 115 媒体刮削本轮完成"
+        head = "🎬 115 媒体刮削完成"
 
     if not is_commit and outcome == "done" and auto_cnt == 0 and confirm_cnt == 0 and fail_cnt == 0:
         if rule_cnt == 0:
-            scope_txt = "暂无已启用的刮削规则"
+            scope_txt = "无已启用规则"
         elif skip_cnt > 0:
-            scope_txt = f"{rule_cnt} 条规则，共检查 {total_candidates} 项（其中 {skip_cnt} 项被跳过：含已在待确认/排队队列或目标冲突等）"
+            scope_txt = f"{rule_cnt} 条规则，检查 {total_candidates} 项（跳过 {skip_cnt} 项）"
         else:
-            scope_txt = f"{rule_cnt} 条规则，共检查 {total_candidates} 项（均已处理或无新媒体）"
+            scope_txt = f"{rule_cnt} 条规则，检查 {total_candidates} 项（无新媒体）"
         return "\n".join([
-            head,
-            "",
-            f"• 执行耗时：{max(0, int(elapsed_sec))}s",
-            f"• 扫描范围：{scope_txt}",
+            f"{head}{dur_zh}",
+            scope_txt,
             resume_line,
         ])
 
-    lines = [head, ""]
+    lines = [f"{head}{dur_zh}"]
     if is_commit:
-        lines.append(f"• 执行统计：成功落盘 {auto_cnt} 项｜失败 {fail_cnt} 项{dur_zh}")
+        lines.append(f"落盘 {auto_cnt}｜失败 {fail_cnt}")
     else:
-        lines.append(
-            f"• 刮削统计：自动落盘 {auto_cnt} 项｜跳过待确认 {confirm_cnt} 项｜已忽略/跳过 {skip_cnt} 项｜失败 {fail_cnt} 项{dur_zh}"
-        )
+        lines.append(f"落盘 {auto_cnt}｜待确认 {confirm_cnt}｜跳过 {skip_cnt}｜失败 {fail_cnt}")
     if removed_dirs > 0:
-        lines.append(f"• 空目录清理：已清理 {removed_dirs} 个搬空目录")
+        lines.append(f"已清理空目录：{removed_dirs} 个")
     if error_msg and outcome in ("risk_aborted", "cancelled", "error"):
-        lines.append(f"• 中止原因：{str(error_msg)[:180]}")
+        lines.append(f"中止原因：{str(error_msg)[:180]}")
 
     detail_lines = _format_media_detail_lines(auto_items, max_groups=5)
     if detail_lines:
         lines.append("")
-        has_local_meta = any(it.get("has_nfo") or it.get("has_poster") for it in auto_items)
-        meta_suffix = "（本地已写 NFO / 海报）" if has_local_meta else ""
-        sec_title = f"已确认落盘明细{meta_suffix}：" if is_commit else f"已自动匹配落盘{meta_suffix}："
+        sec_title = "已确认落盘：" if is_commit else "已落盘："
         lines.append(sec_title)
         lines.extend(detail_lines)
 
     if not is_commit and pending_items:
         lines.append("")
         if len(pending_items) > 6:
-            lines.append(f"⏳ 待确认作品（共 {len(pending_items)} 部，显示前 6 部）：")
+            lines.append(f"⏳ 待确认（共 {len(pending_items)} 部，前 6 部）：")
         else:
             lines.append("⏳ 待确认作品：")
         for idx, p in enumerate(pending_items[:6], 1):
@@ -321,27 +312,27 @@ def _build_scrape_tg_report(
             yr = str(p.get("year") or "").strip()
             yr_part = f" ({yr})" if yr and yr not in disp else ""
             ep_cnt = int(p.get("ep_count") or 1)
-            ep_part = f"（共 {ep_cnt} 集）" if ep_cnt > 1 else ""
+            ep_part = f"（{ep_cnt} 集）" if ep_cnt > 1 else ""
             top1 = p.get("top1")
             if top1:
                 t1_title = str(top1.get("title") or "?")
                 t1_yr = f"({top1['year']})" if top1.get("year") else ""
                 t1_sc = float(top1.get("score") or 0)
-                hint = f"最高候选 {t1_title}{t1_yr} · {t1_sc:.0f}分"
+                hint = f"候选 {t1_title}{t1_yr} · {t1_sc:.0f}分"
             else:
-                hint = "未匹配到高分候选，需网页手动搜片"
+                hint = "无高分候选，需手动搜片"
             lines.append(f"{idx}. {icon} {disp}{yr_part}{ep_part}｜{hint}")
         if len(pending_items) > 6:
-            lines.append(f"… 其余 {len(pending_items) - 6} 部待确认作品请前往网页「记录查询」查看")
-        lines.append("👉 请到网页「媒体中心 → 媒体刮削 → 待确认」确认并提交")
+            lines.append(f"… 其余 {len(pending_items) - 6} 部请到网页「媒体中心 → 媒体刮削 → 待确认」查看")
+        lines.append("👉 请到网页「媒体中心 → 媒体刮削 → 待确认」确认")
 
     if fail_items:
         lines.append("")
-        lines.append("失败摘要（仅显示前 5 条）：")
+        lines.append("失败摘要（前 5 条）：")
         for fname, err_txt in fail_items[:5]:
             lines.append(f"• {fname}：{str(err_txt or '未知错误')[:120]}")
         if len(fail_items) > 5:
-            lines.append(f"• … 其余 {len(fail_items) - 5} 项请前往网页「记录查询」查看")
+            lines.append(f"… 其余 {len(fail_items) - 5} 项请前往网页「记录查询」查看")
 
     lines.append("")
     lines.append(resume_line)
@@ -355,6 +346,7 @@ def _build_strm_tg_report(
     elapsed_sec: int,
     tasks_ok: int,
     files_written: int,
+    files_unchanged: int = 0,
     emby_notified: bool = False,
     error_msg: str = "",
     system_running: bool = True,
@@ -362,9 +354,9 @@ def _build_strm_tg_report(
     """构造「STRM 生成」纯文本通知（含超大批量纯战报与长度兜底）。"""
     dur_zh = f"（耗时 {max(0, int(elapsed_sec))}s）"
     resume_line = (
-        "▶️ 主程序转存与云下载已恢复运行"
+        "▶️ 转存与云下载已恢复"
         if system_running
-        else "ℹ️ 系统当前处于停止状态，未执行部分保留原状"
+        else "ℹ️ 系统已停止，未执行部分保留原状"
     )
     if outcome == "cancelled":
         head = f"⏸ 115 STRM 生成已安全中断{dur_zh}"
@@ -373,17 +365,17 @@ def _build_strm_tg_report(
     else:
         head = f"🎞️ 115 STRM 生成完成{dur_zh}"
 
+    unchanged_part = f"｜未变 {int(files_unchanged)} 个" if int(files_unchanged) > 0 else ""
     lines = [
         head,
-        "",
-        f"• 成功生成 .strm 的影视目录：{int(tasks_ok)} 个｜写入 .strm：{int(files_written)} 个",
+        f"目录 {int(tasks_ok)} 个｜写入 {int(files_written)} 个{unchanged_part}",
     ]
     if emby_notified:
-        lines.append("• Emby 联动：已通知刷新媒体库")
+        lines.append("Emby 联动：已触发刷新")
     if error_msg and outcome in ("cancelled", "error"):
-        lines.append(f"• 中止原因：{str(error_msg)[:180]}")
+        lines.append(f"中止原因：{str(error_msg)[:180]}")
     if int(tasks_ok) > 30:
-        lines.append("• ℹ️ 本次批量较大，完整明细请前往网页「记录查询 → STRM 记录」查看")
+        lines.append("ℹ️ 本次批量较大，明细请前往网页「记录查询 → STRM 记录」查看")
     lines.append("")
     lines.append(resume_line)
     return clamp_notify_text("\n".join(lines))
@@ -412,54 +404,53 @@ def _build_dedupe_tg_report(
     """构造「重复清理」纯文本通知（按释放空间倒序 Top 5，超大批量自动切换纯战报）。"""
     dur_zh = f"（耗时 {max(0, int(elapsed_sec))}s）"
     resume_line = (
-        "▶️ 主程序转存与云下载已恢复运行"
+        "▶️ 转存与云下载已恢复"
         if system_running
-        else "ℹ️ 系统当前处于停止状态，未执行部分保留原状"
+        else "ℹ️ 系统已停止，未执行部分保留原状"
     )
     if outcome == "cancelled":
-        head = f"⏸ 115 重复文件清理已安全中断{dur_zh}"
+        head = f"⏸ 115 重复清理已安全中断{dur_zh}"
     elif outcome == "risk_aborted":
-        head = f"🛑 115 重复文件清理触发风控熔断{dur_zh}"
+        head = f"🛑 115 重复清理触发风控熔断{dur_zh}"
     elif outcome == "error":
-        head = f"❌ 115 重复文件清理执行异常{dur_zh}"
+        head = f"❌ 115 重复清理执行异常{dur_zh}"
     elif failed_cnt > 0 and deleted_cnt > 0:
-        head = f"⚠️ 115 重复文件清理部分完成{dur_zh}"
+        head = f"⚠️ 115 重复清理部分完成{dur_zh}"
     elif failed_cnt > 0:
-        head = f"❌ 115 重复文件清理失败{dur_zh}"
+        head = f"❌ 115 重复清理失败{dur_zh}"
     else:
-        head = f"🧹 115 重复文件清理完成{dur_zh}"
+        head = f"🧹 115 重复清理完成{dur_zh}"
 
     lines = [
         head,
-        "",
-        f"• 清理批次：{batch_id}｜移入回收站：{int(deleted_cnt)} 个｜释放空间：{_fmt_bytes_gb(freed_bytes)}",
+        f"批次 {batch_id}｜移入回收站 {int(deleted_cnt)} 个｜释放 {_fmt_bytes_gb(freed_bytes)}",
     ]
     if failed_cnt > 0:
-        lines.append(f"• 失败项：{int(failed_cnt)} 个")
+        lines.append(f"失败：{int(failed_cnt)} 个")
     if error_msg and outcome in ("cancelled", "risk_aborted", "error"):
-        lines.append(f"• 中止原因：{str(error_msg)[:180]}")
+        lines.append(f"中止原因：{str(error_msg)[:180]}")
 
     items = list(deleted_items or [])
     if items:
         lines.append("")
         if len(items) > 30:
-            lines.append(f"ℹ️ 本次共清理 {len(items)} 个重复文件（已移入 115 回收站，可随时还原），完整明细请前往网页「记录查询 → 清理记录」查看")
+            lines.append(f"ℹ️ 共清理 {len(items)} 个（已移入回收站），明细请前往网页「记录查询 → 清理记录」查看")
         else:
             sorted_items = sorted(items, key=lambda x: int(x.get("size") or 0), reverse=True)
-            lines.append("已移入 115 回收站（按体积从大到小，可随时还原）：")
+            lines.append("已移入回收站（按体积倒序）：")
             for idx, it in enumerate(sorted_items[:5], 1):
                 fname = str(it.get("file_name") or "未命名文件").strip()
                 lines.append(f"{idx}. {fname}（{_fmt_bytes_gb(int(it.get('size') or 0))}）")
             if len(sorted_items) > 5:
-                lines.append(f"… 其余 {len(sorted_items) - 5} 个文件已一并移入回收站，请前往网页「记录查询 → 清理记录」查看")
+                lines.append(f"… 其余 {len(sorted_items) - 5} 个文件请前往网页「记录查询 → 清理记录」查看")
 
     if fail_items:
         lines.append("")
-        lines.append("失败摘要（仅显示前 5 条）：")
+        lines.append("失败摘要（前 5 条）：")
         for fname, err_txt in fail_items[:5]:
             lines.append(f"• {fname}：{str(err_txt or '未知错误')[:120]}")
         if len(fail_items) > 5:
-            lines.append(f"• … 其余 {len(fail_items) - 5} 项请前往网页「记录查询」查看")
+            lines.append(f"… 其余 {len(fail_items) - 5} 项请前往网页「记录查询」查看")
 
     lines.append("")
     lines.append(resume_line)

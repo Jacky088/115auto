@@ -1,6 +1,7 @@
 """订阅追剧 CRUD 路由（TMDB 选剧路由已拆入 tmdb_browse.py）。"""
 import json
 import re
+import sqlite3
 import time
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -24,8 +25,8 @@ router = APIRouter()
 
 
 # ---------- subscriptions ----------
-def _clean_aliases(value, dedupe_against: str = "") -> list[str]:
-    """校验并归一化别名输入：接受字符串（换行/逗号分隔）或字符串数组。
+def _clean_aliases(value, dedupe_against: str = "", label: str = "别名") -> list[str]:
+    """校验并归一化别名/排除词输入：接受字符串（换行/逗号分隔）或字符串数组。
 
     dedupe_against 用于别名输入：与主关键词归一化相同的项自动忽略，不占别名配额。
     """
@@ -36,7 +37,7 @@ def _clean_aliases(value, dedupe_against: str = "") -> list[str]:
     elif isinstance(value, (list, tuple)):
         parts = list(value)
     else:
-        raise HTTPException(400, "别名需为字符串或字符串数组")
+        raise HTTPException(400, f"{label}需为字符串或字符串数组")
     skip_norm = submod.normalize(dedupe_against) if dedupe_against else ""
     out, seen = [], set()
     for part in parts:
@@ -44,13 +45,13 @@ def _clean_aliases(value, dedupe_against: str = "") -> list[str]:
         if not s:
             continue
         if len(s) > submod.MAX_KEYWORD_LEN:
-            raise HTTPException(400, f"别名「{s[:20]}…」超过 {submod.MAX_KEYWORD_LEN} 字符")
+            raise HTTPException(400, f"{label}「{s[:20]}…」超过 {submod.MAX_KEYWORD_LEN} 字符")
         n = submod.normalize(s)
         if n and n != skip_norm and n not in seen:
             seen.add(n)
             out.append(s)
     if len(out) > submod.MAX_ALIASES:
-        raise HTTPException(400, f"别名最多 {submod.MAX_ALIASES} 个")
+        raise HTTPException(400, f"{label}最多 {submod.MAX_ALIASES} 个")
     return out
 
 
@@ -144,7 +145,7 @@ def add_subscription(body: dict, _=Depends(require_user)):
     if len(kw) > submod.MAX_KEYWORD_LEN:
         raise HTTPException(400, f"关键词最长 {submod.MAX_KEYWORD_LEN} 字符")
     aliases = _clean_aliases(body.get("aliases"), dedupe_against=kw)
-    excludes = _clean_aliases(body.get("exclude_keywords"))
+    excludes = _clean_aliases(body.get("exclude_keywords"), label="排除词")
     _validate_excludes(excludes, kw, aliases)
     conflict = submod.find_conflict(kw, aliases, account_id=aid)
     if conflict:
@@ -152,13 +153,16 @@ def add_subscription(body: dict, _=Depends(require_user)):
     tmdb_id, kind = _clean_tmdb_meta(body)
     min_quality = _clean_min_quality(body.get("min_quality"))
     auto_dis = 1 if _as_bool(body.get("auto_disable_movie", True)) else 0
-    db.execute(
-        "INSERT INTO subscriptions(account_id,keyword,note,aliases,exclude_keywords,tmdb_id,kind,min_quality,auto_disable_movie,created_at)"
-        " VALUES(?,?,?,?,?,?,?,?,?,?)",
-        (aid, kw, (body.get("note") or "")[:200],
-         json.dumps(aliases, ensure_ascii=False),
-         json.dumps(excludes, ensure_ascii=False),
-         tmdb_id, kind, min_quality, auto_dis, time.time()))
+    try:
+        db.execute(
+            "INSERT INTO subscriptions(account_id,keyword,note,aliases,exclude_keywords,tmdb_id,kind,min_quality,auto_disable_movie,created_at)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (aid, kw, str(body.get("note") or "")[:200],
+             json.dumps(aliases, ensure_ascii=False),
+             json.dumps(excludes, ensure_ascii=False),
+             tmdb_id, kind, min_quality, auto_dis, time.time()))
+    except sqlite3.IntegrityError:
+        raise HTTPException(400, f"订阅「{kw}」已存在")
     submod.invalidate_cache(aid)
     logstream.info("subscribe", f"添加追剧订阅：{kw}（别名 {len(aliases)} 个）")
     return {"ok": True}
@@ -188,8 +192,11 @@ def update_subscription(sub_id: int, body: dict, _=Depends(require_user)):
             raise HTTPException(400, "关键词需包含有效文字或数字")
         if len(kw) > submod.MAX_KEYWORD_LEN:
             raise HTTPException(400, f"关键词最长 {submod.MAX_KEYWORD_LEN} 字符")
-        kw_changed = kw != new_kw
+        kw_changed = submod.normalize(kw) != submod.normalize(new_kw)
+        kw_text_changed = kw != new_kw
         new_kw = kw
+    else:
+        kw_text_changed = False
     old_aliases = submod.aliases_of(row)
     new_aliases = old_aliases
     if "aliases" in body:
@@ -199,14 +206,14 @@ def update_subscription(sub_id: int, body: dict, _=Depends(require_user)):
     old_excludes = submod.excludes_of(row)
     new_excludes = old_excludes
     if "exclude_keywords" in body:
-        new_excludes = _clean_aliases(body.get("exclude_keywords"))
+        new_excludes = _clean_aliases(body.get("exclude_keywords"), label="排除词")
     if "keyword" in body or "aliases" in body or "exclude_keywords" in body:
         _validate_excludes(new_excludes, new_kw, new_aliases)
     if kw_changed or aliases_changed:
         conflict = submod.find_conflict(new_kw, new_aliases, exclude_id=sub_id, account_id=aid)
         if conflict:
             raise HTTPException(400, f"订阅「{new_kw}」与现有订阅「{conflict['keyword']}」重复")
-    if kw_changed:
+    if kw_text_changed:
         sets.append("keyword=?")
         params.append(new_kw)
     if aliases_changed:
@@ -235,9 +242,12 @@ def update_subscription(sub_id: int, body: dict, _=Depends(require_user)):
 
     if sets:
         params.extend([sub_id, aid])
-        db.execute(f"UPDATE subscriptions SET {', '.join(sets)} WHERE id=? AND account_id=?", tuple(params))
-    # 关键词变更后旧剧的进度不再适用；reset_progress 显式重置也可
-    if body.get("reset_progress") or kw_changed:
+        try:
+            db.execute(f"UPDATE subscriptions SET {', '.join(sets)} WHERE id=? AND account_id=?", tuple(params))
+        except sqlite3.IntegrityError:
+            raise HTTPException(400, f"订阅「{new_kw}」已存在")
+    # 关键词归一化语义变更后旧剧的进度不再适用；reset_progress 显式重置也可
+    if _as_bool(body.get("reset_progress", False)) or kw_changed:
         _reset_progress_sql(sub_id)
     submod.invalidate_cache(aid)
     return {"ok": True}

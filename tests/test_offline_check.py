@@ -112,8 +112,8 @@ def test_offline_task_completion_detection():
     assert updated["status"] == "success"
     assert len(notified_messages) == 1
     msg = notified_messages[0]
-    assert "✅ 云下载任务完成" in msg
-    assert "② 文件已落盘至目标目录" in msg
+    assert "✅ 云下载完成" in msg
+    assert "② 已落盘：" in msg
     assert "奥德赛 (2026)" in msg
     assert "78.83 GB" in msg or "GB" in msg
     print("test_offline_task_completion_detection passed.")
@@ -180,7 +180,7 @@ def test_offline_target_directory_fallback():
     updated = db.query("SELECT * FROM transfers WHERE id=?", (job["id"],), one=True)
     assert updated["status"] == "success"
     assert len(notified) == 1
-    assert "✅ 云下载任务完成" in notified[0]
+    assert "✅ 云下载完成" in notified[0]
     print("test_offline_target_directory_fallback passed.")
 
 

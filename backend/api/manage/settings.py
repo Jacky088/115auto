@@ -1,5 +1,7 @@
 """系统设置、代理/通知测试与历史日志查询导出路由。"""
+import math
 import re
+import threading
 import time
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -10,9 +12,71 @@ from ...db.accounts import ACCOUNT_SETTING_KEYS
 from ...pan115 import manager as pan_mgr
 from ...worker import jobs
 from ..deps import require_user
-from ._common import SECRET_MASK, _clean_dir_action
+from ._common import SECRET_MASK, _clean_dir_action, _parse_bool
 
 router = APIRouter()
+
+_TEST_COOLDOWN_SEC = 3.0
+_test_rl_lock = threading.Lock()
+_test_last_at: dict[str, float] = {}
+
+
+def _check_test_cooldown(key: str) -> None:
+    now = time.monotonic()
+    with _test_rl_lock:
+        last = _test_last_at.get(key, 0.0)
+        if now - last < _TEST_COOLDOWN_SEC:
+            rem = max(1, int(_TEST_COOLDOWN_SEC - (now - last) + 0.99))
+            raise HTTPException(429, f"测试过于频繁，请 {rem} 秒后再试")
+        _test_last_at[key] = now
+
+
+_SECRET_KEYS = frozenset({
+    "notify_token", "tg_api_hash", "tg_phone", "proxy",
+    "bark_url", "pushplus_token", "ntfy_url", "ntfy_token",
+    "webhook_url", "api_token", "tmdb_api_key",
+})
+
+_URL_LABELS = {
+    "bark_url": "Bark 推送地址",
+    "ntfy_url": "ntfy 推送地址",
+    "webhook_url": "Webhook 推送地址",
+}
+
+
+def _parse_strict_int(v, label: str, lo: int, hi: int) -> int:
+    if isinstance(v, bool):
+        raise HTTPException(400, f"{label}必须是整数")
+    if isinstance(v, float):
+        if not math.isfinite(v) or not v.is_integer():
+            raise HTTPException(400, f"{label}必须是整数")
+        n = int(v)
+    elif isinstance(v, int):
+        n = v
+    elif isinstance(v, str):
+        s = v.strip()
+        if not re.fullmatch(r"-?\d+", s):
+            raise HTTPException(400, f"{label}必须是整数")
+        n = int(s)
+    else:
+        raise HTTPException(400, f"{label}必须是整数")
+    if not (lo <= n <= hi):
+        raise HTTPException(400, f"{label}必须在 {lo} ~ {hi} 之间（整数）")
+    return n
+
+
+def _parse_finite_float(v, label: str, lo: float, hi: float) -> float:
+    if isinstance(v, bool):
+        raise HTTPException(400, f"{label}必须是数字")
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        raise HTTPException(400, f"{label}必须是数字")
+    if not math.isfinite(f):
+        raise HTTPException(400, f"{label}必须是有效数字")
+    if f < lo or f > hi:
+        raise HTTPException(400, f"{label}必须在 {lo:g} ~ {hi:g} 之间")
+    return f
 
 _SETTING_LABELS = {
     "poll_interval_min": "页面轮询最短间隔（秒）",
@@ -72,44 +136,23 @@ def _norm_setting(k: str, v):
         if v is None or (isinstance(v, str) and not v.strip()):
             return ""
     if k in _BOOL_SETTINGS:
-        if isinstance(v, str):
-            return v.strip().lower() in ("1", "true", "yes", "on")
-        return bool(v)
+        return _parse_bool(v)
     if k in _INT_SETTINGS:
         lo, hi = _INT_SETTINGS[k]
-        try:
-            n = int(v)
-        except (TypeError, ValueError):
-            raise HTTPException(400, f"{_setting_label(k)}必须是整数")
-        if not (lo <= n <= hi):
-            if k == "daily_limit":
-                raise HTTPException(400, f"每日转存上限必须在 {lo} ~ {hi} 之间（整数）")
-            elif k == "auto_backup_days":
-                raise HTTPException(400, f"自动备份间隔必须在 {lo} ~ {hi} 天之间（整数）")
-            else:
-                raise HTTPException(400, f"{_setting_label(k)}必须在 {lo} ~ {hi} 之间（整数）")
-        return n
+        if k == "daily_limit":
+            return _parse_strict_int(v, "每日转存上限", lo, hi)
+        if k == "auto_backup_days":
+            return _parse_strict_int(v, "自动备份间隔（天）", lo, hi)
+        return _parse_strict_int(v, _setting_label(k), lo, hi)
     if k == "min_size_gb":
-        try:
-            f = float(v)
-        except (TypeError, ValueError):
-            raise HTTPException(400, "分享体积下限必须是数字")
-        if f < 0 or f > 1000:
-            raise HTTPException(400, "分享体积下限必须在 0 ~ 1000 GB 之间")
-        return round(f, 2)
+        return round(_parse_finite_float(v, "分享体积下限（GB）", 0, 1000), 2)
     if k == "retry_backoff":
         if not isinstance(v, (list, tuple)) or not v:
             raise HTTPException(400, "重试退避至少需要填写一个大于 0 的秒数")
         vals = []
         for item in v:
-            try:
-                n = int(float(item))
-            except (TypeError, ValueError):
-                raise HTTPException(400, "重试退避只能包含数字（秒）")
-            # 重试间隔下限 30 秒（前端只提供预设档位，此处兜底防过密重试触发风控）
-            if n < 30:
-                raise HTTPException(400, "重试退避的秒数不能小于 30（避免过密重试触发风控）")
-            vals.append(min(n, 86400))
+            n = _parse_strict_int(item, "重试退避（秒）", 30, 86400)
+            vals.append(n)
         return vals[:10]
     if k in ("schedule_start", "schedule_end", "digest_time", "auto_backup_time"):
         s = str(v).strip()
@@ -117,11 +160,13 @@ def _norm_setting(k: str, v):
             raise HTTPException(400, f"{_setting_label(k)}需为 HH:MM 格式（如 08:30）")
         return s
     if k == "auto_backup_channels":
-        if isinstance(v, (list, tuple)):
-            return [str(x).strip() for x in v if str(x).strip() in ("tgbot", "webdav", "local")]
-        if isinstance(v, str):
-            return [x.strip() for x in v.split(",") if x.strip() in ("tgbot", "webdav", "local")]
-        return []
+        raw_items = v if isinstance(v, (list, tuple)) else (v.split(",") if isinstance(v, str) else [])
+        out_ch = []
+        for x in raw_items:
+            cx = str(x).strip()
+            if cx in ("tgbot", "webdav", "local") and cx not in out_ch:
+                out_ch.append(cx)
+        return out_ch
     if k == "bundle_meta_mode":
         s = str(v or "nfo").strip()
         if s not in ("nfo", "all", "none"):
@@ -152,9 +197,11 @@ def _norm_setting(k: str, v):
             for ph in ("{{title}}", "{{message}}"):
                 sample = sample.replace(ph, "test")
             try:
-                json.loads(sample)
+                parsed = json.loads(sample)
             except Exception as e:
                 raise HTTPException(400, "Webhook 自定义模板不是合法 JSON，请检查括号与引号（占位符 {{title}} / {{message}} 需放在引号内）") from e
+            if not isinstance(parsed, dict):
+                raise HTTPException(400, "Webhook 自定义模板必须是 JSON 对象（以 { 开头、以 } 结尾）")
         return s
     if k == "tg_mode":
         s = str(v).strip()
@@ -175,7 +222,7 @@ def _norm_setting(k: str, v):
         if s:
             from ...core.url_safety import validate_outbound_http_url
             try:
-                validate_outbound_http_url(s, k)
+                validate_outbound_http_url(s, _URL_LABELS.get(k, k))
             except ValueError as e:
                 raise HTTPException(400, str(e)) from e
         return s.rstrip("/")
@@ -184,72 +231,30 @@ def _norm_setting(k: str, v):
             raise HTTPException(400, "转存反查轮询间隔需为 1 ~ 5 个 0 ~ 60 秒的数字")
         vals = []
         for item in v:
-            if isinstance(item, bool):
-                raise HTTPException(400, "转存反查轮询间隔只能包含数字（秒）")
-            try:
-                f = float(item)
-            except (TypeError, ValueError):
-                raise HTTPException(400, "转存反查轮询间隔只能包含数字（秒）")
-            if not (0 <= f <= 60):
-                raise HTTPException(400, "转存反查轮询间隔必须在 0 ~ 60 秒之间")
+            f = _parse_finite_float(item, "转存反查轮询间隔（秒）", 0, 60)
             vals.append(int(f) if f.is_integer() else round(f, 2))
         return vals
     if k == "schedule_jitter_min":
-        try:
-            n = int(v)
-        except (TypeError, ValueError):
-            raise HTTPException(400, "开工随机扰动必须是整数（分钟）")
-        if not (0 <= n <= 30):
-            raise HTTPException(400, "开工随机扰动必须在 0 ~ 30 分钟之间")
-        return n
+        return _parse_strict_int(v, "开工随机扰动（分钟）", 0, 30)
     if k == "batch_rest_enabled":
-        return bool(v)
+        return _parse_bool(v)
     if k == "batch_rest_count":
-        try:
-            n = int(v)
-        except (TypeError, ValueError):
-            raise HTTPException(400, "连存小憩笔数必须是整数")
-        if not (2 <= n <= 20):
-            raise HTTPException(400, "连存小憩笔数必须在 2 ~ 20 笔之间")
-        return n
+        return _parse_strict_int(v, "连存小憩笔数", 2, 20)
     if k in ("batch_rest_min_min", "batch_rest_max_min"):
-        lbl = "最短" if k == "batch_rest_min_min" else "最长"
-        try:
-            n = int(v)
-        except (TypeError, ValueError):
-            raise HTTPException(400, f"{lbl}小憩时间必须是整数（分钟）")
-        if not (1 <= n <= 60):
-            raise HTTPException(400, f"{lbl}小憩时间必须在 1 ~ 60 分钟之间")
-        return n
+        lbl = "最短小憩时间（分钟）" if k == "batch_rest_min_min" else "最长小憩时间（分钟）"
+        return _parse_strict_int(v, lbl, 1, 60)
     if k == "health_check_interval_min":
-        try:
-            n = int(v)
-        except (TypeError, ValueError):
-            raise HTTPException(400, "健康检查间隔必须是整数（分钟）")
-        if not (1 <= n <= 60):
-            raise HTTPException(400, "健康检查间隔必须在 1 ~ 60 分钟之间")
-        return n
+        return _parse_strict_int(v, "健康检查间隔（分钟）", 1, 60)
     if k == "auto_move_mode":
-        return "exact" if str(v).strip().lower() == "exact" else "library"
+        s = str(v or "").strip().lower()
+        if s not in ("exact", "library"):
+            raise HTTPException(400, "自动归档匹配模式仅支持 library 或 exact")
+        return s
     if k in ("auto_move_season_folder", "auto_move_fuzzy_t2s", "auto_move_enabled",
-             "auto_move_scan_subdirs", "auto_move_notify", "auto_move_dedup_by_episode"):
-        return bool(v)
-    if k == "auto_move_interval_hours":
-        try:
-            n = int(v)
-        except (TypeError, ValueError):
-            raise HTTPException(400, "自动归档分流间隔必须是整数（小时）")
-        if not (1 <= n <= 168):
-            raise HTTPException(400, "自动归档分流间隔必须在 1 ~ 168 小时之间")
-        return n
+             "auto_move_dedup_by_episode"):
+        return _parse_bool(v)
     if k == "dedup_cache_ttl_sec":
-        try:
-            n = int(v)
-        except (TypeError, ValueError):
-            raise HTTPException(400, "查重缓存时间必须是整数（秒）")
-        if not (0 <= n <= 600):
-            raise HTTPException(400, "查重缓存时间必须在 0 ~ 600 秒之间")
-        return n
+        return _parse_strict_int(v, "查重缓存时间（秒）", 0, 600)
     if k == "quality_min_resolution":
         s = str(v or "").strip().lower()
         if s not in ("", "720p", "1080p", "2160p"):
@@ -269,7 +274,10 @@ def _norm_setting(k: str, v):
     if v is None:
         return ""
     if isinstance(v, str):
-        return v
+        s = v.strip()
+        if len(s) > 512:
+            raise HTTPException(400, f"{_setting_label(k)}长度不能超过 512 字符")
+        return s
     if isinstance(v, (int, float, bool)):
         return str(v)
     raise HTTPException(400, f"{_setting_label(k)}的值类型不支持")
@@ -327,13 +335,13 @@ def get_settings(_=Depends(require_user)):
                 "bundle_export_dest": "local", "bundle_restore_source": "local",
                 "bundle_restore_credentials": False, "bundle_restore_meta": True,
                 "auto_move_enabled": False, "auto_move_dedup_by_episode": True,
+                "auto_move_mode": "library", "auto_move_season_folder": True,
+                "auto_move_fuzzy_t2s": True,
                 "running_timeout_min": 60,
                 "offline_min_valid_mb": 50,
                 "webhook_preset": "wecom", "webhook_template": ""}
     # 密钥类键不回传明文（token/api_hash/推送 key/代理凭据等，口径与备份脱敏一致）：
     # 已配置 → 回哨兵值 SECRET_MASK（前端据此显示「已配置」），未配置 → 空串
-    _SECRET_KEYS = {"notify_token", "tg_api_hash", "tg_phone", "proxy",
-                    "bark_url", "pushplus_token", "ntfy_token", "webhook_url", "api_token", "tmdb_api_key"}
     out = {
         k: (
             db.get_account_setting(aid, k, defaults.get(k))
@@ -390,19 +398,32 @@ def put_settings(body: dict, _=Depends(require_user)):
     # 先整体校验再落库：任一字段非法时不写入，避免半新半旧配置。
     # null 表示「前端从未配置过该键」，跳过不写，防止 bool(null)=false 把默认开启的功能关掉
     # 哨兵值 SECRET_MASK 表示「密钥保持已存值不变」（GET 掩码后的表单整体保存原样回传）
-    _SECRET_KEYS = {"notify_token", "tg_api_hash", "tg_phone", "proxy",
-                    "bark_url", "pushplus_token", "ntfy_token", "webhook_url", "api_token", "tmdb_api_key"}
     updates = {k: _norm_setting(k, v) for k, v in body.items()
                if k in allowed and v is not None
                and not (k in _SECRET_KEYS and v == SECRET_MASK)}
-    # 间隔成对提交时保证 min <= max
-    for lo_k, hi_k in (("poll_interval_min", "poll_interval_max"),
-                       ("transfer_interval_min", "transfer_interval_max")):
-        if lo_k in updates and hi_k in updates and updates[lo_k] > updates[hi_k]:
-            updates[lo_k], updates[hi_k] = updates[hi_k], updates[lo_k]
-    if "batch_rest_min_min" in updates and "batch_rest_max_min" in updates:
-        if updates["batch_rest_min_min"] > updates["batch_rest_max_min"]:
-            raise HTTPException(400, f"小憩时间区间有误：最短小憩时间（{updates['batch_rest_min_min']}分）不能大于最长小憩时间（{updates['batch_rest_max_min']}分）")
+    # 间隔成对交叉校验（单边提交时结合已存另一侧值）
+    for lo_k, hi_k, dlo, dhi in (
+        ("poll_interval_min", "poll_interval_max", 30, 120),
+        ("transfer_interval_min", "transfer_interval_max", 60, 180),
+    ):
+        if lo_k in updates or hi_k in updates:
+            eff_lo = updates.get(lo_k, db.get_setting(lo_k, dlo))
+            eff_hi = updates.get(hi_k, db.get_setting(hi_k, dhi))
+            try:
+                if int(eff_lo) > int(eff_hi):
+                    if lo_k in updates and hi_k in updates:
+                        updates[lo_k], updates[hi_k] = updates[hi_k], updates[lo_k]
+                    else:
+                        raise HTTPException(400, f"{_setting_label(lo_k)}（{eff_lo}）不能大于{_setting_label(hi_k)}（{eff_hi}）")
+            except HTTPException:
+                raise
+            except (TypeError, ValueError):
+                pass
+    if "batch_rest_min_min" in updates or "batch_rest_max_min" in updates:
+        eff_bmin = updates.get("batch_rest_min_min", db.get_setting("batch_rest_min_min", 2))
+        eff_bmax = updates.get("batch_rest_max_min", db.get_setting("batch_rest_max_min", 5))
+        if int(eff_bmin) > int(eff_bmax):
+            raise HTTPException(400, f"小憩时间区间有误：最短小憩时间（{eff_bmin}分）不能大于最长小憩时间（{eff_bmax}分）")
 
     # 1. 115防风控定时计划校验：开启时开始时间与结束时间不能相同
     sched_on = updates.get("schedule_enabled")
@@ -433,8 +454,17 @@ def put_settings(body: dict, _=Depends(require_user)):
                 raise HTTPException(400, "定时自动备份已勾选 Telegram Bot 途径，请先配置 Telegram Bot Token 与 Chat ID")
         if "webdav" in channels:
             from ...core import webdav
-            if not webdav.is_configured():
-                raise HTTPException(400, "定时自动备份已勾选 WebDAV 云端途径，请先完成 WebDAV 云端备份配置")
+            if not webdav.is_configured() or not bool(db.get_setting("webdav_last_test_ok", False)):
+                raise HTTPException(400, "定时自动备份已勾选 WebDAV 云端途径，请先完成 WebDAV 配置并通过「测试连接」")
+
+    # 2.5 开启自动归档分流时必须至少存在一条启用规则
+    if updates.get("auto_move_enabled") is True:
+        enabled_rules = db.query(
+            "SELECT COUNT(*) c FROM auto_move_rules WHERE account_id=? AND enabled=1",
+            (aid,), one=True,
+        )["c"]
+        if int(enabled_rules or 0) <= 0:
+            raise HTTPException(400, "开启「自动归档分流」前，请先至少添加并启用一条归档规则")
 
     # 3. 洗版升级依赖质量策略总开关，且必须指定旧版归档目录
     qual_on = updates.get("quality_policy_enabled")
@@ -456,16 +486,48 @@ def put_settings(body: dict, _=Depends(require_user)):
             raise HTTPException(400, "开启「洗版升级」必须先填写旧版归档目录（如 /媒体库/洗版归档），"
                                      "升级后的旧版本会移入该目录而不是被删除")
 
-    for k, v in updates.items():
-        if k in ACCOUNT_SETTING_KEYS:
-            db.set_account_setting(aid, k, v)
-        else:
-            db.set_setting(k, v)
-    # 若清空了旧版归档目录且媒体整理仍处于高画质替换，自动降级为安全跳过避免媒体设置页锁死
-    if "wash_archive_dir" in updates and not str(updates["wash_archive_dir"] or "").strip("/"):
-        if str(db.get_setting("media_conflict_policy", "skip") or "skip") == "replace_if_better":
-            db.set_setting("media_conflict_policy", "skip")
-            logstream.warn("system", "旧版归档目录已清空，高画质替换冲突策略已自动回退为「安全跳过」")
+    import json as _json
+    default_aid = db.get_default_account_id()
+    old_proxy = str(db.get_setting("proxy", "") or "") if "proxy" in updates else None
+    reset_conflict = False
+    with db.transaction() as conn:
+        for k, v in updates.items():
+            raw_v = _json.dumps(v, ensure_ascii=False)
+            if k in ACCOUNT_SETTING_KEYS:
+                conn.execute(
+                    "INSERT OR REPLACE INTO account_settings(account_id, key, value) VALUES(?, ?, ?)",
+                    (aid, k, raw_v),
+                )
+                if aid == default_aid:
+                    conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES(?, ?)", (k, raw_v))
+            else:
+                conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES(?, ?)", (k, raw_v))
+        # 若清空了旧版归档目录且媒体整理仍处于高画质替换，自动降级为安全跳过避免媒体设置页锁死
+        if "wash_archive_dir" in updates and not str(updates["wash_archive_dir"] or "").strip("/"):
+            cur_pol_row = conn.execute("SELECT value FROM settings WHERE key='media_conflict_policy'").fetchone()
+            try:
+                cur_pol = _json.loads(cur_pol_row[0]) if cur_pol_row else "skip"
+            except Exception:
+                cur_pol = "skip"
+            if str(cur_pol or "skip") == "replace_if_better":
+                conn.execute(
+                    "INSERT OR REPLACE INTO settings(key, value) VALUES('media_conflict_policy', ?)",
+                    (_json.dumps("skip"),),
+                )
+                reset_conflict = True
+    if reset_conflict:
+        logstream.warn("system", "旧版归档目录已清空，高画质替换冲突策略已自动回退为「安全跳过」")
+    if "proxy" in updates and str(updates["proxy"] or "") != old_proxy:
+        try:
+            import asyncio
+            from ...tg import userbot as _ub
+            if _ub.client is not None:
+                loop = asyncio.get_running_loop()
+                loop.create_task(_ub.reconnect_with_current_proxy())
+        except RuntimeError:
+            pass
+    if any(k in updates for k in ("tg_api_id", "tg_api_hash")):
+        logstream.warn("userbot", "已修改 Telegram API 凭据，如需切换账号请前往「账号管理」重新登录 Userbot")
     logstream.info("system", f"系统设置已更新（共 {len(updates)} 项）" if updates else "系统设置已保存（无变更）")
     return {"ok": True}
 
@@ -473,6 +535,7 @@ def put_settings(body: dict, _=Depends(require_user)):
 @router.post("/settings/proxy/test")
 def test_proxy(body: dict = None, _=Depends(require_user)):
     """测试 TG 代理连通性（用输入框当前值，未保存也可直接测）。"""
+    _check_test_cooldown("proxy")
     body = body or {}
     proxy = str(body.get("proxy") or "").strip()
     if not proxy or proxy == SECRET_MASK:
@@ -495,6 +558,7 @@ def test_proxy(body: dict = None, _=Depends(require_user)):
 @router.post("/settings/notify/test")
 def test_notify(body: dict = None, _=Depends(require_user)):
     """发送测试通知。优先用传入的 Token/Chat ID（未保存也可直接测），否则用已保存配置。"""
+    _check_test_cooldown("notify_tg")
     body = body or {}
     token = str(body.get("token") or "").strip()
     if not token or token == SECRET_MASK:
@@ -513,12 +577,19 @@ def test_notify(body: dict = None, _=Depends(require_user)):
 
 @router.post("/settings/notify/test/{channel}")
 def test_channel(channel: str, _=Depends(require_user)):
-    """按渠道发送测试通知（bark / pushplus / ntfy），用已保存的配置。
+    """按渠道发送测试通知（tg / bark / pushplus / ntfy / webhook），用已保存的配置。
 
     返回 ok + 说明；失败时说明里含未配置提示或失败原因，前端直接展示。
     """
+    _check_test_cooldown(f"notify_{channel}")
     t0 = time.monotonic()
-    ok, detail = jobs.test_channel(channel)
+    if channel == "tg":
+        # 同步调用真实 send_test，避免异步入队假阳性返回「已发送」
+        token = str(db.get_setting("notify_token", "") or "").strip()
+        chat_id = str(db.get_setting("notify_chat_id", "") or "").strip()
+        ok, detail = jobs.send_test(token, chat_id)
+    else:
+        ok, detail = jobs.test_channel(channel)
     latency_ms = round((time.monotonic() - t0) * 1000)
     now_ts = time.time()
     if not ok:
@@ -529,6 +600,7 @@ def test_channel(channel: str, _=Depends(require_user)):
 @router.post("/settings/digest/test")
 def digest_test(_=Depends(require_user)):
     """立即推送一次每日摘要（内容与定时推送完全一致），用于验证摘要功能与通知渠道。"""
+    _check_test_cooldown("digest")
     detail = jobs.notify_detail(jobs.digest_text())
     ok = any(detail.values())
     logstream.info("system", "已手动推送每日摘要（测试）" if ok else

@@ -356,18 +356,18 @@ msg = sent[0]
 check("包含成功标题", "✅ 转存成功" in msg)
 check("包含标题", "苏东坡与杭州的故事" in msg)
 check("包含分类", "分类：电视剧" in msg)
-check("包含集数", "集数：S01E40" in msg)
-check("包含来源", "来源：@lsp115" in msg)
+check("包含集数", "S01E40" in msg)
+check("包含来源", "@lsp115" in msg)
 check("包含目标目录", "目标：/媒体库/电视剧" in msg)
-check("包含大小", "大小：" in msg and "MB" in msg)
+check("包含大小", "MB" in msg)
 check("消息简洁（≤10 行）", len(msg.splitlines()) <= 10, str(len(msg.splitlines())))
 
 # 12.3 云下载通知（无大小无集数时行数更少）
 sent.clear()
 jobs.notify_transfer("苏东坡与杭州的故事 (2026) S01E40", "电视剧", "lsp115",
                      "/媒体库/电视剧", kind="offline")
-check("云下载通知类型正确", "☁️ 云下载任务已添加" in sent[0])
-check("云下载通知无大小行", "大小" not in sent[0])
+check("云下载通知类型正确", "☁️ 云下载已提交" in sent[0])
+check("云下载通知无大小行", "MB" not in sent[0] and "GB" not in sent[0])
 
 # 12.4 开关关闭不发
 db.set_setting("notify_transfer_success", False)
@@ -736,7 +736,7 @@ t = _by.get(sub["share_url"])
 _jobs._finish_offline(sub, ok=(t["percent"] >= 100 or t["status"] in (10, 11)), name=t["name"])
 row = db.query("SELECT status FROM transfers WHERE id=987701", one=True)
 check("云下载完成转 success", row["status"] == "success", row["status"])
-check("完成通知发出", any("云下载任务完成" in str(s) for s in sent), str(sent))
+check("完成通知发出", any("云下载完成" in str(s) for s in sent), str(sent))
 
 # 17.6 云下载失败状态 → failed + 失败通知
 db.execute("INSERT INTO transfers(id,kind,share_code,share_url,title,target_dir,category,status,created_at)"
@@ -762,8 +762,8 @@ queue_worker._process_one(job3)
 row = db.query("SELECT status FROM transfers WHERE id=987703", one=True)
 check("阶段①: 提交后状态 submitted", row["status"] == "submitted", row["status"])
 notified = [str(s) for s in sent]
-check("阶段①: 添加通知发出（仅 1 条）", len(notified) == 1 and "云下载任务已添加" in notified[0]
-      and "①" in notified[0] and "第②条" in notified[0], str(notified))
+check("阶段①: 添加通知发出（仅 1 条）", len(notified) == 1 and "云下载已提交" in notified[0]
+      and "①" in notified[0], str(notified))
 logs_now = [l["message"] for l in logstream.recent(10)]
 check("阶段①: 实时日志打印添加", any("云下载任务已添加：" in m for m in logs_now), str(logs_now[-3:]))
 # 阶段②：115 下载完成
@@ -775,7 +775,7 @@ _jobs._finish_offline(sub3, ok=True, name="某剧.E03.mkv")
 row = db.query("SELECT status FROM transfers WHERE id=987703", one=True)
 check("阶段②: 完成后状态 success", row["status"] == "success", row["status"])
 notified2 = [str(s) for s in sent]
-check("阶段②: 完成通知发出", len(notified2) == 1 and "云下载任务完成" in notified2[0]
+check("阶段②: 完成通知发出", len(notified2) == 1 and "云下载完成" in notified2[0]
       and "②" in notified2[0], str(notified2))
 logs_now = [l["message"] for l in logstream.recent(10)]
 check("阶段②: 实时日志打印完成", any("云下载任务完成：" in m for m in logs_now), str(logs_now[-2:]))
@@ -1208,7 +1208,7 @@ check("无刮削：目标目录为分类目录", row["target_dir"] and "(2023)" 
 print("\n=== 29. TG Bot 新指令（/quota /sub /ls /status /add）===")
 from backend.worker import bot_commands as bc  # noqa: E402
 
-check("/quota 已移除", "暂不支持" in bc._handle_command("/quota 20", "x"))
+check("/quota 已移除", "系统设置" in bc._handle_command("/quota 20", "x"))
 check("限额保持默认", db.get_setting("daily_limit") == 50, str(db.get_setting("daily_limit")))
 check("/sub 搜索提示", "搜索" in bc._handle_command("/sub 权力的游戏", "x")
       and "点选" in bc._handle_command("/sub 权力的游戏", "x"))
@@ -1220,7 +1220,7 @@ check("/sub 删除未存在", "未找到" in bc._handle_command("/sub del 权力
 check("/ls 列出最近记录", "最近转存" in bc._handle_command("/ls", "x"))
 _add_usage_out = bc._usage_add()
 check("/add 用法：有频道则先列频道再接用法，无则仅用法",
-      ("已添加频道" in _add_usage_out and "/add <公开频道用户名或 t.me 链接> on|off" in _add_usage_out)
+      ("已添加频道" in _add_usage_out and "/add @频道 on|off" in _add_usage_out)
       or _add_usage_out == bc.USAGE_ADD, _add_usage_out[:80])
 _orig_space_info2 = pan.space_info
 _orig_cookie_ok = db.get_setting("cookie_ok", None)
@@ -1233,7 +1233,7 @@ finally:
     pan.space_info = _orig_space_info2
     db.set_setting("cookie_ok", _orig_cookie_ok)
 check("/status 空间以 TB 显示（不再出现 GB）",
-      "40.0TB" in out and "100.0TB" in out and "剩余 60.0TB" in out and "GB" not in out, out)
+      "40.0TB" in out and "100.0TB" in out and "余 60.0TB" in out and "GB" not in out, out)
 check("/space 指令已移除", "未知指令" in bc._handle_command("/space", "x"))
 
 print("\n=== 30. 每日摘要文本 ======")

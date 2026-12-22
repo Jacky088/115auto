@@ -24,14 +24,17 @@ router = APIRouter()
 def media_status():
     from ...pan115 import manager as _pan_mgr
     aid = _pan_mgr.resolve_account_id(None)
-    rows = db.query("SELECT status, count(*) c FROM media_tasks WHERE account_id=? GROUP BY status", (aid,))
+    rows = db.query(
+        "SELECT status, count(*) c FROM media_tasks WHERE account_id=? AND task_kind='scrape' GROUP BY status",
+        (aid,),
+    )
     counts = {r["status"]: int(r["c"]) for r in rows}
     org_rules = db.query("SELECT count(*) c FROM media_rules WHERE account_id=? AND enabled=1 AND organize_enabled=1", (aid,), one=True)["c"]
     scr_rules = db.query("SELECT count(*) c FROM media_rules WHERE account_id=? AND enabled=1 AND scrape_enabled=1", (aid,), one=True)["c"]
     rec_cnt = db.query("SELECT count(*) c FROM organized_records WHERE account_id=? AND undone=0 AND COALESCE(status,'done')='done'", (aid,), one=True)["c"]
     dedupe_rules_cnt = db.query("SELECT count(*) c FROM dedupe_rules WHERE account_id=? AND enabled=1", (aid,), one=True)["c"]
     strm_ready_cnt = db.query(
-        "SELECT count(*) c FROM media_tasks WHERE account_id=? AND status='done' AND local_meta_dir!='' AND target_path!=''",
+        "SELECT count(*) c FROM media_tasks WHERE account_id=? AND task_kind='scrape' AND status='done' AND local_meta_dir!='' AND target_path!=''",
         (aid,),
         one=True,
     )["c"]
@@ -64,10 +67,22 @@ def media_status():
             "strm_ready": int(strm_ready_cnt or 0),
         },
         "last_run": {
-            "organize": float(db.get_setting("media_organize_last_run", 0) or 0),
-            "scrape": float(db.get_setting("media_scrape_last_run", 0) or 0),
-            "strm": float(db.get_setting("media_strm_last_run", 0) or 0),
-            "dedupe": float(db.get_setting("dedupe_last_run", 0) or 0),
+            out_k: float(
+                db.get_account_setting(aid, src_k, None)
+                if db.get_account_setting(aid, src_k, None) is not None
+                else (db.get_setting(src_k, 0) if aid == _pan_mgr.default_account_id() else 0)
+                or 0
+            )
+            for out_k, src_k in (
+                ("organize", "media_organize_last_run"),
+                ("scrape", "media_scrape_last_run"),
+                ("strm", "media_strm_last_run"),
+                ("dedupe", "dedupe_last_run"),
+                ("media_organize_last_run", "media_organize_last_run"),
+                ("media_scrape_last_run", "media_scrape_last_run"),
+                ("media_strm_last_run", "media_strm_last_run"),
+                ("dedupe_last_run", "dedupe_last_run"),
+            )
         },
         "schedule": {
             "organize_enabled": bool(db.get_setting("media_organize_schedule_enabled", False)),
@@ -132,9 +147,13 @@ def _rule_name(raw: str, src: str) -> str:
 
 def _has_active_media_task(aid: int) -> bool:
     """当前工作区是否有目录整理/媒体刮削任务正在执行（含门禁占用与活跃协程引用）。"""
+    from ...pan115 import manager as _pan_mgr
     if transfer_gate.get_active_mode(account_id=aid) in ("organize", "scrape"):
         return True
-    for key in (f"organize:{aid}", f"scrape:{aid}", "organize", "scrape"):
+    keys = [f"organize:{aid}", f"scrape:{aid}"]
+    if aid == _pan_mgr.default_account_id():
+        keys.extend(["organize", "scrape"])
+    for key in keys:
         t = media_worker._ACTIVE_TASK_REF.get(key)
         if t is not None and not t.done():
             return True
@@ -295,41 +314,79 @@ def save_settings(body: MediaSettingsIn):
         eff_times = data.get("media_organize_fixed_times", db.get_setting("media_organize_fixed_times", []))
         if not eff_times:
             raise HTTPException(400, "定时整理为「每天固定时间点」模式时，至少需保留一个时间点")
+    from ...db.accounts import ACCOUNT_SETTING_KEYS
+    from ...pan115 import manager as _pan_mgr
+    aid = _pan_mgr.resolve_account_id(None)
+    pending_meta_dir: Path | None = None
     if "media_local_meta_dir" in data:
         raw_dir = str(data["media_local_meta_dir"] or "").strip()
         if "\x00" in raw_dir:
             raise HTTPException(400, "元数据目录包含非法空字符")
         if raw_dir:
-            resolved_dir = Path(raw_dir).expanduser().resolve()
+            raw_path = Path(raw_dir).expanduser()
+            if not raw_path.is_absolute():
+                raise HTTPException(400, "本地元数据目录必须填写绝对路径（如 /data/media_meta_2）")
+            resolved_dir = raw_path.resolve()
             data_dir_resolved = config.DATA_DIR.resolve()
             media_meta_resolved = config.MEDIA_META_DIR.resolve()
-            in_default_meta = (
-                resolved_dir == media_meta_resolved
-                or resolved_dir.is_relative_to(media_meta_resolved)
-            )
+            in_default_meta = resolved_dir.is_relative_to(media_meta_resolved)
             if (
                 len(resolved_dir.parts) <= 1
+                or resolved_dir == media_meta_resolved
                 or resolved_dir.is_relative_to(_APP_BACKEND_DIR)
                 or _APP_BACKEND_DIR.is_relative_to(resolved_dir)
                 or (resolved_dir.is_relative_to(data_dir_resolved) and not in_default_meta)
                 or data_dir_resolved.is_relative_to(resolved_dir)
             ):
                 raise HTTPException(400, "本地元数据目录不允许设为系统根目录、程序目录或系统数据目录")
-            resolved_dir.mkdir(parents=True, exist_ok=True)
+            # 禁止与其他工作区的默认隔离目录或已配置自定义目录重叠（防止跨账号元数据混写或误删）
+            if in_default_meta:
+                rel_parts = resolved_dir.relative_to(media_meta_resolved).parts
+                if aid > 1 and (not rel_parts or rel_parts[0] != f"acc_{aid}"):
+                    raise HTTPException(400, f"非默认工作区若放在默认元数据目录下，必须位于 acc_{aid} 子目录内")
+                for seg in rel_parts:
+                    if re.fullmatch(r"acc_\d+", seg) and seg != f"acc_{aid}":
+                        raise HTTPException(400, f"本地元数据目录不允许与其他工作区隔离目录（{seg}）重叠")
+            for other_acc in db.list_accounts(enabled_only=False):
+                other_aid = int(other_acc["id"])
+                if other_aid == aid:
+                    continue
+                other_raw = str(db.get_account_setting(other_aid, "media_local_meta_dir", "") or "").strip()
+                if not other_raw:
+                    continue
+                try:
+                    other_res = Path(other_raw).expanduser().resolve()
+                    if resolved_dir.is_relative_to(other_res) or other_res.is_relative_to(resolved_dir):
+                        raise HTTPException(400, f"本地元数据目录不能与工作区「{other_acc['name']}」的元数据目录重叠")
+                except HTTPException:
+                    raise
+                except Exception:
+                    continue
+            pending_meta_dir = resolved_dir
             data["media_local_meta_dir"] = str(resolved_dir)
         else:
             data["media_local_meta_dir"] = ""
 
-    from ...db.accounts import ACCOUNT_SETTING_KEYS
-    from ...pan115 import manager as _pan_mgr
-    aid = _pan_mgr.resolve_account_id(None)
     validate_and_normalize_strm_settings(data, account_id=aid)
     validate_media_schedule_settings(data, account_id=aid)
-    for k, v in data.items():
-        if k in ACCOUNT_SETTING_KEYS:
-            db.set_account_setting(aid, k, v)
-        else:
-            db.set_setting(k, v)
+    if pending_meta_dir is not None:
+        pending_meta_dir.mkdir(parents=True, exist_ok=True)
+    with db.transaction() as conn:
+        default_aid = db.get_default_account_id()
+        for k, v in data.items():
+            raw_v = json.dumps(v, ensure_ascii=False)
+            if k in ACCOUNT_SETTING_KEYS:
+                conn.execute(
+                    "INSERT INTO account_settings(account_id, key, value) VALUES(?,?,?) "
+                    "ON CONFLICT(account_id, key) DO UPDATE SET value=excluded.value",
+                    (aid, k, raw_v),
+                )
+            if k not in ACCOUNT_SETTING_KEYS or aid == default_aid:
+                conn.execute(
+                    "INSERT INTO settings(key, value) VALUES(?,?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (k, raw_v),
+                )
     normalized = {
         k: data[k]
         for k in (

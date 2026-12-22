@@ -55,6 +55,7 @@
 import { onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api, errMsg, fmtTime } from '../../api'
+import { copyText } from '../files/clipboardUtils'
 
 const rows = ref([])
 const total = ref(0)
@@ -76,8 +77,15 @@ async function load() {
       params: { action: action.value, search: search.value, page: page.value, page_size: pageSize.value },
     })
     if (seq !== loadSeq) return
-    rows.value = data.items || []
-    total.value = data.total || 0
+    const nextItems = data.items || []
+    const nextTotal = data.total || 0
+    if (page.value > 1 && nextItems.length === 0 && nextTotal > 0) {
+      page.value = Math.max(1, Math.ceil(nextTotal / pageSize.value))
+      load()
+      return
+    }
+    rows.value = nextItems
+    total.value = nextTotal
   } catch (e) {
     if (seq === loadSeq) ElMessage.error(errMsg(e))
   } finally {
@@ -90,13 +98,8 @@ function loadFromFirst() {
   load()
 }
 
-async function copyUrl(url) {
-  try {
-    await navigator.clipboard.writeText(url)
-    ElMessage.success('已复制 .strm 直链')
-  } catch {
-    ElMessage.info(url)
-  }
+function copyUrl(url) {
+  return copyText(url)
 }
 
 onMounted(load)

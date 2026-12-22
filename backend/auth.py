@@ -38,9 +38,14 @@ def login_throttled(ip: str = "") -> bool:
     """
     now = time.time()
     with _fail_lock:
-        recs = [t for t in _fail_records.get(ip, []) if now - t < FAIL_WINDOW]
-        _fail_records[ip] = recs
-        _evict_oldest_ip()
+        raw = _fail_records.get(ip)
+        if not raw:
+            return False
+        recs = [t for t in raw if now - t < FAIL_WINDOW]
+        if recs:
+            _fail_records[ip] = recs
+        else:
+            _fail_records.pop(ip, None)
         return len(recs) >= FAIL_LIMIT
 
 
@@ -48,7 +53,10 @@ def record_login_fail(ip: str = ""):
     now = time.time()
     with _fail_lock:
         recs = [t for t in _fail_records.get(ip, []) if now - t < FAIL_WINDOW]
-        recs.append(now)
+        if len(recs) < FAIL_LIMIT:
+            recs.append(now)
+        else:
+            recs[-1] = now
         _fail_records[ip] = recs
         _evict_oldest_ip()
 
@@ -60,11 +68,10 @@ def _load_secret() -> str:
     with _secret_lock:
         if not _jwt_secret:
             if config.SECRET_FILE.exists():
-                _jwt_secret = config.SECRET_FILE.read_text().strip()
+                _jwt_secret = config.SECRET_FILE.read_text(encoding="utf-8").strip()
             if not _jwt_secret:
                 _jwt_secret = secrets.token_hex(32)
-                config.SECRET_FILE.write_text(_jwt_secret)
-                config.secure_file(config.SECRET_FILE)
+                config.write_secret_file(config.SECRET_FILE, _jwt_secret)
     return _jwt_secret
 
 
@@ -96,7 +103,15 @@ def verify_password(password: str, stored: str) -> bool:
 
 def password_needs_rehash(stored: str) -> bool:
     """旧格式/低迭代哈希：验证成功后应调用 hash_password 透明升级。"""
-    return bool(stored) and not stored.startswith("pbkdf2_sha256$")
+    if not stored:
+        return False
+    if not stored.startswith("pbkdf2_sha256$"):
+        return True
+    try:
+        _, iters, _, _ = stored.split("$", 3)
+        return int(iters) < _PBKDF2_ITERATIONS
+    except (ValueError, TypeError):
+        return True
 
 
 # 弱默认密码：首次初始化时检测到这些值会改为生成随机密码（防止 admin123 裸奔公网）
@@ -117,8 +132,7 @@ def _initial_password() -> tuple[str, bool]:
         return pwd, False
     pwd = secrets.token_urlsafe(12)
     try:
-        INITIAL_PASSWORD_FILE.write_text(pwd)
-        config.secure_file(INITIAL_PASSWORD_FILE)
+        config.write_secret_file(INITIAL_PASSWORD_FILE, pwd)
         logstream.warn("system", "⚠️ 未设置 WEB_PASSWORD 或为弱默认值，已生成随机初始密码，"
                                  "请打开 data/initial_password.txt 查看（登录修改密码后该文件自动删除）")
     except OSError:
@@ -153,6 +167,14 @@ def clear_secret_cache():
         _jwt_secret = ""
 
 
+def _notify_ws_revoked() -> None:
+    try:
+        from .api.ws import schedule_close_all_ws
+        schedule_close_all_ws()
+    except Exception:
+        pass
+
+
 def rotate_secret():
     """轮换 JWT 签名密钥：改密/改用户名后使所有已签发 token 立即失效。
 
@@ -161,8 +183,8 @@ def rotate_secret():
     global _jwt_secret
     with _secret_lock:
         _jwt_secret = secrets.token_hex(32)
-        config.SECRET_FILE.write_text(_jwt_secret)
-        config.secure_file(config.SECRET_FILE)
+        config.write_secret_file(config.SECRET_FILE, _jwt_secret)
+    _notify_ws_revoked()
 
 
 def make_token(username: str) -> str:
@@ -190,11 +212,23 @@ def _token_version() -> int:
 
 
 def revoke_all_tokens():
-    """吊销全部已签发 token：递增版本号，check_token 校验 ver 不匹配即拒绝。
+    """吊销全部已签发 token：在事务内原子递增版本号，check_token 校验 ver 不匹配即拒绝。
 
     单管理员系统下「登出即全端下线」代价可控；改密仍走 rotate_secret（连签名密钥一起换）。
     """
-    db.set_setting("token_version", _token_version() + 1)
+    import json
+    with db.transaction() as conn:
+        r = conn.execute("SELECT value FROM settings WHERE key='token_version'").fetchone()
+        try:
+            cur = int(json.loads(r["value"])) if r and r["value"] is not None else 0
+        except (TypeError, ValueError):
+            cur = 0
+        conn.execute(
+            "INSERT INTO settings(key, value) VALUES('token_version', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (json.dumps(cur + 1),),
+        )
+    _notify_ws_revoked()
 
 
 def check_token(token: str) -> str | None:

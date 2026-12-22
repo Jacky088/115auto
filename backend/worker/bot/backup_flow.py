@@ -38,6 +38,8 @@ async def restore_upload_flow(client: httpx.AsyncClient, token: str, chat_id: st
         return "无法读取该文件（Telegram getFile 失败），请重新发送"
     f = await client.get(f"https://api.telegram.org/file/bot{token}/{fp}",
                          timeout=60)
+    if f.status_code != 200:
+        return f"下载备份文件失败（Telegram HTTP {f.status_code}），请重新发送"
     file_name = str(doc.get("file_name") or "").lower()
     try:
         # 大备份文件的 gunzip + json 解析是重 CPU 同步操作，放线程池避免卡事件循环
@@ -55,7 +57,20 @@ async def restore_upload_flow(client: httpx.AsyncClient, token: str, chat_id: st
     _RESTORE_PENDING[chat_id] = (data, time.time())
     return ("⚠️ 检测到备份文件\n" + _backup_summary(data) +
             "\n\n恢复将【覆盖】当前全部配置与业务数据（登录密码、各类密钥凭据与本机登录状态除外）。\n"
-            "确认恢复请回复：/restore confirm（自收到文件起 10 分钟内有效，超时作废；忽略则不会执行恢复）")
+            "确认恢复请点下方按钮，或回复 /restore confirm（10 分钟内有效）")
+
+
+def restore_confirm_keyboard() -> dict:
+    """收到备份文件后的确认/取消内联按钮（兼容手敲 /restore confirm）。"""
+    return {"inline_keyboard": [[
+        {"text": "✅ 确认恢复", "callback_data": "rst:go"},
+        {"text": "❌ 取消", "callback_data": "rst:cancel"},
+    ]]}
+
+
+def cancel_restore(chat_id: str) -> str:
+    _RESTORE_PENDING.pop(chat_id, None)
+    return "已取消恢复"
 
 
 def _restore_guide() -> str:
@@ -82,6 +97,8 @@ def _verify_restore(data: dict) -> str:
                 return f"accounts 数量不一致（备份 {want} 条，实际 {got} 条）"
             continue
         if t == "account_settings":
+            if not want_rows:
+                continue  # 旧版单账户备份无 account_settings 段，恢复时会自动从 settings 回填默认工作区开关
             want = sum(
                 1 for r in want_rows
                 if str((r or {}).get("key") or "") not in db.ACCOUNT_KEEP_SETTINGS
@@ -104,13 +121,17 @@ def _verify_restore(data: dict) -> str:
     for k, v in (data.get("settings") or {}).items():
         if k in db.BACKUP_KEEP_SETTINGS or db.is_runtime_setting_key(k):
             continue
-        if got_map.get(k) != str(v):
+        expected = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+        if got_map.get(k) != expected:
             return f"settings[{k}] 恢复后与备份不一致"
     return ""
 
 
 def _do_restore(chat_id: str) -> str:
-    """执行恢复：校验待确认区 → 写库 → 复核数量 → 返回结果。"""
+    """执行恢复：校验待确认区 → 检查全局恢复锁 → 写库 → 复核数量 → 返回结果。"""
+    from ...api.manage._common import RESTORE_LOCK
+    if RESTORE_LOCK.locked():
+        return "已有备份恢复任务正在执行，请等待完成后再试"
     pending = _RESTORE_PENDING.pop(chat_id, None)
     if not pending:
         return _restore_guide()

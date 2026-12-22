@@ -80,6 +80,7 @@ class AccountGate:
             self.media_progress.clear()
 
     def try_begin_exclusive(self, mode: str, require_running: bool = True) -> tuple[bool, str]:
+        global _cancel_requested
         if mode not in ("auto_move", "organize", "scrape", "strm", "dedupe"):
             return False, f"无效的独占模式: {mode}"
         if require_running and str(db.get_setting("running", False)).lower() != "true":
@@ -91,6 +92,8 @@ class AccountGate:
             self.active_mode = mode
             self.state = "draining"
             self.cancel_requested = False
+            if self.is_legacy_default:
+                _cancel_requested = False
             now = time.time()
             self.set_media_progress({"mode": mode, "phase": "draining", "started_at": now, "updated_at": now})
             return True, ""
@@ -196,13 +199,46 @@ def is_exclusive_busy(account_id: int | None = None) -> bool:
     return for_account(account_id).is_exclusive_busy()
 
 
+def any_exclusive_busy() -> bool:
+    """检查是否存在任意工作区处于互斥写任务（排空或整理中）。"""
+    with _gates_lock:
+        gates = list(_gates.values())
+    return any(g.is_exclusive_busy() for g in gates)
+
+
+def any_transfer_active() -> bool:
+    """检查是否存在任意工作区正在执行转存提交。"""
+    with _gates_lock:
+        gates = list(_gates.values())
+    return any(g.transfer_active for g in gates)
+
+
 def request_cancel(account_id: int | None = None) -> None:
-    """请求温和中止当前正在运行的整理/刮削批次。"""
+    """请求温和中止指定工作区正在运行的整理/刮削批次。"""
     global _cancel_requested
     g = for_account(account_id)
     g.cancel_requested = True
     if g.is_legacy_default:
         _cancel_requested = True
+
+
+def request_cancel_all() -> None:
+    """请求温和中止全部工作区正在运行的整理/刮削/分流/STRM/去重批次（全局停机用）。"""
+    global _cancel_requested
+    with _gates_lock:
+        gates = list(_gates.values())
+    for g in gates:
+        g.cancel_requested = True
+    _cancel_requested = True
+
+
+def remove_account_gate(account_id: int) -> None:
+    """清理已删除工作区对应的内存门闸对象，防止残留引用泄漏。"""
+    aid = int(account_id)
+    with _gates_lock:
+        g = _gates.pop(aid, None)
+    if g is not None:
+        g.reset_for_tests()
 
 
 def clear_cancel(account_id: int | None = None) -> None:
@@ -221,10 +257,12 @@ async def is_cancel_requested_async(account_id: int | None = None) -> bool:
     return str(val).lower() != "true"
 
 
-def is_cancel_requested(account_id: int | None = None) -> bool:
+def is_cancel_requested(account_id: int | None = None, *, check_running: bool = True) -> bool:
     g = for_account(account_id)
     if g.cancel_requested or (g.is_legacy_default and _cancel_requested):
         return True
+    if not check_running:
+        return False
     return str(db.get_setting("running", False)).lower() != "true"
 
 

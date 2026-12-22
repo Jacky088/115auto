@@ -277,18 +277,20 @@ function changeScheduleType(type) {
   props.cfg.media_organize_schedule_type = type
   if (type === 'fixed_times' && (!props.cfg.media_organize_fixed_times || !props.cfg.media_organize_fixed_times.length)) {
     props.cfg.media_organize_fixed_times = ['06:00', '12:00', '18:00']
-    toast.info('已为您预置常用时间点 [06:00, 12:00, 18:00]，请点击「保存设置」生效')
+    toast.info('已为您预置常用时间点 06:00、12:00、18:00，请点击「保存设置」生效')
   }
 }
 
 function addFixedTime() {
   if (!newFixedTime.value) return
-  const t = newFixedTime.value.trim()
-  if (!/^([01]?\d|2[0-3]):([0-5]\d)$/.test(t)) {
+  const raw = newFixedTime.value.trim()
+  const m = raw.match(/^([01]?\d|2[0-3]):([0-5]\d)$/)
+  if (!m) {
     newFixedTime.value = ''
     alertWarning({ title: '时间格式不合法', message: '时间格式须为 HH:MM（如 06:00）。' })
     return
   }
+  const t = `${String(Number(m[1])).padStart(2, '0')}:${m[2]}`
   const cur = Array.isArray(props.cfg.media_organize_fixed_times) ? [...props.cfg.media_organize_fixed_times] : []
   if (cur.includes(t)) {
     newFixedTime.value = ''

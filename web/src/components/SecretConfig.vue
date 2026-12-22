@@ -4,6 +4,7 @@
     <template v-if="configured && !editing">
       <div class="sc-ok">
         <el-tag type="success" effect="plain" size="small">✓ 已配置（不回显）</el-tag>
+        <slot name="ok-extra" />
         <el-button text type="primary" size="small" @click="$emit('open'); editing = true">更换</el-button>
       </div>
     </template>

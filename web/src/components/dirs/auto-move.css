@@ -1,0 +1,185 @@
+/* 定时自动归档分流组件样式（作用域限定在 .dirs-page 下） */
+
+/* 功能特性开关卡片网格（基础胶囊样式复用全局 patterns.css） */
+.dirs-page .feature-switches-grid {
+  grid-template-columns: repeat(2, 1fr);
+}
+.dirs-page .feature-switch-pill.is-disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  background: var(--el-fill-color-lighter, #f5f7fa);
+}
+
+/* 固定时间点区域 */
+.dirs-page .fixed-times-layout {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.dirs-page .fixed-tags-scroll {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.dirs-page .fixed-time-tag {
+  font-size: var(--fs-caption);
+  font-weight: 600;
+  padding: 2px 8px;
+  height: 26px;
+}
+.dirs-page .empty-tag-tip {
+  font-size: var(--fs-caption);
+  color: var(--el-text-color-secondary, #909399);
+}
+.dirs-page .time-select-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+/* 48 小时执行时间预测嵌入卡片 */
+.dirs-page .prediction-box {
+  background: var(--el-bg-color, #ffffff);
+  border: 1px dashed rgba(37, 107, 245, 0.28);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-top: auto;
+}
+.dirs-page .prediction-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-caption);
+  font-weight: 600;
+  color: var(--el-text-color-regular);
+  margin-bottom: 8px;
+}
+.dirs-page .prediction-tags {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.dirs-page .prediction-chip {
+  font-size: var(--fs-caption);
+  font-weight: 500;
+}
+
+/* 排空 / 整理中状态条 */
+.dirs-page .drain-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: rgba(230, 162, 60, 0.1);
+  border: 1px solid rgba(230, 162, 60, 0.3);
+  border-radius: var(--radius-sm, 6px);
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  color: #b45309;
+  font-size: var(--fs-caption);
+  line-height: 1.5;
+}
+html.dark .dirs-page .drain-banner {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.35);
+  color: #fbbf24;
+}
+
+.dirs-page .organizing-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: rgba(37, 107, 245, 0.08);
+  border: 1px solid rgba(37, 107, 245, 0.24);
+  border-radius: var(--radius-sm, 6px);
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  color: var(--el-color-primary, #256bf5);
+  font-size: var(--fs-caption);
+  line-height: 1.5;
+}
+
+/* 长胶囊双选分段开关（Linear 工业分段轨道规范） */
+.dirs-page .capsule-toggle {
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  background: #f1f3f7;
+  padding: 2px;
+  gap: 2px;
+  box-sizing: border-box;
+  user-select: none;
+  cursor: pointer;
+  transition: all .18s ease;
+}
+html.dark .dirs-page .capsule-toggle {
+  border-color: rgba(255, 255, 255, 0.08);
+  background: #141722;
+}
+.dirs-page .capsule-toggle.is-disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+.dirs-page .capsule-seg {
+  flex: 1;
+  height: 100%;
+  border: none;
+  background: transparent;
+  font-family: inherit;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 14px;
+  border-radius: 6px;
+  font-size: var(--fs-caption);
+  font-weight: 500;
+  color: var(--saas-text-sub, #64748b);
+  white-space: nowrap;
+  transition: all .18s cubic-bezier(0.4, 0, 0.2, 1);
+  cursor: pointer;
+}
+html.dark .dirs-page .capsule-seg {
+  color: #9da4b3;
+}
+
+/* 未选中时悬停 */
+.dirs-page .capsule-seg:not(.is-active):hover {
+  background: rgba(0, 0, 0, 0.05);
+  color: #0f172a;
+}
+html.dark .dirs-page .capsule-seg:not(.is-active):hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: #f1f3f7;
+}
+
+/* 选中高亮（Linear 实心浮动分段） */
+.dirs-page .capsule-seg.is-active {
+  background: var(--el-color-primary, #256bf5);
+  color: #ffffff !important;
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
+}
+html.dark .dirs-page .capsule-seg.is-active {
+  background: var(--el-color-primary, #256bf5);
+  color: #ffffff !important;
+}
+
+/* 中间分隔符（Linear 独立分段模式无需竖线） */
+.dirs-page .capsule-divider {
+  display: none;
+}
+
+@media (max-width: 768px) {
+  .dirs-page .feature-switches-grid {
+    grid-template-columns: 1fr;
+  }
+  .dirs-page .capsule-toggle {
+    width: 100%;
+  }
+}

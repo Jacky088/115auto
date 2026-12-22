@@ -168,9 +168,25 @@ def enqueue_transfer(body: dict):
     title = str(body.get("title") or "")[:200]
     from ..core import classifier
     cat = classifier.classify(title, account_id=aid)[0] if title else ""
-    target_dir = classifier.resolve_target(cat, account_id=aid)
-    if not target_dir:
-        target_dir = str(db.get_account_setting(aid, "default_target_dir", "/来自TG的转存") or "/来自TG的转存")
+    if cat:
+        route_row = db.query("SELECT target_dir FROM routes WHERE account_id=? AND category=?", (aid, cat), one=True)
+        if route_row is not None:
+            raw_td = str(route_row["target_dir"] or "").strip()
+            if not raw_td or raw_td.lower() == "skip":
+                raise HTTPException(400, f"分类「{cat}」的分享转存目录已设为跳过")
+            target_dir = raw_td
+        else:
+            uncls = str(db.get_account_setting(aid, "unclassified_action", "skip") or "skip").strip()
+            if uncls.lower() == "skip":
+                target_dir = str(db.get_account_setting(aid, "default_target_dir", "/来自TG的转存") or "/来自TG的转存")
+            else:
+                target_dir = uncls
+    else:
+        uncls = str(db.get_account_setting(aid, "unclassified_action", "skip") or "skip").strip()
+        if uncls.lower() == "skip":
+            target_dir = str(db.get_account_setting(aid, "default_target_dir", "/来自TG的转存") or "/来自TG的转存")
+        else:
+            target_dir = uncls
     row = db.query("SELECT id, status FROM transfers WHERE account_id=? AND share_code=?"
                    " AND status IN ('queued','running','submitted','success') ORDER BY id LIMIT 1",
                    (aid, code), one=True)

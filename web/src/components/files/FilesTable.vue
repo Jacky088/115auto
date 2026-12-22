@@ -1,26 +1,29 @@
 <template>
-  <div>
+  <div class="files-table-wrap" @contextmenu="onTableContextMenu">
     <el-table
       ref="tableRef"
       :data="items"
       size="small"
       v-loading="loading"
       row-key="id"
+      :row-class-name="rowClassName"
       @selection-change="$emit('selection-change', $event)"
+      @cell-click="onCellClick"
       @row-dblclick="$emit('row-dblclick', $event)"
+      @row-contextmenu="onRowContextMenu"
       @sort-change="$emit('sort-change', $event)"
     >
       <template #empty>
         <el-empty v-if="!loading" :image-size="60" :description="emptyDesc" />
       </template>
-      <el-table-column type="selection" width="44" />
+      <el-table-column type="selection" width="48" />
       <el-table-column prop="name" label="名称" min-width="280" sortable="custom">
         <template #default="{ row }">
           <div
             class="file-name"
             role="button"
             tabindex="0"
-            :aria-label="(row.is_dir ? '打开目录 ' : '选择文件 ') + row.name"
+            :aria-label="(row.is_dir ? '打开目录 ' : '查看详情 ') + row.name"
             @click="$emit('name-click', row)"
             @keydown.enter="$emit('name-click', row)"
             @keydown.space.prevent="$emit('name-click', row)"
@@ -28,7 +31,7 @@
             <el-icon :size="17" :class="rowIconClass(row)">
               <component :is="rowIconName(row)" />
             </el-icon>
-            <span class="file-text" :title="row.name">{{ row.name }}</span>
+            <span class="file-text">{{ row.name }}</span>
             <el-tag v-if="row.is_dir" size="small" type="warning" effect="plain" class="dir-tag">目录</el-tag>
           </div>
         </template>
@@ -68,18 +71,25 @@
         <template #default="{ row }">
           <div class="table-actions">
             <el-button v-if="row.is_dir" text type="primary" @click="$emit('open-dir', row)">打开</el-button>
-            <el-button text @click="$emit('show-detail', row)">详情</el-button>
+            <el-button text class="detail-btn" @click="$emit('show-detail', row)">详情</el-button>
             <el-dropdown trigger="click" @command="$emit('row-command', $event, row)">
-              <el-button text class="more-btn"><el-icon><MoreFilled /></el-icon></el-button>
+              <el-button text class="more-btn" aria-label="更多操作"><el-icon><MoreFilled /></el-icon></el-button>
               <template #dropdown>
                 <el-dropdown-menu>
+                  <el-dropdown-item v-if="row.is_dir" command="open_dir">打开目录</el-dropdown-item>
+                  <el-dropdown-item v-if="row.is_dir" command="calc_dir_stat" :disabled="!!dirStatLoading[row.id]">
+                    {{ dirStats[row.id] ? '刷新目录大小' : '统计目录大小' }}
+                  </el-dropdown-item>
+                  <el-dropdown-item v-if="row.is_dir" command="bookmark_row">
+                    {{ isBookmarked(row.id) ? '取消常用目录收藏' : '收藏到常用目录' }}
+                  </el-dropdown-item>
                   <el-dropdown-item v-if="isSearching && row.parent_id" command="locate_parent">
                     进入所在目录
                   </el-dropdown-item>
-                  <el-dropdown-item v-if="!isSearching" command="copy_path">复制路径</el-dropdown-item>
-                  <el-dropdown-item command="move_to">移动到…</el-dropdown-item>
-                  <el-dropdown-item command="copy">复制</el-dropdown-item>
-                  <el-dropdown-item command="cut">剪切</el-dropdown-item>
+                  <el-dropdown-item command="copy_name">复制名称</el-dropdown-item>
+                  <el-dropdown-item command="move_to" :disabled="busy">移动到…</el-dropdown-item>
+                  <el-dropdown-item command="copy" :disabled="busy">复制</el-dropdown-item>
+                  <el-dropdown-item command="cut" :disabled="busy">剪切</el-dropdown-item>
                   <el-dropdown-item command="rename" :disabled="busy">重命名</el-dropdown-item>
                   <el-dropdown-item command="delete" divided class="danger-dropdown-item" :disabled="busy">删除</el-dropdown-item>
                 </el-dropdown-menu>
@@ -123,7 +133,7 @@ import { Loading, MoreFilled } from '@element-plus/icons-vue'
 import { fmtSize, fmtTime } from '../../api'
 import { formatDirStatSize, rowIconClass, rowIconName } from './fileIcons'
 
-defineProps({
+const props = defineProps({
   items: { type: Array, default: () => [] },
   loading: { type: Boolean, default: false },
   busy: { type: Boolean, default: false },
@@ -137,13 +147,17 @@ defineProps({
   folderCount: { type: Number, default: null },
   fileCount: { type: Number, default: null },
   clipboard: { type: Object, default: null },
+  bookmarkedIds: { type: Array, default: () => [] },
   page: { type: Number, default: 1 },
   size: { type: Number, default: 50 },
+  ctxActiveId: { type: [String, Number], default: '' },
 })
 
 const emit = defineEmits([
   'selection-change',
   'row-dblclick',
+  'row-contextmenu',
+  'blank-contextmenu',
   'sort-change',
   'name-click',
   'open-dir',
@@ -155,6 +169,21 @@ const emit = defineEmits([
   'size-change',
 ])
 
+const isBookmarked = (id) => props.bookmarkedIds.some((x) => String(x) === String(id))
+
+const onRowContextMenu = (row, column, event) => {
+  if (event?.shiftKey) return
+  event?.preventDefault?.()
+  emit('row-contextmenu', event, row)
+}
+
+const onTableContextMenu = (event) => {
+  if (event?.shiftKey) return
+  if (event?.target?.closest?.('.el-table__row, .el-table__header-wrapper, .pager')) return
+  event?.preventDefault?.()
+  emit('blank-contextmenu', event)
+}
+
 const onCurrentChange = (val) => {
   emit('update:page', val)
   emit('page-change', val)
@@ -162,9 +191,23 @@ const onCurrentChange = (val) => {
 
 const tableRef = ref(null)
 
+const rowClassName = ({ row }) => (
+  props.ctxActiveId !== '' && String(row?.id) === String(props.ctxActiveId)
+    ? 'is-ctx-active'
+    : ''
+)
+
+const onCellClick = (row, column, cell, event) => {
+  if (column?.type !== 'selection') return
+  // 若直接点中 el-checkbox 本体，交由组件原生逻辑处理，避免重复切换
+  if (event?.target?.closest?.('.el-checkbox')) return
+  tableRef.value?.toggleRowSelection?.(row)
+}
+
 defineExpose({
   sort: (prop, order) => tableRef.value?.sort(prop, order),
   clearSort: () => tableRef.value?.clearSort(),
   clearSelection: () => tableRef.value?.clearSelection(),
+  toggleRowSelection: (row, selected) => tableRef.value?.toggleRowSelection?.(row, selected),
 })
 </script>

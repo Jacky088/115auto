@@ -2,9 +2,15 @@
   <el-card shadow="never" class="page-card">
     <template #header>
       <div class="toolbar" style="margin-bottom: 0">
-        <span>黑名单</span>
-        <span style="color: var(--text-muted); font-size: var(--fs-caption)">
-          频道/关键词命中会在提取链接前拦截；命中放行词可跳过频道/关键词黑名单；文件名正则与分享体积下限在转存前复核，命中记录可复核放行
+        <span class="info-tip-label">
+          <span>黑名单</span>
+          <el-tooltip
+            placement="top"
+            effect="dark"
+            content="频道/关键词命中会在提取链接前拦截；命中放行词可跳过频道/关键词黑名单；文件名正则与分享体积下限在转存前复核，命中记录可复核放行。"
+          >
+            <el-icon class="info-tip-icon" :size="14" tabindex="0" aria-label="查看黑名单说明"><InfoFilled /></el-icon>
+          </el-tooltip>
         </span>
       </div>
     </template>
@@ -104,7 +110,7 @@
               role="button"
               tabindex="0"
               aria-label="查看拦截详情"
-              :title="row.text"
+              :data-full-tip="row.text"
               @click="openDetail(row)"
               @keydown.enter="openDetail(row)"
               @keydown.space.prevent="openDetail(row)"
@@ -204,6 +210,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
+import { InfoFilled } from '@element-plus/icons-vue'
 import { api, errMsg, fmtTime, highlightLinks, saveOk } from '../../api'
 import { alertWarning, confirmAction } from '../../composables/confirmDialog'
 import { usePersistedTab } from '../../composables/usePersistedTab'
@@ -320,18 +327,17 @@ const addBlacklistItem = async () => {
   }
   if (blTab.value === 'file_pattern') {
     const lines = blNewValue.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
-    for (const line of lines) {
-      if (line.length > 500) {
-        alertWarning({ title: '正则过长', message: `「${line.slice(0, 30)}…」超过 500 个字符限制` })
+    try {
+      const { data } = await api.post('/api/rules/validate', { patterns: lines })
+      const bad = (data?.results || []).find((r) => r.error)
+      if (bad) {
+        const line = lines[bad.index] || ''
+        alertWarning({ title: '正则校验未通过', message: `「${line.slice(0, 30)}」：${bad.error}（已保留输入内容供修改）` })
         return
       }
-      try {
-        new RegExp(line.replace(/\(\?[imsx]+\)/g, ''), 'i')
-      } catch (e) {
-        blNewValue.value = ''
-        alertWarning({ title: '正则语法错误', message: `「${line.slice(0, 30)}」语法无效：${e.message}` })
-        return
-      }
+    } catch (e) {
+      alertWarning({ title: '正则校验失败', message: errMsg(e) })
+      return
     }
   }
   try {

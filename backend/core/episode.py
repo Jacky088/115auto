@@ -17,14 +17,16 @@ import re
 _VIDEO_EXTS = frozenset({
     ".mp4", ".mkv", ".ts", ".mov", ".avi", ".flv", ".wmv", ".m2ts", ".rmvb", ".iso",
 })
-_DUP_SUFFIX_RE = re.compile(r"[\s\._-]*[\(\[（【]\s*([1-9]\d{0,2})\s*[\)\]）】]$")
+_DUP_SUFFIX_RE = re.compile(
+    r"[\s\._-]*(?:[\(（]\s*([1-9]\d?)\s*[\)）]|[\[\【]\s*([1-9])\s*[\]\】])$"
+)
 
 _SEASON_EP = re.compile(
-    r"[Ss]0*(\d{1,4})[\s\.\-_]*[Ee](\d{1,4})(?:E0*(\d{1,4}))?(?:[Pp]0*(\d{1,2}))?"
+    r"(?<![0-9A-Za-z])[Ss]0*(\d{1,4})[\s\.\-_]*[Ee](\d{1,4})(?:[Ee]0*(\d{1,4}))?(?:[Pp]0*(\d{1,2}))?(?![0-9A-Za-z])"
 )
 # E12 / EP12：前面不能紧邻数字或字母（避免 S01E12 里的 E12、ED2K 之类误判）；
-# E1P2 / E12P2（分 P 双集文件）P 段号随集号一并消耗
-_EP = re.compile(r"(?<![0-9A-Za-z])[Ee][Pp]?\s?(\d{1,4})(?:[Pp]0*(\d{1,2}))?(?![0-9])")
+# 右边界同样禁止紧邻数字或字母（避免 E1080p / EP265 / E4K 误判为集数）
+_EP = re.compile(r"(?<![0-9A-Za-z])[Ee][Pp]?\s?(\d{1,4})(?:[Pp]0*(\d{1,2}))?(?![0-9A-Za-z])")
 _CN = re.compile(r"第\s*(\d{1,4}|[零一二三四五六七八九十百两]{1,6})\s*([集话話期])")
 # 12集 / 12话 / 12期（无「第」字，频道常见写法）；集号放宽到 4 位（千集长寿番 / 综艺年季期数）。
 # 右边界排除「集合/分类/期刊」等把普通词拆出假集号的写法（如 10集合类、2024期刊）
@@ -47,8 +49,8 @@ _CN_PART_RE = re.compile(
 
 _EP_KINDS = {"集": "ep", "话": "ep", "話": "ep", "期": "period"}
 
-# 「全39集」合集帖：整体发售不代表追更到 39 集，解析前剥离，防止订阅进度虚高
-TOTAL_EPS_RE = re.compile(r"全\s*\d+\s*[集话話]")
+# 「全39集 / 共12集 / 总12集 / 12集全 / 全12期」合集帖：整体发售不代表追更到最后一集
+TOTAL_EPS_RE = re.compile(r"(?:[全共总]\s*\d+\s*[集话話期]|\d+\s*[集话話期]\s*全)")
 # 「更新至12集 / 更至12集」：进度提示语，同剧匹配时一并剥离
 _UPDATE_MARK_RE = re.compile(r"(?:更新至|更至|更到|连载至)\s*\d*\s*[集话話期]?")
 _RANGE_MAX_SPAN = 500  # 范围集跨度上限：防误把两个不相关数字拼成超大区间
@@ -112,8 +114,12 @@ def parse_season(text: str) -> int | None:
     m = re.search(r"(?<![0-9a-zA-Z])[sS]0*(\d{1,2})(?![0-9a-zA-Z])", t)
     if m:
         return int(m.group(1))
-    # 5. 特别篇 / SP / Specials（排除常规季数标记后再命中特别篇）
-    if re.search(r"特别篇|(?<![a-zA-Z0-9])sp(?:\d{1,3})?(?![a-zA-Z])|specials?", t, re.IGNORECASE):
+    # 5. 特别篇 / SP / Specials（排除常规季数标记及 Special Edition/Ops 等标题词后再命中特别篇）
+    if re.search(
+        r"特别篇|(?<![a-zA-Z0-9])sp(?:\d{1,3})?(?![a-zA-Z])|(?<![a-zA-Z0-9])specials?(?![a-zA-Z0-9]|\s+(?:edition|ops|unit|agent|force|report|features?|offer))",
+        t,
+        re.IGNORECASE,
+    ):
         return 0
     return None
 
@@ -142,6 +148,35 @@ def _range_episode(t: str) -> tuple[int | None, int, str] | None:
     return None
 
 
+def parse_range(text: str) -> tuple[int | None, int | None, int | None, str]:
+    """解析 (季, 起始集, 结束集, 类型)。单集时 start == end，无集数时均为 None。"""
+    t = TOTAL_EPS_RE.sub(" ", str(text or ""))
+    season = parse_season(t)
+    m = _RANGE_SEASON_EP.search(t)
+    if m:
+        st, ed = int(m.group(2)), int(m.group(3))
+        if ed >= st and ed - st <= _RANGE_MAX_SPAN:
+            return int(m.group(1)), st, ed, "ep"
+    m = _RANGE_CN_EP.search(t)
+    if m:
+        st, ed, kch = int(m.group(1)), int(m.group(2)), m.group(3)
+        if ed >= st and ed - st <= _RANGE_MAX_SPAN:
+            return season, st, ed, _EP_KINDS.get(kch, "ep")
+    m = _RANGE_EP.search(t)
+    if m:
+        st, ed = int(m.group(1)), int(m.group(2))
+        if ed >= st and ed - st <= _RANGE_MAX_SPAN:
+            return season, st, ed, "ep"
+    m = _SEASON_EP.search(t)
+    if m:
+        st, ed = int(m.group(2)), int(m.group(3) or 0)
+        if ed and ed >= st and ed - st <= _RANGE_MAX_SPAN:
+            return int(m.group(1)), st, ed, "ep"
+        return int(m.group(1)), st, st, "ep"
+    s2, e2, kind = parse(t)
+    return s2, e2, e2, kind
+
+
 def parse(text: str) -> tuple[int | None, int | None, str]:
     """解析 (季, 集/期号, 类型)。类型：ep=剧集，period=综艺期数。
 
@@ -161,7 +196,10 @@ def parse(text: str) -> tuple[int | None, int | None, str]:
         return int(m.group(1)), ep, "ep"
     m = _EP.search(t)
     if m:
-        return season, int(m.group(1)), "ep"
+        ep_num = int(m.group(1))
+        # 避免 WALL-E 2008 / Formula E 2024 等连字符/独立单词后紧跟 4 位年份被误判为集数
+        if not (1900 <= ep_num <= 2099 and not m.group(2)):
+            return season, ep_num, "ep"
     m = _CN.search(t)
     if m:
         return season, cn_to_int(m.group(1)), _EP_KINDS.get(m.group(2), "ep")
@@ -225,21 +263,21 @@ def extract_episode_keys(
     m = _RANGE_SEASON_EP.search(stem)
     if m:
         s_val, st, ed = int(m.group(1)), int(m.group(2)), int(m.group(3))
-        if 0 <= (ed - st) <= 30:
+        if 0 <= (ed - st) <= _RANGE_MAX_SPAN:
             season, ep_start, ep_end, kind = s_val, st, ed, "ep"
 
     if ep_start is None:
         m = _RANGE_CN_EP.search(stem)
         if m:
             st, ed, kch = int(m.group(1)), int(m.group(2)), m.group(3)
-            if 0 <= (ed - st) <= 30:
+            if 0 <= (ed - st) <= _RANGE_MAX_SPAN:
                 ep_start, ep_end, kind = st, ed, _EP_KINDS.get(kch, "ep")
 
     if ep_start is None:
         m = _RANGE_EP.search(stem)
         if m:
             st, ed = int(m.group(1)), int(m.group(2))
-            if 0 <= (ed - st) <= 30:
+            if 0 <= (ed - st) <= _RANGE_MAX_SPAN:
                 ep_start, ep_end, kind = st, ed, "ep"
 
     if ep_start is None:
@@ -247,7 +285,7 @@ def extract_episode_keys(
         m = _SEASON_EP.search(stem)
         if m and m.group(3):
             s_val, st, ed = int(m.group(1)), int(m.group(2)), int(m.group(3))
-            if 0 <= (ed - st) <= 30:
+            if 0 <= (ed - st) <= _RANGE_MAX_SPAN:
                 season, ep_start, ep_end, kind = s_val, st, ed, "ep"
 
     if ep_start is None:

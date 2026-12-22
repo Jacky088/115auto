@@ -11,14 +11,16 @@ from .backup_flow import (
     _do_restore,
     _restore_allowed,
     _restore_guide,
+    cancel_restore,
+    restore_confirm_keyboard,
     restore_upload_flow,
     send_backup_flow,
 )
 from .bind_flow import handle_bind_command
 from .link_flow import (
-    _bot_enqueue_links,
-    _parse_link_header,
     _usage_add,
+    handle_link_pick,
+    prepare_bare_link_card,
 )
 from .scrape_flow import _handle_scid_command, _handle_scrape_callback
 from .state import _tg_proxy
@@ -33,6 +35,7 @@ from .sub_flow import (
 from . import state
 from .menu_flow import (  # noqa: F401
     _archive_status,
+    _archive_view,
     _check_sender,
     _handle_callback,
     _handle_command,
@@ -43,6 +46,37 @@ from .menu_flow import (  # noqa: F401
     _tb,
     register_bot_menu,
 )
+
+
+async def _send_msg(client: httpx.AsyncClient, token: str, chat_id: str,
+                    text: str, reply_markup: dict | None = None) -> None:
+    payload = {"chat_id": str(chat_id), "text": text}
+    if reply_markup is not None:
+        payload["reply_markup"] = reply_markup
+    try:
+        await client.post(f"https://api.telegram.org/bot{token}/sendMessage", json=payload)
+    except Exception:
+        pass
+
+
+async def _edit_msg(client: httpx.AsyncClient, token: str, chat_id: str,
+                    message_id: int | None, text: str,
+                    reply_markup: dict | None = None) -> None:
+    if message_id and int(message_id) > 0:
+        payload = {
+            "chat_id": str(chat_id),
+            "message_id": int(message_id),
+            "text": text,
+            "reply_markup": reply_markup if reply_markup is not None else {"inline_keyboard": []},
+        }
+        try:
+            resp = await client.post(
+                f"https://api.telegram.org/bot{token}/editMessageText", json=payload)
+            if resp.status_code == 200:
+                return
+        except Exception:
+            pass
+    await _send_msg(client, token, chat_id, text, reply_markup=reply_markup)
 
 
 async def bot_command_loop():
@@ -89,8 +123,13 @@ async def bot_command_loop():
                     logstream.info("system", "TG Bot 远程指令已启动（/help 查看指令）")
                     announced = fingerprint
                 while True:
-                    # 配置变化 → 退出内层循环，用新配置重建客户端
-                    cur_token, cur_chat, cur_proxy = await asyncio.to_thread(_bot_cfg)
+                    # 配置变化 → 退出内层循环，用新配置重建客户端（瞬时 DB 锁冲突跳过本轮不拆连接）
+                    try:
+                        cur_token, cur_chat, cur_proxy = await asyncio.to_thread(_bot_cfg)
+                    except Exception as cfg_err:
+                        logstream.warn("system", f"TG Bot 读取配置暂败，稍后重试: {cfg_err}")
+                        await asyncio.sleep(3)
+                        continue
                     if cur_token != token or cur_chat != chat_id or cur_proxy != proxy:
                         break
                     params = {"timeout": 25, "offset": state._last_update_id + 1,
@@ -121,14 +160,10 @@ async def bot_command_loop():
                                 {"chat": cq.get("message", {}).get("chat", {}),
                                  "from": cq.get("from") or {}})
                             if not sender_ok:
-                                try:
-                                    await client.post(
-                                        f"https://api.telegram.org/bot{token}/sendMessage",
-                                        json={"chat_id": chat_id, "text": sender_hint})
-                                except Exception:
-                                    pass
+                                await _send_msg(client, token, chat_id, sender_hint)
                                 continue
                             cb_raw = str(cq.get("data") or "")
+                            cb_msg_id = cq.get("message", {}).get("message_id")
                             if cb_raw.startswith(("m:", "sc")):
                                 await _handle_scrape_callback(client, token, chat_id, cq)
                                 continue
@@ -138,81 +173,69 @@ async def bot_command_loop():
                                     json={"callback_query_id": cq.get("id")})
                             except Exception:
                                 pass
-                            # 订阅搜索点选：独立流程，回复新消息
-                            if (cq.get("data") or "").startswith("subpick:"):
-                                await _handle_subpick(client, token, chat_id, cq["data"])
+                            # 直发裸链接分类点选：原位更新并收起按钮防连点
+                            if cb_raw.startswith("lk:"):
+                                reply = await asyncio.to_thread(handle_link_pick, cb_raw)
+                                await _edit_msg(client, token, chat_id, cb_msg_id, reply)
                                 continue
-                            # 向前补全：候选点选 / 确认执行 / 取消
-                            if (cq.get("data") or "").startswith("bfpick:"):
-                                parts = (cq.get("data") or "").split(":")
+                            # 备份恢复按钮确认/取消
+                            if cb_raw in ("rst:go", "rst:cancel"):
+                                cb_chat = cq.get("message", {}).get("chat", {}) or {}
+                                allowed, hint = _restore_allowed({"chat": cb_chat})
+                                if not allowed:
+                                    await _send_msg(client, token, chat_id, hint)
+                                    continue
+                                if cb_raw == "rst:cancel":
+                                    reply = cancel_restore(str(cb_chat.get("id") or chat_id))
+                                else:
+                                    reply = await asyncio.to_thread(
+                                        _do_restore, str(cb_chat.get("id") or chat_id))
+                                await _edit_msg(client, token, chat_id, cb_msg_id, reply)
+                                continue
+                            # 订阅搜索点选：原位收起按钮防连点
+                            if cb_raw.startswith("subpick:"):
+                                await _handle_subpick(client, token, chat_id, cb_raw, int(cb_msg_id or 0))
+                                continue
+                            # 向前补全：候选点选 / 确认执行 / 取消（均原位编辑防连点）
+                            if cb_raw.startswith("bfpick:"):
+                                parts = cb_raw.split(":")
                                 try:
                                     tid = int(parts[1])
                                     ep_hint = int(parts[2]) if len(parts) > 2 else 0
                                 except ValueError:
                                     tid, ep_hint = 0, 0
-                                reply, kb = await asyncio.to_thread(
-                                    _backfill_confirm, tid, ep_hint)
-                                payload = {"chat_id": chat_id, "text": reply}
-                                if kb:
-                                    payload["reply_markup"] = kb
-                                try:
-                                    await client.post(
-                                        f"https://api.telegram.org/bot{token}/sendMessage",
-                                        json=payload)
-                                except Exception:
-                                    pass
+                                reply, kb = await asyncio.to_thread(_backfill_confirm, tid, ep_hint)
+                                await _edit_msg(client, token, chat_id, cb_msg_id, reply, reply_markup=kb)
                                 continue
-                            if (cq.get("data") or "") == "c:backup":
+                            if cb_raw == "c:backup":
                                 cb_chat = cq.get("message", {}).get("chat", {}) or {}
                                 allowed, hint = _backup_allowed({"chat": cb_chat})
                                 if not allowed:
-                                    try:
-                                        await client.post(
-                                            f"https://api.telegram.org/bot{token}/sendMessage",
-                                            json={"chat_id": chat_id, "text": hint})
-                                    except Exception:
-                                        pass
+                                    await _send_msg(client, token, chat_id, hint)
                                     continue
                                 try:
                                     await send_backup_flow(client, token, chat_id)
                                 except Exception as e:
                                     logstream.error("system", f"Bot 发送备份流程异常: {logstream.exc(e)}")
                                 continue
-                            if (cq.get("data") or "").startswith("bfgo:"):
-                                parts = (cq.get("data") or "").split(":")
+                            if cb_raw.startswith("bfgo:"):
+                                parts = cb_raw.split(":")
                                 try:
                                     tid = int(parts[1])
                                     ep_hint = int(parts[2]) if len(parts) > 2 else 0
                                 except ValueError:
                                     tid, ep_hint = 0, 0
                                 reply = await _backfill_execute(tid, ep_hint)
-                                try:
-                                    await client.post(
-                                        f"https://api.telegram.org/bot{token}/sendMessage",
-                                        json={"chat_id": chat_id, "text": reply})
-                                except Exception:
-                                    pass
+                                await _edit_msg(client, token, chat_id, cb_msg_id, reply)
                                 continue
-                            if (cq.get("data") or "").startswith("bfcancel:"):
-                                try:
-                                    await client.post(
-                                        f"https://api.telegram.org/bot{token}/sendMessage",
-                                        json={"chat_id": chat_id, "text": "已取消"})
-                                except Exception:
-                                    pass
+                            if cb_raw.startswith("bfcancel:"):
+                                await _edit_msg(client, token, chat_id, cb_msg_id, "已取消")
                                 continue
                             # 归档确认：a:run 异步执行（可能耗时数分钟），a:cancel 原位改回执
-                            if (cq.get("data") or "") == "a:cancel":
-                                try:
-                                    await client.post(
-                                        f"https://api.telegram.org/bot{token}/editMessageText",
-                                        json={"chat_id": chat_id,
-                                              "message_id": cq.get("message", {}).get("message_id"),
-                                              "text": "已取消归档"})
-                                except Exception:
-                                    pass
+                            if cb_raw == "a:cancel":
+                                await _edit_msg(client, token, chat_id, cb_msg_id, "已取消归档")
                                 continue
-                            if (cq.get("data") or "") == "a:run":
+                            if cb_raw == "a:run":
                                 async def _bg_auto_move(msg_id):
                                     try:
                                         res = await jobs.execute_auto_move(trigger="manual")
@@ -220,49 +243,20 @@ async def bot_command_loop():
                                     except Exception as e:
                                         reply = "❌ 归档执行失败，详情请查看网页日志或推送通知"
                                         logstream.error("auto_move", f"Bot 触发归档失败: {logstream.exc(e)}")
-                                    try:
-                                        async with httpx.AsyncClient(proxy=_tg_proxy(), timeout=15.0) as c2:
-                                            await c2.post(
-                                                f"https://api.telegram.org/bot{token}/editMessageText",
-                                                json={"chat_id": chat_id, "message_id": msg_id, "text": reply})
-                                    except Exception:
-                                        pass
+                                    await _edit_msg(client, token, chat_id, msg_id, reply)
 
-                                asyncio.create_task(_bg_auto_move(cq.get("message", {}).get("message_id")))
-                                try:
-                                    await client.post(
-                                        f"https://api.telegram.org/bot{token}/editMessageText",
-                                        json={"chat_id": chat_id,
-                                              "message_id": cq.get("message", {}).get("message_id"),
-                                              "text": "⏳ 已接收归档指令，正在后台排空队列并执行移动，完成后将更新结果…"})
-                                except Exception:
-                                    pass
+                                t = asyncio.create_task(_bg_auto_move(cb_msg_id))
+                                state._bg_tasks.add(t)
+                                t.add_done_callback(state._bg_tasks.discard)
+                                await _edit_msg(client, token, chat_id, cb_msg_id,
+                                                "⏳ 已接收归档指令，正在排空队列并执行，完成后将更新结果…")
                                 continue
                             try:
-                                reply, kb = await asyncio.to_thread(
-                                    _handle_callback, cq.get("data") or "")
+                                reply, kb = await asyncio.to_thread(_handle_callback, cb_raw)
                             except Exception as e:
                                 logstream.error("system", f"Bot 回调处理失败: {logstream.exc(e)}")
                                 reply, kb = "操作失败：系统内部错误，请查看网页日志", {}
-                            try:  # 原位编辑菜单消息（结果 + 刷新后的按钮）
-                                payload = {"chat_id": chat_id,
-                                           "message_id": cq.get("message", {}).get("message_id"),
-                                           "text": reply}
-                                if kb:
-                                    payload["reply_markup"] = kb
-                                await client.post(
-                                    f"https://api.telegram.org/bot{token}/editMessageText",
-                                    json=payload)
-                            except Exception:
-                                try:  # 消息未变化等编辑失败场景：退化为发新消息
-                                    payload = {"chat_id": chat_id, "text": reply}
-                                    if kb:
-                                        payload["reply_markup"] = kb
-                                    await client.post(
-                                        f"https://api.telegram.org/bot{token}/sendMessage",
-                                        json=payload)
-                                except Exception:
-                                    pass
+                            await _edit_msg(client, token, chat_id, cb_msg_id, reply, reply_markup=kb)
                             continue
 
                         # ---- 文本指令 ----
@@ -306,69 +300,48 @@ async def bot_command_loop():
                             if stored_sender and stored_sender != sender_id:
                                 continue
                             if not stored_sender:
-                                sender_ok, sender_hint = await asyncio.to_thread(_check_sender, msg)
-                                reply = (
-                                    ("✅ 已完成管理员绑定。\n"
-                                     f"当前 Bot 目标会话为 {chat_id}，普通指令请在目标会话使用；\n"
-                                     "备份导出（/backup）与恢复（发送备份文件后 /restore confirm）可在本私聊完成。")
-                                    if sender_ok else sender_hint
-                                )
-                                try:
-                                    await client.post(
-                                        f"https://api.telegram.org/bot{token}/sendMessage",
-                                        json={"chat_id": msg_chat_id, "text": reply})
-                                except Exception:
-                                    pass
+                                _, sender_hint = await asyncio.to_thread(_check_sender, msg)
+                                await _send_msg(client, token, msg_chat_id, sender_hint)
                                 continue
                             if not _private_flow_allowed(msg, text):
                                 continue
                         reply_chat_id = msg_chat_id or chat_id
                         sender_ok, sender_hint = await asyncio.to_thread(_check_sender, msg)
                         if not sender_ok:
-                            try:
-                                await client.post(
-                                    f"https://api.telegram.org/bot{token}/sendMessage",
-                                    json={"chat_id": reply_chat_id, "text": sender_hint})
-                            except Exception:
-                                pass
+                            await _send_msg(client, token, reply_chat_id, sender_hint)
                             continue  # 非绑定的管理员用户（群聊防成员滥用）
                         # ---- 备份文件恢复：直接发送/转发备份 JSON/GZ/ZIP 给 Bot ----
                         doc = msg.get("document")
                         if doc and (str(doc.get("mime_type") or "").endswith(("json", "gzip", "zip", "octet-stream"))
                                     or str(doc.get("file_name") or "").lower().endswith((".json", ".json.gz", ".gz", ".zip"))):
                             allowed, hint = _restore_allowed(msg)
+                            kb = None
                             if not allowed:
                                 reply = hint
                             else:
                                 try:
                                     reply = await restore_upload_flow(client, token, reply_chat_id, doc)
+                                    if reply_chat_id in state._RESTORE_PENDING:
+                                        kb = restore_confirm_keyboard()
                                 except Exception as e:
                                     logstream.error("system", f"Bot 备份文件处理失败: {logstream.exc(e)}")
                                     reply = "备份文件处理失败：请稍后重试或查看网页日志"
-                            try:
-                                await client.post(
-                                    f"https://api.telegram.org/bot{token}/sendMessage",
-                                    json={"chat_id": reply_chat_id, "text": reply})
-                            except Exception:
-                                pass
+                            await _send_msg(client, token, reply_chat_id, reply, reply_markup=kb)
                             continue
                         if not text.startswith("/"):
-                            # 管理员直接发送链接：必须带「转存 / 云下载」指令头。
-                            # 缺指令头但含链接 → 回复格式说明；无链接且无指令头 → 静默
+                            # 直发链接统一弹出「网页转存分类」确认卡片
                             from ...core import extractor as _ext
-                            if _ext.extract(text) or _parse_link_header(text)[0]:
+                            if _ext.extract(text):
                                 try:
-                                    reply = await asyncio.to_thread(
-                                        _bot_enqueue_links, text, msg.get("message_id") or 0)
+                                    card = await asyncio.to_thread(
+                                        prepare_bare_link_card, text, msg.get("message_id") or 0)
+                                    if card is not None:
+                                        reply, kb = card
+                                        await _send_msg(client, token, reply_chat_id, reply, reply_markup=kb)
                                 except Exception as e:
                                     logstream.error("transfer", f"Bot 链接入队处理异常: {logstream.exc(e)}")
-                                    reply = "入队失败：系统内部错误，请稍后重试或查看网页日志"
-                                try:
-                                    await client.post(
-                                        f"https://api.telegram.org/bot{token}/sendMessage",
-                                        json={"chat_id": reply_chat_id, "text": reply})
-                                except Exception:
-                                    pass
+                                    await _send_msg(client, token, reply_chat_id,
+                                                    "入队失败：系统内部错误，请稍后重试或查看网页日志")
                             continue
                         try:
                             if text.lower().startswith("/backup"):
@@ -422,15 +395,11 @@ async def bot_command_loop():
                                     kb = {"inline_keyboard": [
                                         [{"text": "✅ 确认归档", "callback_data": "a:run"}],
                                         [{"text": "❌ 取消", "callback_data": "a:cancel"}]]}
-                                    try:
-                                        await client.post(
-                                            f"https://api.telegram.org/bot{token}/sendMessage",
-                                            json={"chat_id": reply_chat_id, "text": reply,
-                                                  "reply_markup": kb})
-                                    except Exception:
-                                        pass
+                                    await _send_msg(client, token, reply_chat_id, reply, reply_markup=kb)
                                     continue
-                                reply = await asyncio.to_thread(_handle_command, "/archive", reply_chat_id)
+                                reply, kb = await asyncio.to_thread(_archive_view)
+                                await _send_msg(client, token, reply_chat_id, reply, reply_markup=kb)
+                                continue
                             elif text.lower().startswith("/backfill"):
                                 arg = text.split(None, 1)[1].strip() if len(text.split(None, 1)) > 1 else ""
                                 reply, kb = await asyncio.to_thread(_backfill_candidates, arg)
@@ -446,7 +415,7 @@ async def bot_command_loop():
                                 continue
                             elif text.lower().startswith("/scid"):
                                 reply = await asyncio.to_thread(_handle_scid_command, text)
-                            elif text.lower().startswith("/sub"):
+                            elif text.lower() == "/sub" or text.lower().startswith("/sub "):
                                 # /sub <片名>（非 del）：搜索订阅流程（异步 + 海报上传）
                                 parts = text.split()
                                 if len(parts) > 1 and parts[1].lower() != "del":
@@ -459,16 +428,10 @@ async def bot_command_loop():
                         except Exception as e:
                             logstream.error("system", f"Bot 指令执行失败: {logstream.exc(e)}")
                             reply = "指令执行失败：系统内部错误，请查看网页日志"
-                        try:
-                            send_payload = {"chat_id": reply_chat_id, "text": reply}
-                            if text.startswith("/stop") and "是否停止系统运行" in reply:
-                                send_payload["reply_markup"] = {
-                                    "inline_keyboard": [[{"text": "✅ 确认停止运行", "callback_data": "s:stopgo"}]]
-                                }
-                            await client.post(f"https://api.telegram.org/bot{token}/sendMessage",
-                                              json=send_payload)
-                        except Exception:
-                            pass  # 回复发送失败不影响指令已执行，下轮继续
+                        send_kb = None
+                        if text.lower().startswith("/stop") and "确认停止系统" in reply:
+                            send_kb = {"inline_keyboard": [[{"text": "✅ 确认停止运行", "callback_data": "s:stopgo"}]]}
+                        await _send_msg(client, token, reply_chat_id, reply, reply_markup=send_kb)
         except Exception as e:
             announced = None  # 连接层异常（代理断开等）：恢复后重新提示一次「已启动」
             logstream.warn("system", f"TG Bot 指令轮询异常: {logstream.exc(e)}")

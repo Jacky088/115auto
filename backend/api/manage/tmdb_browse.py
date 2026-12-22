@@ -190,17 +190,25 @@ def tmdb_discover(kind: str = "trending", page: int = 1, region: str = "",
 
     items: list[dict] = []
     total_pages = 1
+    auth_error: int | None = None
+    last_error_status: int | None = None
+    had_success = False
 
     def _collect(path: str, params: dict, fixed_kind: str = "") -> None:
-        nonlocal total_pages
+        nonlocal total_pages, auth_error, last_error_status, had_success
         try:
             resp = _tmdb_get(path, params)
         except Exception as e:
+            last_error_status = last_error_status or 502
             logstream.warn("system", f"TMDB {path} 请求失败: {logstream.exc(e)}")
             return
         if resp.status_code != 200:
+            if resp.status_code in (401, 429):
+                auth_error = resp.status_code
+            last_error_status = resp.status_code
             logstream.warn("system", f"TMDB {path} 返回 {resp.status_code}: {str(resp.text)[:120]}")
             return
+        had_success = True
         data = resp.json()
         total_pages = max(total_pages, min(int(data.get("total_pages") or 1), 500))
         for raw in (data.get("results") or []):
@@ -215,6 +223,10 @@ def tmdb_discover(kind: str = "trending", page: int = 1, region: str = "",
         _collect("/trending/all/week", {"api_key": api_key, "language": lang, "page": page})
         if region:
             items = [it for it in items if _match_region(it, region)]
+            # trending/all 接口不支持服务端按地区过滤，单页过滤后可能为空，但后续页仍可能有匹配项；
+            # 若上游返回了多页则保持可继续翻页，仅在当前页本身已到末页时收口
+            if total_pages < page:
+                total_pages = page
     elif kind == "on_air":
         # 剧集：近期在播且屏蔽脱口秀/新闻/肥皂剧/真人秀，并设最低评价门槛防冷门水片
         _collect("/discover/tv", {
@@ -321,14 +333,21 @@ def tmdb_discover(kind: str = "trending", page: int = 1, region: str = "",
         seen.add(key)
         uniq.append(it)
     items = uniq
+    if auth_error == 401 and not had_success:
+        raise HTTPException(401, "TMDB API Key 无效或已失效，请检查后重新保存")
+    if auth_error == 429 and not had_success:
+        raise HTTPException(429, "TMDB 请求过于频繁，请稍后再试")
+    if not had_success and last_error_status is not None:
+        raise HTTPException(502, f"TMDB 请求失败（状态 {last_error_status}），请稍后重试或检查代理设置")
     if not items and page == 1 and not region:
         raise HTTPException(502, "TMDB 暂未返回可展示的条目，请稍后重试或检查代理设置")
 
     result = {"items": items[:40], "page": page, "total_pages": total_pages}
-    with _DISCOVER_LOCK:
-        if len(_DISCOVER_CACHE) > _DISCOVER_MAX:
-            _DISCOVER_CACHE.clear()
-        _DISCOVER_CACHE[cache_key] = (time.time() + _DISCOVER_TTL, result)
+    if had_success:
+        with _DISCOVER_LOCK:
+            if len(_DISCOVER_CACHE) > _DISCOVER_MAX:
+                _DISCOVER_CACHE.clear()
+            _DISCOVER_CACHE[cache_key] = (time.time() + _DISCOVER_TTL, result)
     return result
 
 
@@ -350,16 +369,26 @@ def tmdb_search(query: str = "", kind: str = "all", page: int = 1,
 
     items: list[dict] = []
     total_pages = 1
+    auth_error: int | None = None
+    last_error_status: int | None = None
+    had_success = False
 
     # 支持直接输入 IMDb ID（如 tt1234567）精确查找
     if re.fullmatch(r"tt\d{5,}", query, re.I):
         try:
             resp = _tmdb_get(f"/find/{query}", {"api_key": api_key, "language": lang, "external_source": "imdb_id"})
             if resp.status_code == 200:
+                had_success = True
                 data = resp.json()
                 for k, field in (("tv", "tv_results"), ("movie", "movie_results")):
                     items += [x for x in (_tmdb_item(it, k) for it in (data.get(field) or [])) if x]
+            else:
+                if resp.status_code in (401, 429):
+                    auth_error = resp.status_code
+                last_error_status = resp.status_code
+                logstream.warn("system", f"TMDB /find/{query} 返回 {resp.status_code}")
         except Exception as e:
+            last_error_status = 502
             logstream.warn("system", f"TMDB /find/{query} 请求失败: {logstream.exc(e)}")
     else:
         kinds = ("tv", "movie") if kind not in ("tv", "movie") else (kind,)
@@ -370,14 +399,26 @@ def tmdb_search(query: str = "", kind: str = "all", page: int = 1,
             try:
                 resp = _tmdb_get(f"/search/{k}", params)
                 if resp.status_code != 200:
+                    if resp.status_code in (401, 429):
+                        auth_error = resp.status_code
+                    last_error_status = resp.status_code
                     logstream.warn("system", f"TMDB /search/{k} 返回 {resp.status_code}: {str(resp.text)[:120]}")
                     continue
+                had_success = True
                 data = resp.json()
                 total_pages = max(total_pages, min(int(data.get("total_pages") or 1), 500))
                 items += [x for x in (_tmdb_item(it, k) for it in (data.get("results") or [])) if x]
             except Exception as e:
+                last_error_status = last_error_status or 502
                 logstream.warn("system", f"TMDB /search/{k} 请求失败: {logstream.exc(e)}")
                 continue
+
+    if auth_error == 401 and not had_success:
+        raise HTTPException(401, "TMDB API Key 无效或已失效，请检查后重新保存")
+    if auth_error == 429 and not had_success:
+        raise HTTPException(429, "TMDB 请求过于频繁，请稍后再试")
+    if not had_success and last_error_status is not None:
+        raise HTTPException(502, f"TMDB 搜索失败（状态 {last_error_status}），请稍后重试或检查代理设置")
 
     seen, uniq = set(), []
     for it in items:
@@ -426,7 +467,7 @@ def tmdb_poster(
         return Response(
             content=content,
             media_type=media_type,
-            headers={"Cache-Control": "public, max-age=2592000, immutable", "X-Poster-Cache": "HIT"},
+            headers={"Cache-Control": "private, max-age=2592000, immutable", "X-Poster-Cache": "HIT"},
         )
 
     proxy = None
@@ -440,17 +481,36 @@ def tmdb_poster(
         "Accept": "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
     }
     url = f"{_TMDB_IMG_BASE}/w200{clean_path}"
-    resp = None
+    max_bytes = 6 * 1024 * 1024
     import httpx
 
+    def _fetch_poster(use_proxy):
+        with httpx.stream("GET", url, headers=headers, proxy=use_proxy, timeout=12) as r:
+            if r.status_code != 200:
+                return r.status_code, "", b""
+            ct_val = (r.headers.get("content-type") or "").lower()
+            if not ct_val.startswith("image/"):
+                return 404, ct_val, b""
+            cl = r.headers.get("content-length")
+            if cl and cl.isdigit() and int(cl) > max_bytes:
+                return 413, ct_val, b""
+            buf = bytearray()
+            for chunk in r.iter_bytes():
+                buf.extend(chunk)
+                if len(buf) > max_bytes:
+                    return 413, ct_val, b""
+            return 200, (r.headers.get("content-type") or "image/jpeg"), bytes(buf)
+
+    status_code, media_type, content = 0, "", b""
     try:
-        resp = httpx.get(url, headers=headers, proxy=proxy, timeout=12)
-        if resp.status_code != 200 and proxy:
-            resp = httpx.get(url, headers=headers, proxy=None, timeout=12)
+        status_code, media_type, content = _fetch_poster(proxy)
+        # 400/403/404/413 为明确的客户端/资源错误，不直连重试避免无效请求
+        if status_code not in (200, 400, 403, 404, 413) and proxy:
+            status_code, media_type, content = _fetch_poster(None)
     except Exception as e:
         if proxy:
             try:
-                resp = httpx.get(url, headers=headers, proxy=None, timeout=12)
+                status_code, media_type, content = _fetch_poster(None)
             except Exception as e2:
                 logstream.warn("scrape", f"海报拉取失败（直连兜底亦失败）: {logstream.exc(e2)}")
                 raise HTTPException(502, "海报获取失败（网络异常，已尝试代理与直连）")
@@ -458,23 +518,19 @@ def tmdb_poster(
             logstream.warn("scrape", f"海报拉取失败: {logstream.exc(e)}")
             raise HTTPException(502, "海报获取失败（网络异常）")
 
-    if not resp or resp.status_code != 200:
-        raise HTTPException(resp.status_code if resp else 404, "海报获取失败")
-    ct = (resp.headers.get("content-type") or "").lower()
-    if not ct.startswith("image/"):
-        raise HTTPException(404, "海报格式错误")
-    if len(resp.content) > 6 * 1024 * 1024:
+    if status_code == 413:
         raise HTTPException(404, "海报体积过大")
+    if status_code != 200 or not content:
+        raise HTTPException(status_code if status_code else 404, "海报获取失败")
 
-    media_type = resp.headers.get("content-type", "image/jpeg")
     with _POSTER_CACHE_LOCK:
         if len(_POSTER_CACHE) >= _POSTER_CACHE_MAX:
             for k in list(_POSTER_CACHE.keys())[:50]:
                 _POSTER_CACHE.pop(k, None)
-        _POSTER_CACHE[clean_path] = (resp.content, media_type)
+        _POSTER_CACHE[clean_path] = (content, media_type)
 
     return Response(
-        content=resp.content,
+        content=content,
         media_type=media_type,
-        headers={"Cache-Control": "public, max-age=2592000, immutable", "X-Poster-Cache": "MISS"},
+        headers={"Cache-Control": "private, max-age=2592000, immutable", "X-Poster-Cache": "MISS"},
     )

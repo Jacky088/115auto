@@ -17,10 +17,10 @@ _throttle_lock = threading.Lock()
 _last_action_at: dict[str, float] = {}
 
 
-def _check_throttle(key: str, min_interval: float = 5.0) -> None:
+def _check_throttle(key: str, min_interval: float = 5.0, account_id: int | None = None) -> None:
     """按工作区隔离的操作节流：同一账号重复点击会被限流，不同账号互不影响。"""
     from ...pan115 import manager as _pan_mgr
-    aid = _pan_mgr.resolve_account_id(None)
+    aid = _pan_mgr.resolve_account_id(account_id)
     throttle_key = f"{key}:{aid}"
     now = time.monotonic()
     with _throttle_lock:
@@ -92,13 +92,17 @@ def save_openlist_config(body: OpenListConfigIn):
             raise HTTPException(400, "巡检周期须在 60 到 3600 秒之间")
         data["media_openlist_health_interval"] = iv
     if "media_openlist_username" in data:
-        u = str(data["media_openlist_username"] or "").strip()
+        u = str(data["media_openlist_username"] or "").strip()[:80]
         if not u:
             raise HTTPException(400, "管理员用户名不能为空")
         data["media_openlist_username"] = u
 
-    for k, v in data.items():
-        db.set_setting(k, v)
+    with db.transaction() as conn:
+        for k, v in data.items():
+            conn.execute(
+                "INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (k, db.json.dumps(v, ensure_ascii=False)),
+            )
     ol.clear_cached_client()
     return {"ok": True, "config": _public_config()}
 
@@ -111,30 +115,41 @@ def openlist_status():
 @router.post("/openlist/probe")
 async def openlist_probe():
     _check_throttle("probe", 5.0)
-    return await asyncio.to_thread(ol.run_probe)
+    try:
+        return await asyncio.to_thread(ol.run_probe)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @router.get("/openlist/storages")
 async def openlist_storages():
-    cfg = ol.get_openlist_settings()
+    cfg = await asyncio.to_thread(ol.get_openlist_settings)
     if not cfg["enabled"]:
         raise HTTPException(400, "请先启用「OpenList 服务」")
     _check_throttle("storages", 5.0)
     try:
-        items = await asyncio.to_thread(ol.get_client().storage_list)
+        cli = await asyncio.to_thread(ol.get_client)
+        items = await asyncio.to_thread(cli.storage_list)
         return {"ok": True, "items": items}
-    except ol.OpenListError as exc:
+    except (ol.OpenListError, ValueError) as exc:
         raise HTTPException(400, str(exc)) from exc
 
 
 @router.post("/openlist/mapping/check")
 async def openlist_mapping_check(body: MappingCheckIn):
     from ...pan115 import manager as _pan_mgr
-    cfg = ol.get_openlist_settings()
+    cfg = await asyncio.to_thread(ol.get_openlist_settings)
     if not cfg["enabled"]:
         raise HTTPException(400, "请先启用「OpenList 服务」")
-    _check_throttle("mapping_check", 5.0)
-    aid = _pan_mgr.resolve_account_id(body.account_id)
+    if body.account_id is not None:
+        valid_ids = {int(a["id"]) for a in await asyncio.to_thread(db.list_accounts, False)}
+        if int(body.account_id) not in valid_ids:
+            raise HTTPException(404, "指定的工作区不存在")
+        aid = int(body.account_id)
+        _check_throttle("mapping_check", 5.0, account_id=aid)
+    else:
+        aid = _pan_mgr.resolve_account_id(None)
+        _check_throttle("mapping_check", 5.0, account_id=aid)
     candidate_mount = body.fs_mount
     if candidate_mount is not None:
         try:
@@ -167,32 +182,38 @@ async def save_openlist_credentials(body: OpenListCredIn):
     pwd = str(body.password or "").strip()
     if not pwd:
         raise HTTPException(400, "管理员密码不能为空")
-    cfg = ol.get_openlist_settings()
+    cfg = await asyncio.to_thread(ol.get_openlist_settings)
     target_url = cfg["internal_url"]
     if body.internal_url is not None:
         try:
             target_url = ol.validate_internal_url(body.internal_url)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
-    username = str(body.username or cfg["username"] or "admin").strip() or "admin"
+    username = str(body.username or cfg["username"] or "admin").strip()[:80] or "admin"
+    otp = str(body.otp_code or "").strip()[:32]
 
-    test_cli = ol.OpenListClient(
-        base_url=target_url,
-        username=username,
-        password=pwd,
-        timeout=cfg["timeout_seconds"],
-        verify_tls=cfg["verify_tls"],
-    )
     try:
-        await asyncio.to_thread(test_cli.login, body.otp_code)
+        test_cli = ol.OpenListClient(
+            base_url=target_url,
+            username=username,
+            password=pwd,
+            timeout=cfg["timeout_seconds"],
+            verify_tls=cfg["verify_tls"],
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    try:
+        await asyncio.to_thread(test_cli.login, otp)
     except ol.OpenListNeed2FA as exc:
         raise HTTPException(400, f"需要两步验证码：{exc}") from exc
     except ol.OpenListError as exc:
         raise HTTPException(400, f"OpenList 登录验证失败：{exc}") from exc
+    finally:
+        test_cli._close()
 
-    db.set_setting("media_openlist_username", username)
+    await asyncio.to_thread(db.set_setting, "media_openlist_username", username)
     if body.internal_url is not None:
-        db.set_setting("media_openlist_internal_url", target_url)
+        await asyncio.to_thread(db.set_setting, "media_openlist_internal_url", target_url)
     ol.write_admin_password(pwd)
     return {"ok": True, "configured": True, "username": username}
 
@@ -209,25 +230,31 @@ async def test_openlist_login(body: OpenListCredIn):
     pwd = str(body.password or "").strip()
     if not pwd:
         raise HTTPException(400, "请输入要测试的管理员密码")
-    cfg = ol.get_openlist_settings()
+    cfg = await asyncio.to_thread(ol.get_openlist_settings)
     target_url = cfg["internal_url"]
     if body.internal_url is not None:
         try:
             target_url = ol.validate_internal_url(body.internal_url)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
-    username = str(body.username or cfg["username"] or "admin").strip() or "admin"
-    test_cli = ol.OpenListClient(
-        base_url=target_url,
-        username=username,
-        password=pwd,
-        timeout=cfg["timeout_seconds"],
-        verify_tls=cfg["verify_tls"],
-    )
+    username = str(body.username or cfg["username"] or "admin").strip()[:80] or "admin"
+    otp = str(body.otp_code or "").strip()[:32]
     try:
-        await asyncio.to_thread(test_cli.login, body.otp_code)
+        test_cli = ol.OpenListClient(
+            base_url=target_url,
+            username=username,
+            password=pwd,
+            timeout=cfg["timeout_seconds"],
+            verify_tls=cfg["verify_tls"],
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    try:
+        await asyncio.to_thread(test_cli.login, otp)
         return {"ok": True, "msg": "OpenList 登录验证通过"}
     except ol.OpenListNeed2FA as exc:
         raise HTTPException(400, f"需要两步验证码：{exc}") from exc
     except ol.OpenListError as exc:
         raise HTTPException(400, f"登录失败：{exc}") from exc
+    finally:
+        test_cli._close()

@@ -16,6 +16,7 @@ from .auto_move_category import (
     norm_move_dir,
     rule_category_args,
 )
+from ..media_worker.reports import clamp_notify_text
 
 def _jobs():
     """延迟获取 jobs 包门面，避免循环导入并保证测试 patch 透明生效。"""
@@ -26,6 +27,7 @@ def _jobs():
 _auto_move_lock: asyncio.Lock | None = None
 _auto_move_locks: dict[int, asyncio.Lock] = {}
 _last_auto_move_result: dict = {}
+_last_auto_move_results: dict[int, dict] = {}
 
 
 def _get_auto_move_lock(account_id: int | None = None) -> asyncio.Lock:
@@ -37,12 +39,34 @@ def _get_auto_move_lock(account_id: int | None = None) -> asyncio.Lock:
     return lk
 
 
-def get_last_auto_move_result() -> dict:
-    return _last_auto_move_result
+def _record_auto_move_result(aid: int, res: dict) -> None:
+    global _last_auto_move_result
+    _last_auto_move_results[int(aid)] = res
+    if int(aid) == pan_mgr.default_account_id():
+        _last_auto_move_result = res
 
 
-def compute_next_runs() -> list[str]:
-    """计算未来 48 小时（2 天）内预计的移动整理触发时间点列表。"""
+def get_last_auto_move_result(account_id: int | None = None) -> dict:
+    aid = pan_mgr.resolve_account_id(account_id)
+    if aid in _last_auto_move_results:
+        return _last_auto_move_results[aid]
+    if account_id is None and pan_mgr.current_account_id.get() is None:
+        return _last_auto_move_result
+    return {}
+
+
+def clear_auto_move_runtime(account_id: int) -> None:
+    """删除工作区时清理该账户的自动归档分流锁与最近结果缓存。"""
+    global _last_auto_move_result
+    aid = int(account_id)
+    _auto_move_locks.pop(aid, None)
+    _last_auto_move_results.pop(aid, None)
+    if _last_auto_move_result and _last_auto_move_result.get("account_id") == aid:
+        _last_auto_move_result = {}
+
+
+def compute_next_runs(account_id: int | None = None) -> list[str]:
+    """计算未来 48 小时（2 天）内预计的移动整理触发时间点列表（按账户读取 last_run）。"""
     sched_type = str(db.get_setting("auto_move_schedule_type", "interval") or "interval")
     now = time.time()
     next_times = []
@@ -68,7 +92,6 @@ def compute_next_runs() -> list[str]:
         if not valid_times:
             return []
 
-        # 遍历今天、明天、后天、大后天（覆盖未来 48 小时）
         today = datetime.date.today()
         for day_offset in range(4):
             d = today + datetime.timedelta(days=day_offset)
@@ -85,7 +108,10 @@ def compute_next_runs() -> list[str]:
     else:
         interval_hours = max(float(db.get_setting("auto_move_interval_hours", 6) or 6), 1.0)
         interval_sec = interval_hours * 3600
-        last_run = float(db.get_setting("auto_move_last_run", 0) or 0)
+        if account_id is not None:
+            last_run = _get_account_last_run(int(account_id))
+        else:
+            last_run = float(db.get_setting("auto_move_last_run", 0) or 0)
 
         if last_run <= 0:
             base_t = now
@@ -135,12 +161,146 @@ def _any_auto_move_enabled() -> bool:
     return bool(_enabled_scheduled_accounts())
 
 
+def _parse_fixed_times(raw) -> list[str]:
+    try:
+        items = json.loads(raw) if isinstance(raw, str) else (list(raw) if isinstance(raw, list) else [])
+    except Exception:
+        items = []
+    out: list[str] = []
+    for item in items:
+        m = re.match(r"^([01]?\d|2[0-3]):([0-5]\d)$", str(item).strip())
+        if m:
+            out.append(f"{int(m.group(1)):02d}:{int(m.group(2)):02d}")
+    return sorted(set(out))
+
+
+def _get_account_last_run(aid: int) -> float:
+    val = db.get_account_setting(aid, "auto_move_last_run", None)
+    if val is None or val == "":
+        return float(db.get_setting("auto_move_last_run", 0) or 0)
+    try:
+        return float(val or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _set_account_last_run(aid: int, ts: float, update_global: bool = False) -> None:
+    db.set_account_setting(aid, "auto_move_last_run", ts)
+    if update_global:
+        db.set_setting("auto_move_last_run", ts)
+
+
+def _shorten_sample_name(name: str, max_len: int = 38) -> str:
+    """精简通知里的文件名展示：超长时保留开头与扩展名。"""
+    s = str(name or "").strip()
+    if len(s) <= max_len:
+        return s
+    dot = s.rfind(".")
+    if 0 < len(s) - dot <= 6:
+        ext = s[dot:]
+        keep = max(8, max_len - len(ext) - 1)
+        return s[:keep].rstrip("._ -") + "…" + ext
+    return s[: max_len - 1].rstrip("._ -") + "…"
+
+
+def _format_auto_move_notify(title: str, trig_desc: str, now_str: str,
+                             rules_count: int, details: list[dict],
+                             total_moved: int, amb_total: int,
+                             risk_aborted: bool, has_dir_match: bool) -> str:
+    del now_str, has_dir_match  # 保留参数签名兼容调用方；TG 自带发送时间
+    exec_part = f"（已执行 {len(details)} 条）" if len(details) < rules_count else ""
+    lines = [
+        title,
+        f"{trig_desc} · {rules_count} 条规则{exec_part} · 移动 {total_moved} 个文件",
+    ]
+    if amb_total > 0:
+        lines.append(f"⚠️ {amb_total} 个文件因两库同名无集数标识已留源目录，请手动处理")
+    if risk_aborted:
+        lines.append("⚠️ 触发 115 风控，已提前停止后续规则，请检查账号状态")
+
+    # 遵守通知截断规范：优先异常项，其次有移动/歧义的规则；其余无变动规则折叠为一行
+    err_details = [d for d in details if d.get("error")]
+    active_details = [
+        d for d in details
+        if not d.get("error") and (d.get("moved", 0) > 0 or int((d.get("skips") or {}).get("ambiguous") or 0) > 0)
+    ]
+    idle_details = [
+        d for d in details
+        if not d.get("error") and d.get("moved", 0) <= 0 and int((d.get("skips") or {}).get("ambiguous") or 0) <= 0
+    ]
+    battle_mode = len(details) > 30
+    ordered = err_details[:5] if battle_mode else (err_details + active_details)[:5]
+
+    if ordered:
+        lines.append("")
+        lines.append("异常摘要：" if battle_mode else "明细：")
+        for d in ordered:
+            src = str(d.get("source_dir") or "/").strip() or "/"
+            dst = str(d.get("target_dir") or "/").strip() or "/"
+            route_lbl = f"{src} → {dst}"
+            # 总库模式不展示兜底提取的目标文件夹名，避免出现「关键词: 电视剧」等冗余信息
+            if d.get("mode") == "exact" and d.get("keyword"):
+                route_lbl += f"（关键词: {d['keyword']}）"
+            sk = d.get("skips") or {}
+            skip_parts = []
+            if sk.get("ep"):
+                skip_parts.append(f"防重跳过 {sk['ep']}")
+            if sk.get("ambiguous"):
+                skip_parts.append(f"同名歧义 {sk['ambiguous']}")
+            if sk.get("junk"):
+                skip_parts.append(f"过滤 {sk['junk']}")
+            if sk.get("dedup"):
+                skip_parts.append(f"查重跳过 {sk['dedup']}")
+            skip_txt = ("；" + "、".join(skip_parts)) if skip_parts else ""
+
+            if d.get("error"):
+                lines.append(f"• {route_lbl}：❌ {str(d['error'])[:80]}")
+            elif d.get("moved", 0) > 0:
+                raw_samples = [str(x) for x in (d.get("sample_names") or [])[:2] if str(x).strip()]
+                short_samples = [_shorten_sample_name(x) for x in raw_samples]
+                moved_n = int(d.get("moved") or 0)
+                if short_samples:
+                    more = " 等" if moved_n > len(short_samples) else ""
+                    lines.append(f"• {route_lbl}：移动 {moved_n} 个{skip_txt}")
+                    lines.append(f"  └ {'、'.join(short_samples)}{more}")
+                else:
+                    lines.append(f"• {route_lbl}：移动 {moved_n} 个{skip_txt}")
+            else:
+                lines.append(f"• {route_lbl}：未自动移动（{'、'.join(skip_parts)}）")
+
+        shown_active_err = len(err_details) if battle_mode else len(err_details) + len(active_details)
+        rest = shown_active_err - len(ordered)
+        if rest > 0:
+            lines.append(f"… 其余 {rest} 项请前往网页「记录查询」查看")
+
+    if idle_details:
+        idle_ep = sum(int((d.get("skips") or {}).get("ep") or 0) for d in idle_details)
+        idle_dedup = sum(int((d.get("skips") or {}).get("dedup") or 0) for d in idle_details)
+        note_parts = []
+        if idle_ep:
+            note_parts.append(f"防重跳过 {idle_ep}")
+        if idle_dedup:
+            note_parts.append(f"查重跳过 {idle_dedup}")
+        note = f"（{'、'.join(note_parts)}）" if note_parts else ""
+        if not ordered:
+            lines.append("")
+        lines.append(f"• 其余 {len(idle_details)} 条规则无新移动{note}")
+
+    lines.append("")
+    if str(db.get_setting("running", False)).lower() == "true":
+        lines.append("▶️ 转存与云下载已恢复")
+    else:
+        lines.append("ℹ️ 系统当前处于停止状态")
+    return clamp_notify_text("\n".join(lines), max_len=3200)
+
+
 async def execute_auto_move(
     trigger: str = "scheduled",
     include_ids: list[str] | None = None,
     account_id: int | None = None,
+    rule_ids: list[int] | None = None,
 ) -> dict:
-    """按 auto_move_rules 顺序排队执行文件移动整理；定时模式自动跨所有已启用账户并线独立执行。"""
+    """按 auto_move_rules 顺序排队执行文件移动整理；定时模式自动跨所有已启用账户独立执行。"""
     if account_id is None and trigger == "scheduled":
         aids = await asyncio.to_thread(_enabled_scheduled_accounts)
         if not aids:
@@ -150,29 +310,35 @@ async def execute_auto_move(
             }
         if len(aids) > 1:
             results = await asyncio.gather(
-                *(_execute_auto_move_for_account(aid, trigger, include_ids) for aid in aids),
+                *(_execute_auto_move_for_account(aid, trigger, include_ids, rule_ids) for aid in aids),
                 return_exceptions=True,
             )
-            ok_results = [r for r in results if isinstance(r, dict)]
+            clean_results = []
+            for aid, r in zip(aids, results):
+                if isinstance(r, BaseException):
+                    logstream.error("auto_move", f"工作区 #{aid} 自动归档异常: {r}", account_id=aid)
+                    clean_results.append({"ok": False, "account_id": aid, "error": str(r)})
+                elif isinstance(r, dict):
+                    clean_results.append(r)
             return {
-                "ok": any(r.get("ok") for r in ok_results),
-                "total_rules": sum(int(r.get("total_rules") or 0) for r in ok_results),
-                "total_moved": sum(int(r.get("total_moved") or 0) for r in ok_results),
-                "accounts": results,
+                "ok": any(r.get("ok") for r in clean_results),
+                "total_rules": sum(int(r.get("total_rules") or 0) for r in clean_results),
+                "total_moved": sum(int(r.get("total_moved") or 0) for r in clean_results),
+                "accounts": clean_results,
             }
-        return await _execute_auto_move_for_account(aids[0], trigger, include_ids)
-    return await _execute_auto_move_for_account(pan_mgr.resolve_account_id(account_id), trigger, include_ids)
+        return await _execute_auto_move_for_account(aids[0], trigger, include_ids, rule_ids)
+    return await _execute_auto_move_for_account(pan_mgr.resolve_account_id(account_id), trigger, include_ids, rule_ids)
 
 
 async def _execute_auto_move_for_account(
     aid: int,
     trigger: str = "scheduled",
     include_ids: list[str] | None = None,
+    rule_ids: list[int] | None = None,
 ) -> dict:
-    global _last_auto_move_result
     tok = pan_mgr.current_account_id.set(aid)
     try:
-        return await _execute_auto_move_inner(aid, trigger, include_ids)
+        return await _execute_auto_move_inner(aid, trigger, include_ids, rule_ids)
     finally:
         pan_mgr.current_account_id.reset(tok)
 
@@ -181,8 +347,8 @@ async def _execute_auto_move_inner(
     aid: int,
     trigger: str = "scheduled",
     include_ids: list[str] | None = None,
+    rule_ids: list[int] | None = None,
 ) -> dict:
-    global _last_auto_move_result
     _t_start = time.monotonic()
 
     def _preflight_cfg():
@@ -204,6 +370,11 @@ async def _execute_auto_move_inner(
         msg = "当前不在允许执行时段（防风控静默时段内），定时自动归档分流暂停执行"
         logstream.warn("auto_move", msg)
         return {"ok": False, "msg": msg}
+    cool = pan.risk_cooldown_remaining(aid)
+    if cool > 0:
+        msg = f"当前处于 115 风控冷却期（剩余约 {int(cool)} 秒），定时自动归档分流暂缓执行"
+        logstream.warn("auto_move", msg)
+        return {"ok": False, "msg": msg}
 
     lock = _get_auto_move_lock(aid)
     if lock.locked():
@@ -213,8 +384,10 @@ async def _execute_auto_move_inner(
         rules = [dict(r) for r in await asyncio.to_thread(
             db.query, "SELECT * FROM auto_move_rules WHERE account_id=? AND enabled=1 ORDER BY id ASC", (aid,))]
         if not rules:
+            if trigger == "scheduled":
+                await asyncio.to_thread(_set_account_last_run, aid, time.time(), False)
             res = {"ok": True, "account_id": aid, "total_rules": 0, "total_moved": 0, "details": []}
-            _last_auto_move_result = res
+            _record_auto_move_result(aid, res)
             return res
 
         ok_gate, busy_msg = transfer_gate.try_begin_exclusive("auto_move")
@@ -228,11 +401,11 @@ async def _execute_auto_move_inner(
             # 整理账本批次号：一次执行 = 一个批次，撤销与追溯都以它为键
             batch_id = uuid.uuid4().hex[:12]
 
-            # 账本保留策略：90 天前的整理记录自动清理（低频数据，随执行顺手清理）
+            # 账本保留策略：仅清理当前工作区 90 天前的整理记录（避免跨工作区误删）
             await asyncio.to_thread(
                 db.execute,
-                "DELETE FROM organized_records WHERE action='auto_move' AND created_at < ?",
-                (time.time() - 90 * 86400,))
+                "DELETE FROM organized_records WHERE account_id=? AND action='auto_move' AND created_at < ?",
+                (aid, time.time() - 90 * 86400))
 
             def _load_move_opts():
                 return (
@@ -252,22 +425,51 @@ async def _execute_auto_move_inner(
             # 云下载目录模式运行时兜底：配置漂移（路由里的云下载目录后来改了）则跳过并告警
             cd_dirs = await asyncio.to_thread(cloud_download_dirs)
             # 转存分类联动：限定分类规则按文件所属转存记录分类认领；未限定规则避开已被有效规则认领的分类
-            claimed_by_source = claimed_categories_by_source(rules, cloud_dirs=cd_dirs, global_mode=global_mode)
+            # 跨规则分类认领与同名歧义预检始终基于全部启用规则计算，再按可选 rule_ids 过滤实际执行子集
+            all_enabled_rules = list(rules)
+            if rule_ids is not None:
+                want_rids = {int(x) for x in rule_ids if not isinstance(x, bool) and str(x).isdigit()}
+                rules = [r for r in all_enabled_rules if int(r["id"]) in want_rids]
+                if not rules:
+                    res = {"ok": True, "account_id": aid, "total_rules": 0, "total_moved": 0, "details": []}
+                    _record_auto_move_result(aid, res)
+                    return res
+            claimed_by_source = claimed_categories_by_source(all_enabled_rules, cloud_dirs=cd_dirs, global_mode=global_mode)
             cat_maps: dict[str, tuple[dict[str, str], dict[str, str]]] = {}
 
-            # 跨规则同名歧义预检：≥2 个总库规则时，收集被多库共有的剧名关键词。
-            # 复用 scan_cache——预检列过的库根目录，移动阶段零重复请求
             lib_targets = []
-            for r in rules:
+            for r in all_enabled_rules:
                 rm = r.get("mode") or "default"
                 em = rm if rm in ("library", "exact") else global_mode
                 if em == "library" and r.get("target_dir", "").strip():
-                    lib_targets.append(r["target_dir"].strip())
-            lib_targets = list(dict.fromkeys(lib_targets))  # 同一总库被多条规则指向只算一个
+                    lib_targets.append(norm_move_dir(r["target_dir"].strip()))
+            lib_targets = list(dict.fromkeys(lib_targets))
             ambiguous_kws: set[str] = set()
+            any_allow_en = any(
+                bool(r.get("allow_english"))
+                for r in all_enabled_rules
+                if (r.get("mode") if r.get("mode") in ("library", "exact") else global_mode) == "library"
+            )
             if len(lib_targets) >= 2:
-                ambiguous_kws = await pan.run_pan_thread(
-                    pan.collect_library_keyword_conflicts, lib_targets, fuzzy_t2s, scan_cache)
+                try:
+                    ambiguous_kws = await pan.run_pan_thread(
+                        pan.collect_library_keyword_conflicts, lib_targets, fuzzy_t2s, scan_cache, False, any_allow_en)
+                except Exception as ce:
+                    logstream.error("auto_move", f"同名歧义预检失败: {ce}")
+                    if pan._hits_risk_keyword(str(ce).lower()):
+                        risk_aborted = True
+                        res = {
+                            "ok": False, "cancelled": False, "risk_aborted": True,
+                            "account_id": aid, "total_rules": len(rules), "total_moved": 0,
+                            "details": [{"id": 0, "source_dir": "/", "target_dir": "/", "moved": 0, "error": str(ce)}],
+                        }
+                        _record_auto_move_result(aid, res)
+                        if await asyncio.to_thread(db.get_setting, "auto_move_notify", True):
+                            await pan.run_pan_thread(
+                                _jobs().notify,
+                                f"🛑 115 自动归档分流触发风控熔断\n同名歧义预检异常：{str(ce)[:120]}\n已停止执行，请检查账号状态",
+                            )
+                        return res
                 if ambiguous_kws:
                     logstream.info(
                         "auto_move",
@@ -275,7 +477,12 @@ async def _execute_auto_move_inner(
                         f"{sorted(ambiguous_kws)[:5]}，无集数标识的裸文件名将留源目录交用户手动处理")
 
             # 云下载目录模式运行时兜底：配置漂移（路由里的云下载目录后来改了）则跳过并告警
+            cancelled_mid = False
             for r in rules:
+                if transfer_gate.is_cancel_requested():
+                    cancelled_mid = True
+                    logstream.warn("auto_move", "收到安全取消信号，已停止执行剩余归档规则")
+                    break
                 s_dir = r.get("source_dir", "").strip()
                 t_dir = r.get("target_dir", "").strip()
                 ok_root, root_err = scan_index.validate_scan_root(s_dir)
@@ -294,7 +501,7 @@ async def _execute_auto_move_inner(
                 if rule_cat or exclude_cats:
                     src_key = norm_move_dir(s_dir)
                     if src_key not in cat_maps:
-                        cat_maps[src_key] = build_transfer_category_context(aid, s_dir)
+                        cat_maps[src_key] = await asyncio.to_thread(build_transfer_category_context, aid, s_dir)
                     cat_map, folder_map = cat_maps[src_key]
 
                 if effective_mode == "exact" and not kw:
@@ -305,7 +512,7 @@ async def _execute_auto_move_inner(
                     continue
 
                 # 按父目录名匹配（云下载模式）的运行时校验：源目录必须仍是配置的云下载目录
-                if r.get("dir_match") and s_dir not in cd_dirs:
+                if r.get("dir_match") and norm_move_dir(s_dir) not in cd_dirs:
                     msg = (f"规则 #{r['id']} 源目录 {s_dir} 不是当前配置的云下载目录"
                            f"（{'、'.join(cd_dirs) or '未配置'}），云下载模式未生效，本轮跳过。"
                            "请检查规则配置或更新分类路由的云下载目录")
@@ -315,9 +522,12 @@ async def _execute_auto_move_inner(
                                     "error": "源目录不是云下载目录，云下载模式未生效"})
                     continue
 
+                moved_items: list = []
+                moved_skip: dict = {}
+                moved_count = 0
+                sample_names: list[str] = []
+                rule_err = ""
                 try:
-                    moved_items: list = []
-                    moved_skip: dict = {}
                     moved_count, sample_names = await pan.run_pan_thread(
                         pan.move_matched_files_for_rule,
                         s_dir, t_dir, kw,
@@ -341,13 +551,18 @@ async def _execute_auto_move_inner(
                         skip_stats_out=moved_skip,
                         include_ids=wanted_ids,
                     )
-                    await asyncio.to_thread(
-                        db.execute,
-                        "UPDATE auto_move_rules SET last_run_at=?, last_moved_count=? WHERE id=?",
-                        (time.time(), moved_count, r["id"]),
-                    )
-                    # 整理账本：成功移动的文件逐条落记录（撤销与「整理记录」页的数据源）。
-                    # 只在移动成功后落账；账本写入失败不回滚移动，只记警告（移动已实际发生）
+                except Exception as e:
+                    rule_err = str(e)
+                    logstream.warn("auto_move", f"规则 #{r['id']} [{s_dir} ➔ {t_dir}] 执行异常: {rule_err}")
+                finally:
+                    # 即使后续批次异常中断，前序批次已成功移动的文件也必须落账，确保可追溯/可撤销
+                    actual_moved = len(moved_items) if moved_items else moved_count
+                    if not rule_err or actual_moved > 0:
+                        await asyncio.to_thread(
+                            db.execute,
+                            "UPDATE auto_move_rules SET last_run_at=?, last_moved_count=? WHERE id=? AND account_id=?",
+                            (time.time(), actual_moved, r["id"], aid),
+                        )
                     if moved_items:
                         def _write_ledger(items=moved_items, rid=r["id"], bid=batch_id, cat=rule_cat):
                             now = time.time()
@@ -367,6 +582,17 @@ async def _execute_auto_move_inner(
                             await asyncio.to_thread(_write_ledger)
                         except Exception as le:
                             logstream.warn("auto_move", f"整理账本写入失败（移动已生效）: {le}")
+
+                if rule_err:
+                    details.append({"id": r["id"], "source_dir": s_dir, "target_dir": t_dir,
+                                    "keyword": kw, "mode": effective_mode, "category": rule_cat,
+                                    "moved": len(moved_items), "sample_names": [x["name"] for x in moved_items[:2]],
+                                    "skips": moved_skip, "error": rule_err})
+                    if pan._hits_risk_keyword(rule_err.lower()):
+                        risk_aborted = True
+                        logstream.error("auto_move", f"⚠️ 检测到 115 风控限制信号，自动熔断停止后续移动操作: {rule_err}")
+                        break
+                else:
                     mode_label = "总库分流" if effective_mode == "library" else f"精确匹配({kw})"
                     details.append({
                         "id": r["id"], "source_dir": s_dir, "target_dir": t_dir,
@@ -380,95 +606,52 @@ async def _execute_auto_move_inner(
                     else:
                         logstream.info("auto_move",
                                        f"整理扫描 [{s_dir} ➔ {t_dir} / {mode_label}]：无新文件需要移动")
-                except Exception as e:
-                    err_str = str(e)
-                    logstream.warn("auto_move", f"规则 #{r['id']} [{s_dir} ➔ {t_dir}] 执行异常: {err_str}")
-                    details.append({"id": r["id"], "source_dir": s_dir, "target_dir": t_dir,
-                                    "keyword": kw, "moved": 0, "error": err_str})
-                    if pan._hits_risk_keyword(err_str.lower()):
-                        risk_aborted = True
-                        logstream.error("auto_move", f"⚠️ 检测到 115 风控限制信号，自动熔断停止后续移动操作: {err_str}")
-                        await pan.run_pan_thread(
-                            _jobs().notify,
-                            f"⚠️ 【115 风控拦截】定时自动归档分流时检测到 115 限制信号（{err_str[:100]}），已紧急熔断停止后续移动操作，请检查账号状态！"
-                        )
-                        break
 
+                if transfer_gate.is_cancel_requested():
+                    cancelled_mid = True
+                    logstream.warn("auto_move", "收到安全取消信号，已停止执行剩余归档规则")
+                    break
                 # 规则与规则之间的排队间隔，自适应风控防封号
                 pace = pan.pace_factor(account_id=aid)
                 await asyncio.sleep(1.5 * pace)
 
             total_moved = sum(d.get("moved", 0) for d in details)
-            await asyncio.to_thread(db.set_setting, "auto_move_last_run", time.time())
+            done_errors = [d for d in details if d.get("error")]
+            if trigger == "scheduled" and not risk_aborted and not cancelled_mid and not done_errors:
+                await asyncio.to_thread(_set_account_last_run, aid, time.time(), False)
 
-            # 移动完成推送通知。触发门槛：有移动/手动执行/风控熔断，或出现同名歧义——
-            # 歧义=需要用户手动判断的信号（两库同名且无集数标识），必须提醒
+            # 移动完成推送通知：有移动 / 手动执行 / 风控熔断 / 同名歧义 / 取消 / 规则报错均提醒
             amb_total = sum(int((d.get("skips") or {}).get("ambiguous") or 0) for d in details)
             if await asyncio.to_thread(db.get_setting, "auto_move_notify", True) and (
-                    total_moved > 0 or trigger == "manual" or risk_aborted or amb_total > 0):
+                    total_moved > 0 or trigger == "manual" or risk_aborted or amb_total > 0 or cancelled_mid or bool(done_errors)):
                 trig_desc = "手动排队执行" if trigger == "manual" else "定时计划执行"
                 now_str = time.strftime("%Y-%m-%d %H:%M:%S")
                 elapsed_sec = max(0, int(time.monotonic() - _t_start))
-                done_errors = [d for d in details if d.get("error")]
                 if risk_aborted:
                     title = f"🛑 115 自动归档分流触发风控熔断（耗时 {elapsed_sec}s）"
+                elif cancelled_mid:
+                    title = f"⏹️ 115 自动归档分流安全中断（耗时 {elapsed_sec}s）"
                 elif done_errors or len(details) < len(rules):
                     title = f"⚠️ 115 自动归档分流部分完成（耗时 {elapsed_sec}s）"
                 else:
                     title = f"📁 115 自动归档分流完成（耗时 {elapsed_sec}s）"
-                lines = [
-                    title,
-                    f"• 触发方式：{trig_desc}",
-                    f"• 完成时间：{now_str}",
-                    f"• 规则统计：启用 {len(rules)} 条，实际执行 {len(details)} 条，成功移动 {total_moved} 个文件",
-                ]
-                if amb_total > 0:
-                    lines.append(f"⚠️ 有 {amb_total} 个文件因两库同名且无集数标识未自动处理"
-                                 "（留在源目录），请手动判断归档")
-                if risk_aborted:
-                    lines.append("⚠️ 注意：任务因触发 115 接口风控而提前中断，部分规则未执行")
-                lines.append("")
-                lines.append("明细：")
-                for d in details:
-                    sk = d.get("skips") or {}
-                    skip_parts = []
-                    if sk.get("ep"):
-                        skip_parts.append(f"按季集防重跳过 {sk['ep']}")
-                    if sk.get("ambiguous"):
-                        skip_parts.append(f"同名歧义跳过 {sk['ambiguous']}")
-                    if sk.get("movie"):
-                        skip_parts.append(f"电影库守卫跳过 {sk['movie']}")
-                    if sk.get("junk"):
-                        skip_parts.append(f"垃圾过滤 {sk['junk']}")
-                    if sk.get("dedup"):
-                        skip_parts.append(f"同名同内容查重 {sk['dedup']}")
-                    if sk.get("category"):
-                        skip_parts.append(f"分类条件跳过 {sk['category']}")
-                    skip_txt = ("；" + "、".join(skip_parts)) if skip_parts else ""
-                    cat_part = f"，分类: {d['category']}" if d.get("category") else ""
-                    if d.get("error"):
-                        lines.append(f"• {d['target_dir']}：❌ 执行失败（{d['error'][:50]}）")
-                    elif d.get("moved", 0) > 0:
-                        samples = "、".join(d.get("sample_names", [])[:2])
-                        extra = f"（如 {samples} 等）" if samples else ""
-                        lines.append(f"• {d['target_dir']}（关键词: {d['keyword']}{cat_part}）："
-                                     f"移动 {d['moved']} 个文件{extra}{skip_txt}")
-                    elif skip_parts:
-                        lines.append(f"• {d['target_dir']}（关键词: {d['keyword']}{cat_part}）："
-                                     f"无新移动（{'、'.join(skip_parts)}）")
-                    else:
-                        lines.append(f"• {d['target_dir']}（关键词: {d['keyword']}{cat_part}）：无新文件")
-                lines.append("")
-                # 提示行按规则形态区分：云下载模式按任务目录名匹配，与普通规则口径不同
-                if any(r.get("dir_match") for r in rules):
-                    lines.append("💡 文件夹均保持原地，仅移动匹配的正片文件（云下载模式按任务目录名匹配）")
-                else:
-                    lines.append("💡 文件夹均保持原地，仅移动匹配的正片文件")
-                full_msg = chr(10).join(lines)
+                full_msg = _format_auto_move_notify(
+                    title, trig_desc, now_str, len(rules), details,
+                    total_moved, amb_total, risk_aborted,
+                    any(r.get("dir_match") for r in rules),
+                )
                 await pan.run_pan_thread(_jobs().notify, full_msg)
 
-            res = {"ok": True, "total_rules": len(rules), "total_moved": total_moved, "details": details}
-            _last_auto_move_result = res
+            res = {
+                "ok": not cancelled_mid,
+                "cancelled": cancelled_mid,
+                "risk_aborted": risk_aborted,
+                "account_id": aid,
+                "total_rules": len(rules),
+                "total_moved": total_moved,
+                "details": details,
+            }
+            _record_auto_move_result(aid, res)
             return res
         finally:
             # 整理完成或异常中止，停止移动任务并恢复新任务接收与转存工作器
@@ -485,11 +668,15 @@ def cloud_download_dirs(account_id: int | None = None) -> list[str]:
     dirs = set()
     for r in db.query("SELECT target_dir, offline_dir FROM routes WHERE account_id=?", (aid,)):
         od = str(r["offline_dir"] or "").strip()
-        if not od or od.lower() == "skip":
+        if od.lower() == "skip":
+            continue
+        if not od:
             od = str(r["target_dir"] or "").strip()
         if not od or od.lower() == "skip":
             continue
-        dirs.add("/" + od.strip("/"))
+        norm = norm_move_dir(od)
+        if norm:
+            dirs.add(norm)
     return sorted(dirs)
 
 
@@ -501,61 +688,73 @@ from .auto_move_ops import (  # noqa: E402, F401
 
 
 async def auto_move_loop():
-    """定时自动归档分流异步循环：按配置的间隔或固定时间点定期检查并排队执行移动规则。"""
+    """定时自动归档分流异步循环：按账户独立管理固定时间点待触发槽位并异步派发，避免单账户忙碌阻塞或重复触发。"""
     last_fixed_trigger_minute = ""
-    pending_fixed_trigger = False
+    pending_fixed_slots: dict[int, str] = {}
+    running_tasks: dict[int, asyncio.Task] = {}
     window_warned = False
     while True:
         try:
             await asyncio.sleep(30)  # 每 30 秒巡检一次
+            for done_aid in [a for a, t in running_tasks.items() if t.done()]:
+                t = running_tasks.pop(done_aid)
+                exc = t.exception() if not t.cancelled() else None
+                if exc is not None:
+                    logstream.error("auto_move", f"工作区 #{done_aid} 定时整理异常: {exc}", account_id=done_aid)
 
             def _poll_auto_move_state():
-                if not _any_auto_move_enabled():
+                enabled_aids = _enabled_scheduled_accounts()
+                if not enabled_aids:
                     return None
                 if str(db.get_setting("running", False)).lower() != "true":
                     return None
                 return (
+                    enabled_aids,
                     str(db.get_setting("auto_move_schedule_type", "interval") or "interval"),
                     db.get_setting("auto_move_fixed_times", '["06:00", "12:00", "18:00"]'),
                     max(float(db.get_setting("auto_move_interval_hours", 6) or 6), 1.0),
-                    float(db.get_setting("auto_move_last_run", 0) or 0),
+                    {a: _get_account_last_run(a) for a in enabled_aids},
                     transfer_gate.is_in_schedule_window(),
                 )
 
             cfg = await asyncio.to_thread(_poll_auto_move_state)
             if not cfg:
-                pending_fixed_trigger = False
+                pending_fixed_slots.clear()
                 window_warned = False
-                continue  # 功能未开启或系统总开关停止时不执行
+                continue
 
-            sched_type, fixed_times_raw, interval_hours, last_run, in_win = cfg
-            should_trigger = False
+            enabled_aids, sched_type, fixed_times_raw, interval_hours, last_runs, in_win = cfg
+            enabled_set = set(enabled_aids)
+            for stale_aid in [a for a in pending_fixed_slots if a not in enabled_set]:
+                pending_fixed_slots.pop(stale_aid, None)
             now = time.time()
+            due_aids: list[int] = []
 
             if sched_type == "fixed_times":
-                try:
-                    if isinstance(fixed_times_raw, str):
-                        fixed_times = json.loads(fixed_times_raw)
-                    elif isinstance(fixed_times_raw, list):
-                        fixed_times = fixed_times_raw
-                    else:
-                        fixed_times = []
-                except Exception:
-                    fixed_times = []
-
+                fixed_times = _parse_fixed_times(fixed_times_raw)
                 cur_hm = time.strftime("%H:%M")
                 cur_min_key = time.strftime("%Y-%m-%d %H:%M")
                 if cur_hm in fixed_times and cur_min_key != last_fixed_trigger_minute:
                     last_fixed_trigger_minute = cur_min_key
-                    pending_fixed_trigger = True
-                should_trigger = pending_fixed_trigger
+                    for a in enabled_aids:
+                        pending_fixed_slots[a] = cur_min_key
+                due_aids = [a for a in enabled_aids if a in pending_fixed_slots]
             else:
-                pending_fixed_trigger = False
-                if last_run == 0 or (now - last_run >= interval_hours * 3600):
-                    should_trigger = True
+                pending_fixed_slots.clear()
+                due_aids = [
+                    a for a in enabled_aids
+                    if last_runs.get(a, 0.0) == 0 or (now - last_runs.get(a, 0.0) >= interval_hours * 3600)
+                ]
 
-            if should_trigger:
-                if transfer_gate.is_exclusive_busy():
+            if due_aids:
+                runnable_aids = [
+                    a for a in due_aids
+                    if a not in running_tasks
+                    and not transfer_gate.is_exclusive_busy(account_id=a)
+                    and not _get_auto_move_lock(a).locked()
+                    and pan.risk_cooldown_remaining(a) <= 0
+                ]
+                if not runnable_aids:
                     continue
                 if not in_win:
                     if not window_warned:
@@ -563,13 +762,16 @@ async def auto_move_loop():
                         window_warned = True
                     continue
                 window_warned = False
-                pending_fixed_trigger = False
-                res = await execute_auto_move(trigger="scheduled")
-                if sched_type == "interval" and not (isinstance(res, dict) and res.get("ok")):
-                    await asyncio.to_thread(db.set_setting, "auto_move_last_run", time.time())
+                for a in runnable_aids:
+                    pending_fixed_slots.pop(a, None)
+                    running_tasks[a] = asyncio.create_task(
+                        _execute_auto_move_for_account(a, trigger="scheduled")
+                    )
             else:
                 window_warned = False
         except asyncio.CancelledError:
+            for t in running_tasks.values():
+                t.cancel()
             break
         except Exception as e:
             logstream.warn("auto_move", f"定时整理循环异常: {e}")

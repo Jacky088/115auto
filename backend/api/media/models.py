@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from fastapi import Cookie, Header, HTTPException
-from pydantic import BaseModel
+from typing import Literal
+
+from pydantic import BaseModel, Field
 
 from ... import auth
 
@@ -35,8 +37,8 @@ class RuleIn(BaseModel):
 
 
 class RuleIdsIn(BaseModel):
-    rule_ids: list[int] | None = None
-    include_ids: list[str] | None = None
+    rule_ids: list[int] | None = Field(default=None, max_length=500)
+    include_ids: list[str] | None = Field(default=None, max_length=10000)
     confirm_large: bool = False  # 预估目录超过 2 万时，前端确认后置 true 再发起预览
 
 
@@ -87,28 +89,28 @@ class MediaSettingsIn(BaseModel):
 class SelectTaskIn(BaseModel):
     cand_idx: int | None = None
     tmdb_id: int | None = None
-    kind: str = "movie"
+    kind: Literal["movie", "tv"] = "movie"
 
 
 class RebindTaskIn(BaseModel):
     tmdb_id: int
-    kind: str = "movie"
+    kind: Literal["movie", "tv"] = "movie"
 
 
 class BatchStageIn(BaseModel):
-    mode: str = "auto_top1"  # auto_top1 | ignore_all
+    mode: Literal["auto_top1", "ignore_all"] = "auto_top1"
     min_score: float = 0.0
 
 
 class BatchApplyTmdbIn(BaseModel):
     parsed_title: str
     tmdb_id: int
-    kind: str = "tv"
+    kind: Literal["movie", "tv"] = "tv"
 
 
 class CommitIn(BaseModel):
-    task_ids: list[int] | None = None
-    tg_batch_id: str = ""
+    task_ids: list[int] | None = Field(default=None, max_length=500)
+    tg_batch_id: str = Field(default="", max_length=64)
 
 
 class UndoIn(BaseModel):

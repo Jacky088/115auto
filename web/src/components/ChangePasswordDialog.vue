@@ -48,6 +48,7 @@ import { nextTick, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { api, errMsg, clearLoggedIn } from '../api'
+import { resetAccountStore } from '../composables/accountStore'
 import { resetWizardCache } from '../router'
 import { alertWarning } from '../composables/confirmDialog'
 
@@ -114,6 +115,7 @@ const changePwd = async () => {
     await api.post('/api/auth/password', pwdForm)
     await api.post('/api/auth/logout').catch(() => {})
     clearLoggedIn()
+    resetAccountStore()
     resetWizardCache()
     ElMessage.success('账号已更新，请使用新的用户名 / 密码重新登录')
     setTimeout(() => router.push('/login'), 800)

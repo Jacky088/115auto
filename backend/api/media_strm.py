@@ -115,7 +115,8 @@ def validate_media_schedule_settings(data: dict, account_id: int | None = None) 
     eff_org_on = bool(data.get("media_organize_enabled", db.get_setting("media_organize_enabled", False)))
     if not eff_org_on and "media_organize_schedule_enabled" not in data:
         data["media_organize_schedule_enabled"] = False
-    if bool(data.get("media_organize_schedule_enabled", db.get_setting("media_organize_schedule_enabled", False))):
+    check_org_sched = ("media_organize_schedule_enabled" in data) or ("media_organize_enabled" in data and eff_org_on)
+    if check_org_sched and bool(data.get("media_organize_schedule_enabled", db.get_setting("media_organize_schedule_enabled", False))):
         if not eff_org_on:
             raise HTTPException(400, "开启「定时整理」前，请先开启「目录整理」功能总开关")
         org_row = db.query("SELECT count(*) c FROM media_rules WHERE account_id=? AND enabled=1 AND organize_enabled=1", (aid,), one=True)
@@ -125,7 +126,8 @@ def validate_media_schedule_settings(data: dict, account_id: int | None = None) 
     eff_scr_on = bool(data.get("media_scrape_enabled", db.get_setting("media_scrape_enabled", False)))
     if not eff_scr_on and "media_scrape_auto_on_new" not in data:
         data["media_scrape_auto_on_new"] = False
-    if bool(data.get("media_scrape_auto_on_new", db.get_setting("media_scrape_auto_on_new", False))):
+    check_scr_auto = ("media_scrape_auto_on_new" in data) or ("media_scrape_enabled" in data and eff_scr_on)
+    if check_scr_auto and bool(data.get("media_scrape_auto_on_new", db.get_setting("media_scrape_auto_on_new", False))):
         if not eff_scr_on:
             raise HTTPException(400, "开启「新片/洗版自动增量刮削」前，请先开启「媒体刮削」功能总开关")
         if not str(db.get_setting("tmdb_api_key", "") or "").strip():
@@ -160,10 +162,7 @@ def save_emby_key(body: EmbyKeyIn):
         if url and not _valid_http_url(url):
             raise HTTPException(400, "Emby 服务地址须为有效的 http:// 或 https:// 地址")
         if url:
-            try:
-                _validate_safe_http_url(url, "Emby 服务地址", allow_loopback=True)
-            except ValueError as exc:
-                raise HTTPException(400, str(exc)) from exc
+            _validate_safe_http_url(url, "Emby 服务地址", allow_loopback=True)
         db.set_account_setting(aid, "media_emby_url", url)
     db.set_account_setting(aid, "media_emby_api_key", key)
     return {"ok": True, "media_emby_api_key_configured": True}
@@ -229,8 +228,12 @@ def list_strm_logs(action: str = "", search: str = "", page: int = 1, page_size:
 
 @router.delete("/strm/logs")
 def clear_strm_logs():
+    from fastapi import HTTPException
+    from backend.core import transfer_gate
     from backend.pan115 import manager as _pan_mgr
     aid = _pan_mgr.resolve_account_id(None)
+    if transfer_gate.is_exclusive_busy(account_id=aid) and transfer_gate.get_active_mode(account_id=aid) == "strm":
+        raise HTTPException(409, "当前正在执行 STRM 生成任务，请等待完成后再清空日志")
     db.execute("DELETE FROM media_strm_logs WHERE account_id=?", (aid,))
     return {"ok": True}
 
@@ -269,7 +272,10 @@ def get_latest_organize_report():
     aid, rep = _report_cache("media_organize_last_report")
     if not isinstance(rep, dict) or not rep.get("batch_id"):
         row = db.query(
-            "SELECT batch_id, MAX(created_at) AS finished_at, COUNT(*) AS done "
+            "SELECT batch_id, MAX(created_at) AS finished_at, "
+            "SUM(CASE WHEN COALESCE(status,'done')='done' THEN 1 ELSE 0 END) AS done, "
+            "SUM(CASE WHEN status='skipped' THEN 1 ELSE 0 END) AS skipped, "
+            "SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END) AS failed "
             "FROM organized_records WHERE account_id=? AND (action IS NULL OR action != 'auto_move') AND batch_id != '' "
             "GROUP BY batch_id ORDER BY MAX(id) DESC LIMIT 1",
             (aid,),
@@ -286,8 +292,8 @@ def get_latest_organize_report():
             "elapsed_sec": 0,
             "done": int(row["done"] or 0),
             "unorganized": 0,
-            "skipped": 0,
-            "failed": 0,
+            "skipped": int(row["skipped"] or 0),
+            "failed": int(row["failed"] or 0),
             "removed_dirs": 0,
             "total_groups": 0,
             "groups": [],
@@ -334,7 +340,10 @@ def list_organize_records_paged(
         where.append("status='failed'")
     elif st_val == "undone":
         where.append("undone=1")
-    elif undone in ("0", "1"):
+    elif st_val:
+        from fastapi import HTTPException
+        raise HTTPException(400, f"无效的状态筛选值: {st_val}")
+    if undone in ("0", "1") and st_val not in ("done", "undone"):
         where.append("undone=?")
         params.append(int(undone))
     if search.strip():
@@ -398,8 +407,8 @@ def list_scrape_records(status: str = "", search: str = "", page: int = 1, page_
         params.append(status)
     if search.strip():
         kw = f"%{_like_escape(search.strip()[:100])}%"
-        where.append("(orig_name LIKE ? ESCAPE '\\' OR selected_title LIKE ? ESCAPE '\\' OR target_path LIKE ? ESCAPE '\\' OR target_name LIKE ? ESCAPE '\\')")
-        params.extend([kw, kw, kw, kw])
+        where.append("(orig_name LIKE ? ESCAPE '\\' OR selected_title LIKE ? ESCAPE '\\' OR target_path LIKE ? ESCAPE '\\' OR target_name LIKE ? ESCAPE '\\' OR error LIKE ? ESCAPE '\\')")
+        params.extend([kw, kw, kw, kw, kw])
     w = " AND ".join(where)
     total = db.query(f"SELECT count(*) c FROM media_tasks WHERE {w}", tuple(params), one=True)["c"]
     ps = max(10, min(100, int(page_size or 30)))
@@ -414,31 +423,39 @@ def list_scrape_records(status: str = "", search: str = "", page: int = 1, page_
     return {"total": total, "items": [dict(r) for r in rows]}
 
 
-_last_strm_check_at: float = 0.0
+_last_strm_check_at: dict[int, float] = {}
 
 
 @router.post("/strm/check")
 async def check_strm_pipeline(body: dict | None = None):
-    global _last_strm_check_at
+    aid = pan_mgr.resolve_account_id(None)
     now = time.monotonic()
-    if now - _last_strm_check_at < 3.0:
+    if now - _last_strm_check_at.get(aid, 0.0) < 3.0:
         raise HTTPException(429, "自检操作过于频繁，请 3 秒后再试")
-    _last_strm_check_at = now
-    settings = await asyncio.to_thread(media_worker.get_media_settings)
+    _last_strm_check_at[aid] = now
+    settings = await asyncio.to_thread(media_worker.get_media_settings, account_id=aid)
+    override_strm = False
     if isinstance(body, dict):
         saved_emby_url = str(settings.get("media_emby_url") or "").strip().rstrip("/")
         override_emby_url = str(body.get("media_emby_url") or "").strip().rstrip("/")
         override_emby_key = str(body.get("media_emby_api_key") or "").strip()
+        url_checks: list[tuple[str, str, bool]] = []
         for k in ("media_strm_openlist_url", "media_emby_url"):
             if k in body and str(body[k] or "").strip():
-                _validate_safe_http_url(
+                url_checks.append((
                     str(body[k]),
                     "OpenList 地址" if k == "media_strm_openlist_url" else "Emby 服务地址",
-                    allow_loopback=(k != "media_strm_openlist_url"),
-                )
+                    k != "media_strm_openlist_url",
+                ))
+        if url_checks:
+            def _run_url_checks():
+                for raw_u, lbl, allow_lb in url_checks:
+                    _validate_safe_http_url(raw_u, lbl, allow_loopback=allow_lb)
+            await asyncio.to_thread(_run_url_checks)
         # 防止覆盖 Emby 地址但未传 Key 时把已保存的 Emby Key 发送到任意目标
         if override_emby_url and override_emby_url != saved_emby_url and not override_emby_key:
             settings["media_emby_api_key"] = ""
+            settings["_emby_url_changed_no_key"] = True
         for k in (
             "media_strm_openlist_url",
             "media_strm_openlist_mount",
@@ -446,6 +463,14 @@ async def check_strm_pipeline(body: dict | None = None):
             "media_emby_url",
             "media_emby_api_key",
         ):
-            if k in body and str(body[k] or "").strip():
+            if k == "media_strm_pan_root":
+                if k in body and body[k] is not None:
+                    settings[k] = str(body[k] or "").strip()
+                    override_strm = True
+            elif k in body and str(body[k] or "").strip():
                 settings[k] = body[k]
+                if k in ("media_strm_openlist_url", "media_strm_openlist_mount"):
+                    override_strm = True
+    if override_strm:
+        settings["_override_strm_keys"] = True
     return await asyncio.to_thread(media_strm.check_strm_pipeline, settings)

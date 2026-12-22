@@ -24,6 +24,7 @@ const ACCOUNTS_RESPONSE = {
 describe('accountStore', () => {
   beforeEach(() => {
     localStorage.clear()
+    sessionStorage.clear()
     get.mockReset()
   })
 
@@ -101,5 +102,37 @@ describe('accountStore', () => {
     expect(store.currentAccountId.value).toBe(1)
     expect(store.currentAccount.value).toBeNull()
     expect(store.loadingAccounts.value).toBe(false)
+  })
+
+  it('多标签页通过 sessionStorage 与内存单源真相隔离，互不串号', async () => {
+    localStorage.setItem('active_account_id', '1')
+    const store = await loadStore()
+    store.switchAccount(3)
+    expect(store.getActiveAccountId()).toBe(3)
+    expect(sessionStorage.getItem('active_account_id')).toBe('3')
+
+    // 模拟另一个标签页改写 localStorage：本标签页重载仍优先使用 sessionStorage，绝不串号
+    localStorage.setItem('active_account_id', '1')
+    const sameTabReload = await loadStore()
+    expect(sameTabReload.currentAccountId.value).toBe(3)
+    expect(sameTabReload.getActiveAccountId()).toBe(3)
+  })
+
+  it('在途 loadAccounts 响应晚于 switchAccount 返回时被丢弃，不回滚已切换的工作区', async () => {
+    const store = await loadStore()
+    let resolveStale
+    get.mockImplementation(() => new Promise((r) => { resolveStale = r }))
+
+    const pending = store.loadAccounts()
+    expect(store.loadingAccounts.value).toBe(true)
+    expect(store.switchAccount(3)).toBe(true)
+    expect(store.loadingAccounts.value).toBe(false)
+
+    // 返回一个不包含 3 的旧列表（模拟切换前的旧响应）
+    resolveStale({ data: { accounts: [{ id: 1, name: '主账户' }], default_account_id: 1 } })
+    await pending
+
+    expect(store.currentAccountId.value).toBe(3)
+    expect(store.getActiveAccountId()).toBe(3)
   })
 })

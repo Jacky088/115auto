@@ -24,6 +24,7 @@ from backend.api.manage import system as sys_api
 def _init_db():
     db.init()
     db.execute("DELETE FROM transfers")
+    sys_api._clear_dashboard_cache()
     yield
 
 

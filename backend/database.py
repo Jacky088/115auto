@@ -41,6 +41,7 @@ from .db import (
     delete_account,
     ensure_restore_idle_guard,
     export_db_snapshot,
+    invalidate_runtime_caches_after_restore,
     get_account,
     get_account_setting,
     get_default_account_id,
@@ -232,9 +233,14 @@ def add_log(level: str, module: str, message: str, account_id: int | None = None
             aid = 0
     else:
         aid = int(account_id)
+    try:
+        from .core.logstream import _redact
+        safe_msg = _redact(message)
+    except Exception:
+        safe_msg = str(message or "")
     execute(
         "INSERT INTO logs(account_id,level,module,message,created_at) VALUES(?,?,?,?,?)",
-        (aid, level, module, message[:2000], time.time()),
+        (aid, level, module, safe_msg[:2000], time.time()),
     )
 
 
@@ -277,6 +283,7 @@ __all__ = [
     "_normalize_restored_media_task",
     "_restore_idle_checks_locked",
     "ensure_restore_idle_guard",
+    "invalidate_runtime_caches_after_restore",
     "_validate_restored_meta_dir",
     "restore_payload",
     "backup_payload",

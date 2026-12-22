@@ -3,7 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
-    paths: [backend/**, tests/**, scripts/check_file_sizes.py, web/src/**, web/e2e/**, web/playwright.config.js, web/vitest.config.js, web/vite.config.js, web/index.html, web/public/sw.js, web/eslint.config.js, web/package*.json, pyproject.toml, .python-version, docker-compose.yml, .github/workflows/ci.yml]
+    paths: [backend/**, tests/**, scripts/check_file_sizes.py, scripts/package_release.py, Dockerfile, docker-entrypoint.sh, .dockerignore, android/**, web/src/**, web/e2e/**, web/playwright.config.js, web/vitest.config.js, web/vite.config.js, web/index.html, web/public/sw.js, web/eslint.config.js, web/package*.json, pyproject.toml, .python-version, docker-compose.yml, .github/workflows/ci.yml, .github/workflows/release.yml, .github/workflows/android-build.yml]
   pull_request:
 
 jobs:

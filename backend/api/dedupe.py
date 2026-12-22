@@ -5,7 +5,7 @@ import asyncio
 import time
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 from .. import database as db
 from ..core import transfer_gate
@@ -51,7 +51,7 @@ class DedupeRuleIn(BaseModel):
 
 
 class DedupePreviewIn(BaseModel):
-    rule_ids: list[int] | None = None
+    rule_ids: list[int] | None = Field(default=None, max_length=500)
     confirm_large: bool = False  # 预估目录超过 2 万时，前端确认后置 true 再发起
 
 
@@ -63,12 +63,14 @@ class DedupeDeleteItem(BaseModel):
 
 class DedupeRunIn(BaseModel):
     rule_id: int | None = None
-    rule_ids: list[int] | None = None
-    delete_items: list[DedupeDeleteItem]
+    rule_ids: list[int] | None = Field(default=None, max_length=500)
+    delete_items: list[DedupeDeleteItem] = Field(max_length=5000)
 
 
 def _norm_source(raw: str) -> str:
     s = str(raw or "").strip()
+    if len(s) > 500:
+        raise HTTPException(400, "清理源目录路径过长（最多 500 字符）")
     if "\x00" in s or "\\" in s:
         raise HTTPException(400, "清理源目录不能包含空字符或反斜杠")
     segs = [x for x in s.split("/") if x]
@@ -103,7 +105,7 @@ def create_rule(body: DedupeRuleIn):
         "VALUES(?,?,?,?,?,?,?)",
         (
             aid,
-            (body.name or "").strip() or src.rsplit("/", 1)[-1],
+            ((body.name or "").strip()[:80]) or src.rsplit("/", 1)[-1][:80],
             src,
             1 if body.include_subdirs else 0,
             _norm_min_mb(body.min_size_mb),
@@ -124,7 +126,7 @@ def update_rule(rule_id: int, body: DedupeRuleIn):
     db.execute(
         "UPDATE dedupe_rules SET name=?, source_dir=?, include_subdirs=?, min_size_mb=?, enabled=? WHERE id=? AND account_id=?",
         (
-            (body.name or "").strip() or src.rsplit("/", 1)[-1],
+            ((body.name or "").strip()[:80]) or src.rsplit("/", 1)[-1][:80],
             src,
             1 if body.include_subdirs else 0,
             _norm_min_mb(body.min_size_mb),
@@ -153,6 +155,8 @@ async def preview(body: DedupePreviewIn | None = None):
     if not await asyncio.to_thread(lambda: bool(db.get_setting("media_dedupe_enabled", False))):
         raise HTTPException(400, "「重复清理」功能总开关已关闭，请先在「策略与设置」中开启")
     rids = body.rule_ids if body else None
+    if rids is not None and len(rids) == 0:
+        raise HTTPException(400, "请至少选择一条清理规则")
     confirm_large = bool(body.confirm_large) if body else False
     sql = "SELECT source_dir FROM dedupe_rules WHERE account_id=? AND enabled=1"
     params: list = [aid]
@@ -175,6 +179,8 @@ async def preview_start(body: DedupePreviewIn | None = None):
     if not await asyncio.to_thread(lambda: bool(db.get_setting("media_dedupe_enabled", False))):
         raise HTTPException(400, "「重复清理」功能总开关已关闭，请先在「策略与设置」中开启")
     rids = body.rule_ids if body else None
+    if rids is not None and len(rids) == 0:
+        raise HTTPException(400, "请至少选择一条清理规则")
     confirm_large = bool(body.confirm_large) if body else False
     sql = "SELECT source_dir FROM dedupe_rules WHERE account_id=? AND enabled=1"
     params: list = [aid]
@@ -270,7 +276,7 @@ def list_records(batch_id: str = "", limit: int = 300):
             "SELECT batch_id, rule_id, COUNT(*) AS count, "
             "SUM(CASE WHEN status='deleted' THEN 1 ELSE 0 END) AS deleted, "
             "SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END) AS failed, "
-            "SUM(size) AS bytes, MAX(created_at) AS created_at "
+            "SUM(CASE WHEN status='deleted' THEN size ELSE 0 END) AS bytes, MAX(created_at) AS created_at "
             "FROM dedupe_records WHERE account_id=? GROUP BY batch_id, rule_id ORDER BY MAX(id) DESC LIMIT 50",
             (aid,),
         )
@@ -344,8 +350,10 @@ def list_records_paged(batch_id: str = "", status: str = "", search: str = "", p
             "SELECT batch_id, COUNT(*) AS count, "
             "SUM(CASE WHEN status='deleted' THEN 1 ELSE 0 END) AS deleted, "
             "SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END) AS failed, "
+            "SUM(CASE WHEN status='deleted' THEN size ELSE 0 END) AS bytes, "
             "MAX(created_at) AS created_at "
-            "FROM dedupe_records WHERE account_id=? GROUP BY batch_id ORDER BY MAX(id) DESC LIMIT 50",
+            "FROM dedupe_records WHERE account_id=? AND COALESCE(batch_id,'') != '' "
+            "GROUP BY batch_id ORDER BY MAX(id) DESC LIMIT 50",
             (aid,),
         )
     ]

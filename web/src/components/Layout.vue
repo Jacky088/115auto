@@ -32,6 +32,7 @@
         @resume="resumeSystem"
         @stop="stopSystem"
         @account-cmd="onAccountCmd"
+        @account-dropdown-open="loadAccounts"
         @refresh="handlePageRefresh"
         @install="handleInstall"
         @toggle-theme="toggleTheme"
@@ -87,7 +88,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, provide, ref } from 'vue'
+import { computed, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api, errMsg, saveOk, clearLoggedIn } from '../api'
@@ -95,7 +96,7 @@ import { resetWizardCache } from '../router'
 import { usePolling } from '../composables/usePolling'
 import { usePwaInstall } from '../composables/usePwaInstall'
 import { useTheme } from '../composables/useTheme'
-import { useAccountStore } from '../composables/accountStore'
+import { resetAccountStore, useAccountStore } from '../composables/accountStore'
 import { confirmAction } from '../composables/confirmDialog'
 import { confirmDiscardIfDirty } from '../composables/unsavedGuard'
 import LayoutAsideMenu from './LayoutAsideMenu.vue'
@@ -148,15 +149,41 @@ const pullText = computed(() => {
   return pullDistance.value >= PULL_THRESHOLD ? '释放立即刷新' : '下拉刷新'
 })
 
+let touchStartTarget = null
+
+const isPullBlockedTarget = (el, container) => {
+  let node = el instanceof Element ? el : el?.parentElement
+  while (node && node !== container) {
+    const tag = node.tagName
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || node.isContentEditable) {
+      return true
+    }
+    if (node.matches?.('.el-dialog, .el-drawer, .el-overlay, .el-popper, .el-select__popper')) {
+      return true
+    }
+    const style = window.getComputedStyle(node)
+    const oy = style.overflowY
+    if ((oy === 'auto' || oy === 'scroll' || oy === 'overlay')
+        && node.scrollHeight > node.clientHeight + 1
+        && node.scrollTop > 0) {
+      return true
+    }
+    node = node.parentElement
+  }
+  return false
+}
+
 const handleTouchStart = (e) => {
   if (isRefreshing.value) return
   const container = mainContainerRef.value?.$el || mainContainerRef.value
-  if (!container || container.scrollTop > 0) {
+  if (!container || container.scrollTop > 1 || isPullBlockedTarget(e.target, container)) {
     isPulling.value = false
+    touchStartTarget = null
     return
   }
   if (e.touches && e.touches.length === 1) {
     touchStartY.value = e.touches[0].clientY
+    touchStartTarget = e.target
     isPulling.value = true
   }
 }
@@ -164,7 +191,8 @@ const handleTouchStart = (e) => {
 const handleTouchMove = (e) => {
   if (!isPulling.value || isRefreshing.value) return
   const container = mainContainerRef.value?.$el || mainContainerRef.value
-  if (!container || container.scrollTop > 0) {
+  if (!container || container.scrollTop > 1 || isPullBlockedTarget(touchStartTarget, container)) {
+    isPulling.value = false
     pullDistance.value = 0
     return
   }
@@ -177,6 +205,7 @@ const handleTouchMove = (e) => {
         e.preventDefault()
       }
     } else {
+      isPulling.value = false
       pullDistance.value = 0
     }
   }
@@ -185,6 +214,7 @@ const handleTouchMove = (e) => {
 const handleTouchEnd = () => {
   if (!isPulling.value) return
   isPulling.value = false
+  touchStartTarget = null
   if (pullDistance.value >= PULL_THRESHOLD && !isRefreshing.value) {
     pullDistance.value = 46
     handlePageRefresh()
@@ -218,9 +248,12 @@ const handlePageRefresh = async () => {
 
 provide('refreshPage', handlePageRefresh)
 
+let sysSeq = 0
 const loadSys = async () => {
+  const seq = ++sysSeq
   try {
     const { data } = await api.get('/api/system/state')
+    if (seq !== sysSeq) return
     sysRunning.value = data.running
     // 暂停态与运行态独立展示：Bot 侧 /pause 后网页顶栏同步可见、可恢复
     sysPaused.value = !!data.paused
@@ -295,9 +328,12 @@ const cookieNoticeMessage = computed(() => {
   return '转存已暂停。请前往「账号管理」重新扫码登录；扫码失败时可改用手动导入 Cookie。'
 })
 let prevCookieOk = null  // 上一次巡检的已知状态：true=有效 / false=失效 / null=未知
+let checkSeq = 0
 const check = async () => {
+  const seq = ++checkSeq
   try {
     const { data } = await api.get('/api/wizard/status')
+    if (seq !== checkSeq) return
     const bad = data.cookie_ok === false
     cookieExpired.value = bad && data.completed
     // 告示条文案按当前工作区区分「从未绑定」与「已绑定后失效」，并识别停用工作区
@@ -333,8 +369,23 @@ const loadVersion = async () => {
   try { version.value = (await api.get('/api/health')).data.version || '' } catch { /* ignore */ }
 }
 
-// ---- 多 115 账户工作区切换 ----
+// ---- 多 115 账户工作区切换：集中监听 currentAccountId，任何入口切换都同步刷新顶栏状态 ----
 const { accounts, currentAccountId, currentAccount, loadAccounts, switchAccount } = useAccountStore()
+watch(currentAccountId, async (newId, oldId) => {
+  if (!newId || newId === oldId) return
+  // 作废旧工作区在途请求并复位状态，防止跨工作区状态残影
+  sysSeq += 1
+  checkSeq += 1
+  prevCookieOk = null
+  cookieExpired.value = false
+  sysSpaceBlocked.value = false
+  sysSpaceReason.value = ''
+  await Promise.allSettled([loadSys(), check()])
+  if (oldId !== undefined) {
+    ElMessage.success({ message: `已切换至「${currentAccount.value?.name || newId}」`, duration: 1500, grouping: true })
+  }
+})
+
 const onAccountCmd = async (cmd) => {
   if (cmd === 'manage') {
     router.push('/account')
@@ -344,11 +395,7 @@ const onAccountCmd = async (cmd) => {
     const id = Number(cmd.slice(7))
     if (id === currentAccountId.value) return
     if (!(await confirmDiscardIfDirty('切换工作区'))) return
-    prevCookieOk = null
-    if (switchAccount(id)) {
-      await Promise.allSettled([loadSys(), check()])
-      ElMessage.success({ message: `已切换至「${currentAccount.value?.name || id}」`, duration: 1500, grouping: true })
-    }
+    switchAccount(id)
   }
 }
 
@@ -412,6 +459,7 @@ const onCommand = async (cmd) => {
     // 同时清除服务端海报 HttpOnly Cookie；网络失败不影响前端退出
     try { await api.post('/api/auth/logout') } catch { /* ignore */ }
     clearLoggedIn()  // 登出时服务端已吊销全部 token 并清除 HttpOnly Cookie
+    resetAccountStore()
     resetWizardCache()  // 下次登录重新检查向导状态（可能换账号/重置数据）
     router.push('/login')
   }

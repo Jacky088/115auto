@@ -4,6 +4,9 @@
     title="从 WebDAV 浏览并恢复历史备份"
     :width="'min(760px, calc(100vw - 44px))'"
     align-center
+    :close-on-click-modal="!restoringFile"
+    :close-on-press-escape="!restoringFile"
+    :show-close="!restoringFile"
     @update:model-value="$emit('update:modelValue', $event)"
   >
     <div v-loading="loading" class="webdav-restore-dialog">
@@ -65,7 +68,8 @@
                 type="danger"
                 plain
                 size="small"
-                :loading="restoringFile === row.name"
+                :loading="restoringFile === rowKey(row)"
+                :disabled="!!restoringFile || !!deletingFile"
                 @click="restoreItem(row)"
               >
                 恢复
@@ -74,7 +78,8 @@
                 type="danger"
                 text
                 size="small"
-                :loading="deletingFile === row.name"
+                :loading="deletingFile === rowKey(row)"
+                :disabled="!!restoringFile || !!deletingFile"
                 @click="deleteItem(row)"
               >
                 删除
@@ -105,7 +110,9 @@ const props = defineProps({
   restoreMeta: { type: Boolean, default: true },
 })
 
-defineEmits(['update:modelValue'])
+const emit = defineEmits(['update:modelValue', 'clear-dirty'])
+
+const rowKey = (row) => `${row?.folder || ''}/${row?.name || ''}`
 
 const loading = ref(false)
 const loadError = ref('')
@@ -155,7 +162,7 @@ watch(() => props.modelValue, (val) => {
 })
 
 const deleteItem = async (row) => {
-  if (!row?.name) return
+  if (!row?.name || restoringFile.value || deletingFile.value) return
   const confirmed = await confirmAction({
     title: '删除 WebDAV 备份文件？',
     message: (
@@ -169,7 +176,7 @@ const deleteItem = async (row) => {
     danger: true,
   })
   if (!confirmed) return
-  deletingFile.value = row.name
+  deletingFile.value = rowKey(row)
   try {
     await api.delete(`/api/backup/webdav/file?filename=${encodeURIComponent(row.name)}`)
     saveOk('备份已删除', row.name)
@@ -182,7 +189,7 @@ const deleteItem = async (row) => {
 }
 
 const restoreItem = async (row) => {
-  if (!row?.name) return
+  if (!row?.name || restoringFile.value || deletingFile.value) return
   if (props.initialFilter && props.initialFilter !== 'all' && row.kind !== props.initialFilter) {
     const expectedLabel = props.initialFilter === 'auto' ? '定时备份' : '手动整机迁移包'
     const actualLabel = row.kind === 'auto'
@@ -203,7 +210,7 @@ const restoreItem = async (row) => {
     })
     if (!proceedCross) return
   }
-  restoringFile.value = row.name
+  restoringFile.value = rowKey(row)
   try {
     // 1. 获取预览（大包需流式从 WebDAV 下载，给予 10 分钟超时上限）
     const { data: prevResp } = await api.post(
@@ -213,12 +220,19 @@ const restoreItem = async (row) => {
     )
     const p = prevResp.preview || {}
     const c = p.counts || {}
-    const credTip = props.restoreCredentials
-      ? '凭据与 Session：将随包覆盖还原并刷新登录令牌；'
-      : '凭据与 Session：保持本机当前密码与登录态不变；'
-    const metaTip = props.restoreMeta
-      ? '媒体刮削资产：将还原并自动迁移路径到本机目录。'
-      : '媒体刮削资产：跳过不还原。'
+    const hasCredFiles = Boolean(p.include_credentials || (p.credential_files || []).length)
+    const willRestoreCreds = Boolean(props.restoreCredentials && hasCredFiles)
+    const credNames = (p.credential_files || []).join('、')
+    const credTip = hasCredFiles
+      ? (willRestoreCreds
+        ? `凭据与登录会话：${credNames ? `包内包含（${credNames}）` : '包内包含凭据'}，将【覆盖本机凭据与密码】；`
+        : '凭据与登录会话：包内包含，当前设为【保留本机凭据（跳过覆盖）】；')
+      : '凭据与登录会话：包内未包含，将保留本机当前密码与登录态；'
+    const metaTip = p.has_meta
+      ? (props.restoreMeta
+        ? `媒体刮削资产：NFO ${p.meta_nfo_count || 0} 个、图片 ${p.meta_asset_count || 0} 个（${fmtSize(p.meta_bytes || 0)}），将【还原并自动迁移路径到本机目录】。`
+        : `媒体刮削资产：包内含 ${p.meta_nfo_count || 0} NFO / ${p.meta_asset_count || 0} 图片，当前设为【跳过不还原】。`)
+      : '媒体刮削资产：包内未包含。'
 
     const ok = await confirmAction({
       title: '从 WebDAV 恢复迁移包？',
@@ -226,7 +240,7 @@ const restoreItem = async (row) => {
         `确定拉取并恢复此迁移包？\n` +
         `文件名：${row.name}（${fmtSize(row.size)}）\n` +
         `导出时间：${p.exported_at || '未知'}\n` +
-        `数据库内容：设置 ${c.settings || 0} 项、转存规则 ${c.rules || 0} 条、转存记录 ${c.transfers || 0} 条\n` +
+        `数据库内容：设置 ${c.settings || 0} 项、频道 ${c.channels || 0} 个、规则 ${c.rules || 0} 条、路由 ${c.routes || 0} 条、订阅 ${c.subscriptions || 0} 条、转存 ${c.transfers || 0} 条、归档 ${c.auto_move_rules || 0} 条、整理刮削 ${c.media_rules || 0} 条\n` +
         `${credTip}\n${metaTip}\n\n` +
         `恢复将整体替换当前数据，系统将回到停止状态。`
       ),
@@ -238,7 +252,7 @@ const restoreItem = async (row) => {
     if (!ok) return
 
     let restorePassword = ''
-    if (props.restoreCredentials) {
+    if (willRestoreCreds) {
       const pwRes = await ElMessageBox.prompt(
         '恢复将覆盖本机凭据与登录密码，并轮换登录密钥。请输入当前登录密码确认：',
         '安全验证',
@@ -259,19 +273,23 @@ const restoreItem = async (row) => {
     // 2. 执行恢复（透传用户勾选的凭据与元数据开关，10 分钟长超时）
     const q = new URLSearchParams({
       filename: row.name,
-      restore_credentials: String(!!props.restoreCredentials),
+      restore_credentials: String(willRestoreCreds),
       restore_meta: String(!!props.restoreMeta),
     })
     const restoreHeaders = {}
-    if (props.restoreCredentials) restoreHeaders['X-Restore-Password'] = encodeURIComponent(restorePassword)
+    if (willRestoreCreds) restoreHeaders['X-Restore-Password'] = encodeURIComponent(restorePassword)
     await api.post(`/api/backup/webdav/restore_apply?${q.toString()}`, null, {
       timeout: 600000,
       headers: restoreHeaders,
     })
-    await ElMessageBox.alert('WebDAV 迁移包恢复完成，页面即将刷新。', '恢复成功', { confirmButtonText: '刷新页面' })
-    location.reload()
+    try {
+      await ElMessageBox.alert('WebDAV 迁移包恢复完成，页面即将刷新。', '恢复成功', { confirmButtonText: '刷新页面' })
+    } catch { /* 关闭弹窗仍继续刷新 */ } finally {
+      emit('clear-dirty')
+      location.reload()
+    }
   } catch (e) {
-    if (e !== 'cancel' && e?.message !== 'cancel') {
+    if (e !== 'cancel' && e !== 'close' && e?.message !== 'cancel' && e?.message !== 'close') {
       ElMessage.error(errMsg(e, '恢复迁移包失败'))
     }
   } finally {

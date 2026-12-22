@@ -75,10 +75,44 @@ def cleanup_stale_tmp_dirs() -> None:
 
 
 def resolve_active_meta_root() -> Path:
-    """解析当前实例正在使用的本地 `.nfo`/海报根目录。"""
+    """解析当前实例（默认工作区）正在使用的本地 `.nfo`/海报根目录。"""
     custom_root = str(db.get_setting("media_local_meta_dir", "") or "").strip()
     base = Path(custom_root).expanduser() if custom_root else config.MEDIA_META_DIR
     return base.resolve()
+
+
+def _resolve_all_account_meta_roots() -> list[tuple[Path, str, int | None]]:
+    """汇总所有工作区活跃的本地元数据根目录，返回去重后的 (root, rel_prefix, account_id)。
+
+    - 主根目录（默认工作区）保持空前缀 `""`，维持 `media_meta/<rel>` 既有归档布局兼容单测与老版本；
+    - 其余工作区若配置了独立于主根目录的自定义元数据目录（或主根目录不是 MEDIA_META_DIR 时的 acc_{aid}），
+      按前缀 `_acc_{aid}/` 一并纳入估算与打包，防止多工作区元数据漏备。
+    """
+    primary = resolve_active_meta_root()
+    default_meta_base = config.MEDIA_META_DIR.resolve()
+    default_aid = db.get_default_account_id()
+    roots: list[tuple[Path, str, int | None]] = [(primary, "", None)]
+    seen_resolved: set[Path] = {primary}
+    try:
+        accs = db.list_accounts(enabled_only=False)
+    except Exception:
+        accs = []
+    for acc in accs:
+        aid = int(acc["id"])
+        if aid == default_aid:
+            continue
+        custom = str(db.get_account_setting(aid, "media_local_meta_dir", "") or "").strip()
+        if custom:
+            cand = Path(custom).expanduser().resolve()
+        elif primary != default_meta_base:
+            cand = (default_meta_base / f"acc_{aid}").resolve()
+        else:
+            continue
+        if cand in seen_resolved or cand.is_relative_to(primary) or primary.is_relative_to(cand):
+            continue
+        seen_resolved.add(cand)
+        roots.append((cand, f"_acc_{aid}", aid))
+    return roots
 
 
 def _credential_file_map() -> dict[str, Path]:
@@ -170,22 +204,28 @@ def estimate_bundle() -> dict:
         except OSError:
             pass
 
-    meta_root = resolve_active_meta_root()
+    meta_roots = _resolve_all_account_meta_roots()
+    meta_root = meta_roots[0][0]
     nfo_count = 0
     nfo_bytes = 0
     asset_count = 0
     asset_bytes = 0
-    for fres, _ in _iter_safe_meta_files(meta_root, "all"):
-        try:
-            sz = fres.stat().st_size
-        except OSError:
-            continue
-        if fres.suffix.lower() == ".nfo":
-            nfo_count += 1
-            nfo_bytes += sz
-        else:
-            asset_count += 1
-            asset_bytes += sz
+    seen_meta_files: set[Path] = set()
+    for root_dir, _, _ in meta_roots:
+        for fres, _ in _iter_safe_meta_files(root_dir, "all"):
+            if fres in seen_meta_files:
+                continue
+            seen_meta_files.add(fres)
+            try:
+                sz = fres.stat().st_size
+            except OSError:
+                continue
+            if fres.suffix.lower() == ".nfo":
+                nfo_count += 1
+                nfo_bytes += sz
+            else:
+                asset_count += 1
+                asset_bytes += sz
 
     # 估算瘦身数据库体积：统计 logs 与 tmdb_cache 可剥离的数据量
     prunable_bytes = 0
@@ -284,20 +324,33 @@ def build_migration_bundle(
                     except OSError:
                         pass
 
+            packed_extra_roots: list[dict] = []
             if meta_mode in ("nfo", "all"):
-                for fres, rel_posix in _iter_safe_meta_files(meta_root, meta_mode):
-                    ext = fres.suffix.lower()
-                    ctype = zipfile.ZIP_STORED if ext in _IMAGE_EXTS else zipfile.ZIP_DEFLATED
-                    kw = {} if ctype == zipfile.ZIP_STORED else {"compresslevel": 6}
-                    zf.write(fres, f"media_meta/{rel_posix}", compress_type=ctype, **kw)
-                    try:
-                        meta_bytes += fres.stat().st_size
-                    except OSError:
-                        pass
-                    if ext == ".nfo":
-                        meta_nfo_count += 1
-                    else:
-                        meta_asset_count += 1
+                seen_packed_meta: set[Path] = set()
+                for root_dir, rel_prefix, aid in _resolve_all_account_meta_roots():
+                    if rel_prefix and aid:
+                        packed_extra_roots.append({
+                            "rel_prefix": rel_prefix,
+                            "source_root": str(root_dir),
+                            "account_id": int(aid),
+                        })
+                    for fres, rel_posix in _iter_safe_meta_files(root_dir, meta_mode):
+                        if fres in seen_packed_meta:
+                            continue
+                        seen_packed_meta.add(fres)
+                        arc_rel = f"{rel_prefix}/{rel_posix}" if rel_prefix else rel_posix
+                        ext = fres.suffix.lower()
+                        ctype = zipfile.ZIP_STORED if ext in _IMAGE_EXTS else zipfile.ZIP_DEFLATED
+                        kw = {} if ctype == zipfile.ZIP_STORED else {"compresslevel": 6}
+                        zf.write(fres, f"media_meta/{arc_rel}", compress_type=ctype, **kw)
+                        try:
+                            meta_bytes += fres.stat().st_size
+                        except OSError:
+                            pass
+                        if ext == ".nfo":
+                            meta_nfo_count += 1
+                        else:
+                            meta_asset_count += 1
 
             manifest = {
                 "format": BUNDLE_FORMAT,
@@ -309,6 +362,7 @@ def build_migration_bundle(
                 "meta_mode": meta_mode,
                 "slim_db": bool(slim_db),
                 "source_meta_root": str(meta_root),
+                "meta_roots_map": packed_extra_roots,
                 "db_bytes": db_size,
                 "counts": counts,
                 "credential_files": cred_files,
@@ -330,7 +384,7 @@ def build_migration_bundle(
 
 def _validate_zip_member_path(name: str) -> PurePosixPath:
     """严格校验 ZIP 成员路径，防 zip-slip 路径穿越、绝对路径或驱动器号注入。"""
-    if not name or "\x00" in name or "\\" in name or ":" in name or name.startswith("/"):
+    if not name or "\x00" in name or "\\" in name or ":" in name or name.startswith("/") or "//" in name:
         raise ValueError(f"迁移包包含非法路径：{name!r}")
     p = PurePosixPath(name)
     if p.is_absolute() or any(part in ("", ".", "..") for part in p.parts):
@@ -513,11 +567,12 @@ async def apply_migration_bundle(
     try:
         info = await asyncio.to_thread(inspect_migration_bundle, zip_path, stage_dir)
 
-        will_restore_creds = bool(restore_credentials and info["has_credentials"])
+        # 仅当包内确实包含凭据文件或显式标记 include_credentials=True 时才替换/清理本机凭据文件
+        has_cred_files = bool(info["include_credentials"] or info["credential_files"])
+        will_restore_creds = bool(restore_credentials and has_cred_files)
         will_restore_meta = bool(restore_meta and info["has_meta"])
 
-        from ..core import classifier, filters, subscribe
-        from ..pan115 import client as pan, manager as pan_mgr
+        from ..pan115 import client as pan
         from ..tg import userbot
 
         if will_restore_creds:
@@ -525,11 +580,26 @@ async def apply_migration_bundle(
 
         target_meta_root = resolve_active_meta_root()
         meta_files_restored = 0
+        extra_meta_targets: dict[str, Path] = {}
+        extra_roots_map = info.get("manifest", {}).get("meta_roots_map") or []
+        if will_restore_meta and isinstance(extra_roots_map, list):
+            for ent in extra_roots_map:
+                if not isinstance(ent, dict):
+                    continue
+                rp = str(ent.get("rel_prefix") or "").strip()
+                try:
+                    aid_m = int(ent.get("account_id") or 0)
+                except (TypeError, ValueError):
+                    aid_m = 0
+                if rp and aid_m > 0 and re.fullmatch(r"_acc_\d+", rp):
+                    custom_m = str(db.get_account_setting(aid_m, "media_local_meta_dir", "") or "").strip()
+                    dest_m = Path(custom_m).expanduser().resolve() if custom_m else (config.MEDIA_META_DIR / f"acc_{aid_m}").resolve()
+                    extra_meta_targets[rp] = dest_m
 
         # 先把包内文件完整解压暂存，失败时不触碰现有文件与数据库
         if will_restore_meta:
             meta_files_restored, meta_staged = await asyncio.to_thread(
-                stage_meta_files, zip_path, target_meta_root, token
+                stage_meta_files, zip_path, target_meta_root, token, extra_meta_targets or None
             )
         if will_restore_creds:
             cred_staged, stale_paths, restored_cred_files = await asyncio.to_thread(
@@ -557,11 +627,35 @@ async def apply_migration_bundle(
                 remap_meta_path,
             )
 
+            if will_restore_meta and extra_meta_targets:
+                # 同步重映射非默认工作区的 media_tasks.local_meta_dir
+                def _remap_extra_meta():
+                    with db.transaction() as conn:
+                        for ent in extra_roots_map:
+                            if not isinstance(ent, dict):
+                                continue
+                            rp = str(ent.get("rel_prefix") or "").strip()
+                            src_r = str(ent.get("source_root") or "").strip()
+                            aid_m = int(ent.get("account_id") or 0)
+                            dst_r = extra_meta_targets.get(rp)
+                            if not src_r or not dst_r or aid_m <= 0:
+                                continue
+                            rows = conn.execute(
+                                "SELECT id, local_meta_dir FROM media_tasks WHERE account_id=? AND local_meta_dir != ''",
+                                (aid_m,),
+                            ).fetchall()
+                            for mt in rows:
+                                new_d = remap_meta_path(mt["local_meta_dir"], src_r, dst_r)
+                                if new_d != mt["local_meta_dir"]:
+                                    conn.execute("UPDATE media_tasks SET local_meta_dir=? WHERE id=?", (new_d, mt["id"]))
+                await asyncio.to_thread(_remap_extra_meta)
+
             if will_restore_creds:
                 auth.clear_secret_cache()
                 for acc_row in (await asyncio.to_thread(db.list_accounts, False)):
                     aid_r = int(acc_row["id"])
-                    expected_path = str(pan_mgr.get_cookie_path(aid_r))
+                    # 必须使用基于目标机 DATA_DIR 计算的规范路径（不读旧库里的 source cookie_file）
+                    expected_path = str(db.account_cookie_path(aid_r))
                     if str(acc_row.get("cookie_file") or "") != expected_path:
                         await asyncio.to_thread(
                             db.execute,
@@ -576,6 +670,13 @@ async def apply_migration_bundle(
                 except Exception as re:
                     logstream.error("system", f"迁移包恢复数据库回滚失败: {logstream.exc(re)}")
             rollback_file_records(file_records)
+            if will_restore_creds:
+                try:
+                    mode = str(db.get_setting("tg_mode", "polling") or "polling")
+                    if mode in ("userbot", "both"):
+                        await userbot.start_if_configured()
+                except Exception as ue:
+                    logstream.warn("system", f"回滚后恢复 Userbot 失败: {ue}")
             raise
         discard_backups(file_records)
         file_records.clear()
@@ -583,10 +684,7 @@ async def apply_migration_bundle(
         cleanup_temp_files([tmp for tmp, _ in cred_staged] + [tmp for tmp, _ in meta_staged])
         shutil.rmtree(stage_dir, ignore_errors=True)
 
-    classifier._cache = ([], 0.0)
-    filters.invalidate()
-    subscribe.invalidate_cache()
-    pan_mgr.reset_all_runtimes()
+    db.invalidate_runtime_caches_after_restore()
     pan.reset_client()
 
     if will_restore_creds:

@@ -53,7 +53,7 @@
       <el-table-column label="原因 / 说明" min-width="170" show-overflow-tooltip>
         <template #default="{ row }">{{ reasonText(row) }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="105" fixed="right">
+      <el-table-column label="操作" width="170" fixed="right">
         <template #default="{ row }">
           <el-button
             v-if="row.status === 'done' && row.local_meta_dir"
@@ -65,11 +65,20 @@
             查看元数据
           </el-button>
           <el-button
+            v-if="row.status === 'done' || row.status === 'skipped'"
+            link
+            type="warning"
+            size="small"
+            @click="manualDialogRef?.open(row, 'rebind')"
+          >
+            纠偏改绑
+          </el-button>
+          <el-button
             v-else-if="row.status === 'failed' || row.status === 'need_confirm' || row.status === 'staged'"
             link
             type="primary"
             size="small"
-            @click="$router.push('/media?tab=scrape')"
+            @click="goProcessTask(row)"
           >
             前往处理
           </el-button>
@@ -78,6 +87,7 @@
     </el-table>
 
     <ScrapeMetaDialog v-model="metaDialog.open" :task-id="metaDialog.taskId" :data="metaDialog.data" />
+    <ScrapeManualDialog ref="manualDialogRef" @done="load" />
 
     <el-pagination
       v-if="total > 0"
@@ -95,10 +105,14 @@
 
 <script setup>
 import { onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { api, errMsg, fmtTime } from '../../api'
+import '../media/media.css'
 import ScrapeMetaDialog from '../media/ScrapeMetaDialog.vue'
+import ScrapeManualDialog from '../media/ScrapeManualDialog.vue'
 
+const router = useRouter()
 const rows = ref([])
 const total = ref(0)
 const page = ref(1)
@@ -106,6 +120,7 @@ const pageSize = ref(30)
 const status = ref('')
 const search = ref('')
 const loading = ref(false)
+const manualDialogRef = ref(null)
 
 const STATUS_MAP = {
   done: ['已完成', 'success'],
@@ -115,8 +130,8 @@ const STATUS_MAP = {
   failed: ['失败', 'danger'],
   skipped: ['已跳过', 'info'],
   ignored: ['已忽略', 'info'],
-  queued: ['排队中', ''],
-  running: ['执行中', ''],
+  queued: ['排队中', 'primary'],
+  running: ['执行中', 'primary'],
 }
 
 const statusLabel = (s) => (STATUS_MAP[s] ? STATUS_MAP[s][0] : s)
@@ -131,13 +146,23 @@ const reasonText = (row) => {
   return '—'
 }
 
+function goProcessTask(row) {
+  const filter = row.status === 'failed'
+    ? 'failed'
+    : (row.status === 'staged' ? 'commit_group' : 'need_confirm')
+  router.push({ path: '/media', query: { tab: 'scrape', filter } })
+}
+
 const metaDialog = ref({ open: false, taskId: 0, data: null })
+let metaSeq = 0
 async function openMetaModal(row) {
+  const seq = ++metaSeq
   try {
     const { data } = await api.get('/api/media/meta/inspect', { params: { task_id: row.id } })
+    if (seq !== metaSeq) return
     metaDialog.value = { open: true, taskId: row.id, data }
   } catch (e) {
-    ElMessage.error(errMsg(e))
+    if (seq === metaSeq) ElMessage.error(errMsg(e))
   }
 }
 
@@ -150,8 +175,15 @@ async function load() {
       params: { status: status.value, search: search.value, page: page.value, page_size: pageSize.value },
     })
     if (seq !== loadSeq) return
-    rows.value = data.items || []
-    total.value = data.total || 0
+    const nextItems = data.items || []
+    const nextTotal = data.total || 0
+    if (page.value > 1 && nextItems.length === 0 && nextTotal > 0) {
+      page.value = Math.max(1, Math.ceil(nextTotal / pageSize.value))
+      load()
+      return
+    }
+    rows.value = nextItems
+    total.value = nextTotal
   } catch (e) {
     if (seq === loadSeq) ElMessage.error(errMsg(e))
   } finally {

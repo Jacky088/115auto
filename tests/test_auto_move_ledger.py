@@ -355,6 +355,7 @@ def test_media_type_movie_skips_marked_files():
         moved: list = []
         with patch.object(pan, "_get_client", return_value=mock_client), \
              patch.object(pan, "mkdirs", side_effect=lambda p: 100 if "接收" in p else 200), \
+             patch.object(pan, "resolve_dir_cid", side_effect=lambda p: 100 if "接收" in p else 200), \
              patch.object(pan, "list_file_names", return_value=set()), \
              patch("time.sleep", return_value=None), \
              patch.object(pan, "list_entries", side_effect=lambda cid, limit=2000: (
@@ -548,6 +549,7 @@ def test_dir_match_tv_season_routing():
 
     with patch.object(pan, "_get_client", return_value=mock_client), \
          patch.object(pan, "mkdirs", side_effect=lambda p: {"/云下载": 100, "/电视剧": 200}.get(p, 0)), \
+         patch.object(pan, "resolve_dir_cid", side_effect=lambda p: {"/云下载": 100, "/电视剧": 200}.get(p, 0)), \
          patch.object(pan, "list_file_names", return_value=set()), \
          patch("time.sleep", return_value=None), \
          patch.object(pan, "list_entries", side_effect=fake_list_entries):
@@ -714,7 +716,7 @@ def test_dir_match_dedup_same_name_and_sha1():
             return {"The.Odyssey.2026.2160p.mkv"}  # 名称查重命中的同名文件
         return set()
 
-    with patch.object(pan, "_get_client", return_value=mock_client),          patch.object(pan, "mkdirs", side_effect=lambda p: {"/云下载": 100, "/电影": 300}.get(p, 0)),          patch.object(pan, "list_file_names", side_effect=fake_list_file_names),          patch("time.sleep", return_value=None),          patch.object(pan, "list_entries", side_effect=fake_list_entries):
+    with patch.object(pan, "_get_client", return_value=mock_client), patch.object(pan, "mkdirs", side_effect=lambda p: {"/云下载": 100, "/电影": 300}.get(p, 0)), patch.object(pan, "resolve_dir_cid", side_effect=lambda p: {"/云下载": 100, "/电影": 300}.get(p, 0)), patch.object(pan, "list_file_names", side_effect=fake_list_file_names), patch("time.sleep", return_value=None), patch.object(pan, "list_entries", side_effect=fake_list_entries):
         cnt, samples = pan.move_matched_files_for_rule(
             "/云下载", "/电影", mode="library", scan_subdirs=True,
             dedup_by_episode=False, moved_out=moved, match_by_dir=True,

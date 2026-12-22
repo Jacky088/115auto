@@ -1,5 +1,6 @@
 import axios from 'axios'
 import { ElMessage } from 'element-plus'
+import { getActiveAccountId } from './composables/accountStore'
 
 export const api = axios.create({ timeout: 30000, withCredentials: true })
 
@@ -13,10 +14,13 @@ export const LONG_SCAN_TIMEOUT = 900000
 
 // 登录态走 HttpOnly Cookie（sa_auth），token 不落 localStorage（脚本不可读）。
 // withCredentials 保证同源请求携带 Cookie；401 时清理本地残留并跳登录页。
-// 多 115 账户工作区：通过 X-Account-Id 请求头透传当前选中的账户 ID。
+// 多 115 账户工作区：通过 X-Account-Id 请求头透传当前内存选中的账户 ID（单源真相，防多标签页串号）。
 api.interceptors.request.use((cfg) => {
   try {
-    const aid = localStorage.getItem('active_account_id')
+    const memId = getActiveAccountId()
+    const aid = memId ? String(memId) : (
+      sessionStorage.getItem('active_account_id') || localStorage.getItem('active_account_id')
+    )
     if (aid && /^\d+$/.test(aid)) {
       cfg.headers = cfg.headers || {}
       if (!cfg.headers['X-Account-Id']) {
@@ -72,7 +76,10 @@ export const errMsg = (e, fallback = '请求失败') => {
   if (typeof detail === 'string' && detail) return detail
   if (Array.isArray(detail)) return '请求参数校验失败，请检查填写内容'
   if (e?.code === 'ECONNABORTED' || e?.code === 'ETIMEDOUT') return '请求超时，请检查网络后重试'
-  if (!e?.response) return '无法连接服务，请确认服务已启动且网络正常'
+  if (!e?.response) {
+    if (e?.isAxiosError || e?.request) return '无法连接服务，请确认服务已启动且网络正常'
+    return _hasCn(e?.message) ? e.message : '无法连接服务，请确认服务已启动且网络正常'
+  }
   const hint = HTTP_ERR_HINT[e.response.status]
   if (hint) return hint
   // 自定义异常通常已是中文提示，保留；axios 英文原文不再直接展示

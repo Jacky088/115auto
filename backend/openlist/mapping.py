@@ -62,12 +62,32 @@ def _has_nested_conflict(target_mount: str, storages: list[dict[str, Any]]) -> b
     return False
 
 
+def _extract_rel_path_from_strm_url(url: str, saved_mount: str = "", fs_mount: str = "") -> str:
+    """从 `.strm` 直链 URL 中还原相对 OpenList 存储根的路径（兼容 `/d/115` 与自定义无 `/d/` 前缀）。"""
+    raw = str(url or "").strip()
+    if not raw:
+        return ""
+    try:
+        path = "/" + unquote(urlparse(raw).path or "").lstrip("/")
+    except Exception:
+        return ""
+    for prefix in (saved_mount, fs_mount):
+        norm_p = "/" + str(prefix or "").strip("/")
+        if norm_p != "/" and (path == norm_p or path.startswith(norm_p + "/")):
+            return path[len(norm_p):].lstrip("/")
+    if "/d/" in path:
+        tail = path.split("/d/", 1)[1]
+        parts = tail.split("/", 1)
+        return parts[1].lstrip("/") if len(parts) > 1 else ""
+    return ""
+
+
 def _latest_strm_rel_path(account_id: int, pan_root: str = "") -> str:
     """读取账户最近一条 STRM 记录，并从直链 URL 还原相对存储根的路径。
 
     注意：``media_strm_logs.strm_path`` 记录的是本地 ``.strm`` 文件绝对路径，
-    不能直接当作 OpenList 虚拟路径；真正可用的相对路径只能从 ``strm_url`` 的
-    ``/d<mount>/...`` 部分还原（URL 段已做百分号编码，需要先解码）。
+    不能直接当作 OpenList 虚拟路径；真正可用的相对路径需从 ``strm_url`` 剥离已配置的
+    挂载前缀（支持 `/d/115` 与自定义无 `/d/` 前缀）。
     """
     try:
         rows = [
@@ -83,24 +103,11 @@ def _latest_strm_rel_path(account_id: int, pan_root: str = "") -> str:
     saved_mount = _norm_play_mount(
         db.get_account_setting(account_id, "media_strm_openlist_mount", "")
     )
+    saved_fs = str(db.get_account_setting(account_id, "media_openlist_fs_mount", "") or "").strip()
     for row in rows:
-        if str(row.get("action") or "") == "delete":
+        if str(row.get("action") or "") in ("delete", "clean"):
             continue
-        url = str(row.get("strm_url") or "").strip()
-        if not url:
-            continue
-        try:
-            path = "/" + unquote(urlparse(url).path or "").lstrip("/")
-        except Exception:
-            continue
-        rel = ""
-        if saved_mount and (path == saved_mount or path.startswith(saved_mount + "/")):
-            rel = path[len(saved_mount):].lstrip("/")
-        elif "/d/" in path:
-            # 兼容反向代理子路径或未保存挂载前缀的旧记录：/prefix/d/<mount>/<rel>
-            tail = path.split("/d/", 1)[1]
-            parts = tail.split("/", 1)
-            rel = parts[1].lstrip("/") if len(parts) > 1 else ""
+        rel = _extract_rel_path_from_strm_url(str(row.get("strm_url") or ""), saved_mount, saved_fs)
         if rel:
             return rel
     return ""

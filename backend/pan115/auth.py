@@ -1,6 +1,7 @@
 """115 扫码登录与 Cookie 校验/导入模块（独立于文件读写客户端，避免循环依赖）。"""
 import io
 import json
+import re
 import threading
 import time
 
@@ -35,13 +36,57 @@ def _norm_qr_app(app) -> str:
     return a if a in _QR_LOGIN_APPS else "alipaymini"
 
 
-def qrcode_create() -> dict:
-    """生成登录二维码。返回 {uid, qr_svg, token}。"""
+_QR_SESSION_TTL = 600.0
+_qr_sessions_lock = threading.Lock()
+_qr_sessions: dict[str, dict] = {}
+
+
+def _prune_qr_sessions(now: float) -> None:
+    stale = [k for k, v in _qr_sessions.items() if now - float(v.get("created_at") or 0) > _QR_SESSION_TTL]
+    for k in stale:
+        _qr_sessions.pop(k, None)
+
+
+def get_qr_session(uid: str) -> dict | None:
+    """获取服务端保存的扫码会话绑定信息（防止前端篡改 token.account_id / app）。"""
+    key = str(uid or "").strip()
+    if not key:
+        return None
+    now = time.time()
+    with _qr_sessions_lock:
+        _prune_qr_sessions(now)
+        rec = _qr_sessions.get(key)
+        return dict(rec) if rec else None
+
+
+def mark_qr_session_result(uid: str, result: dict) -> None:
+    key = str(uid or "").strip()
+    if not key:
+        return
+    with _qr_sessions_lock:
+        rec = _qr_sessions.get(key)
+        if rec is not None:
+            rec["result"] = dict(result)
+
+
+def qrcode_create(account_id: int | None = None) -> dict:
+    """生成登录二维码并绑定发起工作区。返回 {uid, qr_svg, token, app, account_id}。"""
     from p115client import P115Client
+    aid = _mgr.resolve_account_id(account_id)
     app = _norm_qr_app(db.get_setting("115_app", "alipaymini"))
     resp = P115Client.login_qrcode_token(app=app)
-    token = resp["data"]
+    token = dict(resp["data"])
     qr_content = token.pop("qrcode", "") or f"https://115.com/scan/dg-{token['uid']}"
+    token["account_id"] = aid
+    now = time.time()
+    with _qr_sessions_lock:
+        _prune_qr_sessions(now)
+        _qr_sessions[str(token["uid"])] = {
+            "account_id": aid,
+            "app": app,
+            "created_at": now,
+            "result": None,
+        }
     img = qrcode.make(qr_content, image_factory=qrcode.image.svg.SvgPathImage)
     buf = io.BytesIO()
     img.save(buf)
@@ -50,6 +95,7 @@ def qrcode_create() -> dict:
         "qr_svg": buf.getvalue().decode(),
         "token": token,  # 含 uid/time/sign，用于轮询
         "app": app,
+        "account_id": aid,
     }
 
 
@@ -59,8 +105,9 @@ def qrcode_poll(token: dict) -> dict:
     返回 status: 0 等待 / 1 已扫描 / 2 已确认 / 负数 过期或取消。
     """
     from p115client import P115Client
+    poll_token = {k: v for k, v in (token or {}).items() if k != "account_id"}
     try:
-        resp = P115Client.login_qrcode_scan_status(token, timeout=32)
+        resp = P115Client.login_qrcode_scan_status(poll_token, timeout=32)
     except Exception as e:
         logstream.warn("115", f"扫码状态查询异常（视为继续等待）: {e}")
         return {"status": 0}  # 网络抖动视为继续等待
@@ -90,28 +137,93 @@ def _login_err_hint(resp: dict) -> str:
     return f"获取 cookie 失败: {_pan().Pan115Error._scrub(raw)}"
 
 
+def _extract_uid_from_cookie(cookie: str) -> str:
+    """从 115 Cookie 字符串中提取纯数字/前缀 UID（形如 UID=123456_A1_1700000000 -> 123456）。"""
+    m = re.search(r"(?:^|;\s*)UID=([^;\s]+)", cookie or "", re.I)
+    if not m:
+        return ""
+    raw = m.group(1).strip()
+    return raw.split("_", 1)[0].strip() if "_" in raw else raw
+
+
+def _check_duplicate_uid(uid: str, aid: int) -> None:
+    """校验同一 115 UID 不允许重复绑定到其他工作区。"""
+    clean_uid = str(uid or "").strip()
+    if not clean_uid:
+        return
+    for acc in db.list_accounts():
+        if int(acc["id"]) != int(aid) and str(acc.get("uid") or "").strip() == clean_uid:
+            raise _pan().Pan115Error(
+                f"该 115 账号（{clean_uid}）已绑定到工作区「{acc['name']}」，请勿重复绑定同一账号"
+            )
+
+
+def _reset_runtime_on_rebind(aid: int, old_uid: str, new_uid: str, pan_name: str = "") -> None:
+    """换绑 115 登录态后统一清理旧账号风控/空间探针/目录缓存与扫描索引。"""
+    rt = _mgr.get_runtime(aid)
+    _pan().reset_client(account_id=aid)
+    try:
+        rt.clear_risk()
+    except Exception:
+        pass
+    _pan().clear_dir_cache(aid)
+    try:
+        from ..api.files_common import _clear_stat_cache
+        _clear_stat_cache(aid)
+    except Exception:
+        pass
+    try:
+        from ..worker import queue_guard, scan_index
+        queue_guard.invalidate_space_probe(blocked=False, account_id=aid)
+        queue_guard.clear_account_caches(aid)
+        if old_uid and new_uid and old_uid != new_uid:
+            scan_index.clear_account_jobs(aid)
+            db.execute("DELETE FROM scan_entries WHERE account_id=?", (aid,))
+            db.execute("DELETE FROM scan_dirs WHERE account_id=?", (aid,))
+    except Exception:
+        pass
+    db.set_account_setting(aid, "space_blocked", False)
+    db.set_account_setting(aid, "space_blocked_reason", "")
+    db.set_account_setting(aid, "cookie_prewarn_at", 0)
+    if pan_name:
+        db.set_account_setting(aid, "pan_name", str(pan_name).strip())
+    elif old_uid and new_uid and old_uid != new_uid:
+        db.set_account_setting(aid, "pan_name", "")
+
+
 def qrcode_finish(uid: str, app: str, account_id: int | None = None) -> dict:
     """扫码确认成功后取 cookie 并保存（支持按 account_id 写入独立 Cookie 文件）。"""
     from p115client import P115Client
     aid = _mgr.resolve_account_id(account_id)
-    cookie_path = _mgr.get_cookie_path(aid)
     last_err: Exception | None = None
-    app = _norm_qr_app(app)  # 白名单校验（qrcode_poll 的 app 来自请求体）
+    app = _norm_qr_app(app)  # 白名单校验
     with _finish_lock:
+        acc_before = db.get_account(aid)
+        if not acc_before:
+            raise _pan().Pan115Error("目标工作区不存在或已被删除，请刷新页面后重试")
+        old_uid = str(acc_before.get("uid") or "").strip()
+        cookie_path = _mgr.get_cookie_path(aid)
         for _ in range(3):
             try:
                 resp = P115Client.login_qrcode_scan_result(uid, app)
                 cookie = (resp.get("data") or {}).get("cookie", "") or resp.get("cookie", "")
                 if cookie:
-                    cookie_path.parent.mkdir(parents=True, exist_ok=True)
-                    cookie_path.write_text(cookie)
-                    config.secure_file(cookie_path)
-                    _pan().reset_client(account_id=aid)
-                    db.update_account(aid, cookie_ok=1, cookie_file=str(cookie_path))
-                    if aid == db.get_default_account_id():
-                        db.set_setting("cookie_ok", True)
-                    logstream.info("115", f"扫码登录成功（账户 #{aid}）", )
-                    return {"ok": True, "account_id": aid}
+                    parsed_uid = _extract_uid_from_cookie(cookie)
+                    if not db.get_account(aid):
+                        raise _pan().Pan115Error("目标工作区不存在或已被删除，请刷新页面后重试")
+                    _check_duplicate_uid(parsed_uid, aid)
+                    config.write_secret_file(cookie_path, cookie)
+                    _reset_runtime_on_rebind(aid, old_uid, parsed_uid)
+                    update_fields: dict = {"cookie_ok": 1, "cookie_file": str(cookie_path)}
+                    if parsed_uid:
+                        update_fields["uid"] = parsed_uid
+                        if old_uid and old_uid != parsed_uid:
+                            update_fields["space_total"] = 0
+                            update_fields["space_used"] = 0
+                    db.update_account(aid, **update_fields)
+                    db.set_account_setting(aid, "cookie_ok", True)
+                    logstream.info("115", f"扫码登录成功（账户 #{aid}）", account_id=aid)
+                    return {"ok": True, "account_id": aid, "uid": parsed_uid}
                 # 确定性风控错误（老乡验证等）：重试无意义且会加重风控，直接给出指引
                 errno = str(resp.get("errno") or resp.get("code") or "")
                 if errno in _LOGIN_RISK_HINT:
@@ -120,7 +232,7 @@ def qrcode_finish(uid: str, app: str, account_id: int | None = None) -> dict:
             except _pan().Pan115Error:
                 raise
             except Exception as e:
-                last_err = e
+                last_err = _pan().Pan115Error(str(e)[:240])
             time.sleep(1.5)
     raise last_err or _pan().Pan115Error("获取 cookie 失败")
 
@@ -130,12 +242,14 @@ def validate_cookie(cookie: str) -> dict:
     未来其他方式）都必须经此校验通过后才能落盘。
     返回 {ok, name, cookie(归一化后), err}。"""
     from p115client import P115Client
+    if any(ch in (cookie or "") for ch in ("\r", "\n", "\x00")):
+        return {"ok": False, "name": "", "cookie": "", "err": "Cookie 不能包含换行或控制字符"}
     cookie = cookie.strip().strip('"').strip("'")
     if cookie.lower().startswith("cookie:"):
         cookie = cookie.split(":", 1)[1].strip()
     if not cookie:
         return {"ok": False, "name": "", "cookie": "", "err": "Cookie 为空"}
-    if not all(k in cookie for k in ("UID=", "CID=", "SEID=")):
+    if not all(re.search(rf"(?:^|;\s*){k}=[^;\s]+", cookie, re.I) for k in ("UID", "CID", "SEID")):
         return {"ok": False, "name": "", "cookie": "",
                 "err": "Cookie 里缺少 UID/CID/SEID 字段：请复制完整的 115 登录 Cookie"
                        "（形如 UID=xxx;CID=xxx;SEID=xxx）"}
@@ -143,12 +257,14 @@ def validate_cookie(cookie: str) -> dict:
         client = P115Client(cookie)
         resp = client.user_my_info()
     except Exception as e:
-        return {"ok": False, "name": "", "cookie": cookie, "err": f"Cookie 无法使用: {e}"}
+        return {"ok": False, "name": "", "cookie": cookie,
+                "err": f"Cookie 无法使用: {_pan().Pan115Error._scrub(str(e)[:200])}"}
     if not resp.get("state"):
-        return {"ok": False, "name": "", "cookie": cookie, "err": f"Cookie 校验失败: {str(resp)[:200]}"}
+        return {"ok": False, "name": "", "cookie": cookie,
+                "err": f"Cookie 校验失败: {_pan().Pan115Error._scrub(str(resp)[:200])}"}
     data = resp.get("data", {}) or {}
     name = data.get("user_name", "") or data.get("uname", "")
-    uid = str(data.get("user_id") or data.get("uid") or "").strip()
+    uid = str(data.get("user_id") or data.get("uid") or "").strip() or _extract_uid_from_cookie(cookie)
     return {"ok": True, "name": name, "uid": uid, "cookie": cookie, "err": ""}
 
 
@@ -159,21 +275,25 @@ def import_cookie(cookie: str, account_id: int | None = None) -> dict:
     if not v["ok"]:
         raise _pan().Pan115Error(v["err"])
     uid = str(v.get("uid") or "").strip()
-    if uid:
-        for acc in db.list_accounts():
-            if int(acc["id"]) != aid and str(acc.get("uid") or "").strip() == uid:
-                raise _pan().Pan115Error(
-                    f"该 115 账号（UID={uid}）已绑定到工作区「{acc['name']}」，请勿重复导入同一账号"
-                )
-    cookie_path = _mgr.get_cookie_path(aid)
-    cookie_path.parent.mkdir(parents=True, exist_ok=True)
-    cookie_path.write_text(v["cookie"])  # 落盘用校验时归一化后的同一份
-    config.secure_file(cookie_path)
-    _pan().reset_client(account_id=aid)
-    db.update_account(aid, uid=uid, cookie_ok=1, cookie_file=str(cookie_path))
-    if aid == db.get_default_account_id():
-        db.set_setting("cookie_ok", True)
-    logstream.info("115", f"手动导入 Cookie 成功（账户 #{aid}：{v['name']}）")
-    return {"ok": True, "name": v["name"], "uid": uid, "account_id": aid}
+    pan_name = str(v.get("name") or "").strip()
+    with _finish_lock:
+        acc_before = db.get_account(aid)
+        if not acc_before:
+            raise _pan().Pan115Error("目标工作区不存在或已被删除，请刷新页面后重试")
+        old_uid = str(acc_before.get("uid") or "").strip()
+        _check_duplicate_uid(uid, aid)
+        cookie_path = _mgr.get_cookie_path(aid)
+        config.write_secret_file(cookie_path, v["cookie"])  # 落盘用校验时归一化后的同一份
+        _reset_runtime_on_rebind(aid, old_uid, uid, pan_name=pan_name)
+        update_fields: dict = {"cookie_ok": 1, "cookie_file": str(cookie_path)}
+        if uid:
+            update_fields["uid"] = uid
+            if old_uid and old_uid != uid:
+                update_fields["space_total"] = 0
+                update_fields["space_used"] = 0
+        db.update_account(aid, **update_fields)
+        db.set_account_setting(aid, "cookie_ok", True)
+        logstream.info("115", f"手动导入 Cookie 成功（账户 #{aid}：{pan_name}）", account_id=aid)
+        return {"ok": True, "name": pan_name, "uid": uid, "account_id": aid}
 
 

@@ -20,10 +20,62 @@ from . import scan_index
 
 MAX_SCAN_DEPTH = 8
 DELETE_BATCH_SIZE = 30
-_SKIP_DIR_NAMES = {"@eadir", ".ds_store", "__macosx", "_待清理旧版"}
+_SKIP_DIR_NAMES = {
+    "@eadir", ".ds_store", "__macosx", "_待清理旧版", "_待清理重复",
+    "bdmv", "certificate", "video_ts",
+}
+_STAGING_PATH_HINTS = ("/待整理", "/最近接收", "/自动转存", "/云下载", "/离线下载", "/downloads", "/temp")
 # 任务引用与互斥锁均按工作区账户隔离，避免多账号下互相误判「正在执行」或误清对方状态
 _ACTIVE_TASK_REF: dict[str, asyncio.Task | None] = {}
 _TASK_LOCKS: dict[int, asyncio.Lock] = {}
+
+
+def load_organized_file_ids(file_ids: list[str], account_id: int | None = None) -> set[str]:
+    """查询已成功整理/刮削且未撤销的 file_id 集合，供重复清理优先保留规范入库文件。"""
+    from ..pan115 import manager as _pan_mgr
+    aid = _pan_mgr.resolve_account_id(account_id)
+    ids = list(dict.fromkeys(str(x) for x in file_ids if x))
+    if not ids:
+        return set()
+    done: set[str] = set()
+    for i in range(0, len(ids), 500):
+        chunk = ids[i:i + 500]
+        ph = ",".join("?" for _ in chunk)
+        rows = db.query(
+            f"SELECT DISTINCT file_id FROM organized_records "
+            f"WHERE account_id=? AND undone=0 AND COALESCE(status,'done')='done' AND file_id IN ({ph})",
+            (aid, *chunk),
+        )
+        done.update(str(r["file_id"]) for r in rows)
+    return done
+
+
+def _keep_sort_key(item: dict, organized_fids: set[str]) -> tuple:
+    """决定重复组内保留优先级（值越小越优先保留）：
+    1. 已整理/已刮削入库的文件最优先保留（避免删除 Emby/NFO/STRM 指向的正片）；
+    2. 非暂存/下载目录优先于暂存目录；
+    3. 目录层级更深（规范剧目子目录）优先于散落文件；
+    4. 较新入库时间优先，最后按路径与 file_id 确定性排序。
+    """
+    fid = str(item.get("file_id") or "")
+    fpath = str(item.get("file_path") or "").lower()
+    in_staging = 1 if any(h in fpath for h in _STAGING_PATH_HINTS) else 0
+    depth = fpath.count("/")
+    uptime = float(item.get("uptime") or 0)
+    return (
+        0 if fid in organized_fids else 1,
+        in_staging,
+        -depth,
+        -uptime,
+        str(item.get("file_path") or ""),
+        fid,
+    )
+
+
+def prioritize_group_items(items: list[dict], organized_fids: set[str]) -> list[dict]:
+    if len(items) <= 1:
+        return list(items)
+    return sorted(items, key=lambda it: _keep_sort_key(it, organized_fids))
 
 
 def _get_task_lock(aid: int) -> asyncio.Lock:
@@ -47,14 +99,25 @@ def is_system_running() -> bool:
     return str(db.get_setting("running", False)).lower() == "true"
 
 
-def _walk_files_sync(root_cid: int, root_path: str, include_subdirs: bool, max_dirs: int = 1500) -> list[dict]:
-    """礼貌遍历目录下全部文件条目（含 sha1），带目录数上限与冷却期检查。"""
+def _walk_files_sync(
+    root_cid: int,
+    root_path: str,
+    include_subdirs: bool,
+    max_dirs: int = 1500,
+    account_id: int | None = None,
+    check_cancel: bool = False,
+) -> tuple[list[dict], bool]:
+    """礼貌遍历目录下全部文件条目（含 sha1/uptime），带可选取消、目录数上限与冷却期检查。"""
     root = "/" + str(root_path or "").strip("/")
     queue: list[tuple[int, str, int]] = [(int(root_cid), root, 0)]
     files: list[dict] = []
     scanned_dirs = 0
+    truncated = False
     while queue:
-        if scanned_dirs >= max_dirs or client.risk_cooldown_remaining() > 0:
+        if check_cancel and transfer_gate.is_cancel_requested():
+            raise DedupeCancelled("系统已停止运行或收到中断信号，重复清理扫描已中止")
+        if scanned_dirs >= max_dirs or client.risk_cooldown_remaining(account_id=account_id) > 0:
+            truncated = True
             break
         cid, cur_path, depth = queue.pop(0)
         scanned_dirs += 1
@@ -76,14 +139,15 @@ def _walk_files_sync(root_cid: int, root_path: str, include_subdirs: bool, max_d
                 "file_path": f"{cur_path.rstrip('/')}/{name}",
                 "sha1": str(e.get("sha1") or "").strip(),
                 "size": int(e.get("size") or 0),
+                "uptime": float(e.get("uptime") or 0),
             })
         if queue:
             time.sleep(0.25 * client.pace_factor())
-    return files
+    return files, truncated
 
 
 def _scan_rules_sync(rule_ids: list[int] | None = None, require_enabled: bool = True,
-                     ctx=None, account_id: int | None = None):
+                     ctx=None, account_id: int | None = None, check_cancel: bool = False):
     """同步扫描清理规则目录并按 sha1 分组，在 `run_pan_thread` 中调用。"""
     from ..pan115 import manager as _pan_mgr
     aid = _pan_mgr.resolve_account_id(account_id)
@@ -91,7 +155,9 @@ def _scan_rules_sync(rule_ids: list[int] | None = None, require_enabled: bool = 
     params: list = [aid]
     if require_enabled:
         where.append("enabled=1")
-    if rule_ids:
+    if rule_ids is not None:
+        if not rule_ids:
+            return [], [], {"scanned": 0, "no_sha1": 0, "small_skipped": 0}
         where.append("id IN (" + ",".join("?" for _ in rule_ids) + ")")
         params.extend(int(x) for x in rule_ids)
     sql = "SELECT * FROM dedupe_rules WHERE " + " AND ".join(where) + " ORDER BY id ASC"
@@ -104,6 +170,8 @@ def _scan_rules_sync(rule_ids: list[int] | None = None, require_enabled: bool = 
     seen_file_ids: set[str] = set()
     blocked: list[dict] = []
     scanned_subtrees: list[tuple[str, bool]] = []
+    walk_truncated = False
+    index_rules: list[tuple[int, str, bool, int]] = []
 
     for rule in rules:
         src_dir = "/" + str(rule.get("source_dir") or "").strip("/")
@@ -126,7 +194,7 @@ def _scan_rules_sync(rule_ids: list[int] | None = None, require_enabled: bool = 
                 continue
             min_bytes = max(0, int(rule.get("min_size_mb") or 0)) * 1024 * 1024
             if ctx is not None:
-                # 索引路径：先增量补齐索引，再用 SQL 分组（不把全盘文件攒进内存）
+                # 索引路径：先增量补齐全部规则索引，随后统一跨规则聚合（避免漏报跨规则重复）
                 _, cut = scan_index.walk_files(
                     int(src_cid), src_dir, subdirs, MAX_SCAN_DEPTH, ctx, collect=False)
                 if cut:
@@ -134,20 +202,16 @@ def _scan_rules_sync(rule_ids: list[int] | None = None, require_enabled: bool = 
                 st = scan_index.dedupe_subtree_stats(src_dir, min_bytes, subdirs)
                 for k in stats:
                     stats[k] += int(st.get(k) or 0)
-                for g in scan_index.dedupe_groups(src_dir, min_bytes, subdirs):
-                    fresh = [it for it in g["items"] if it["file_id"] not in seen_file_ids]
-                    for it in g["items"]:
-                        seen_file_ids.add(it["file_id"])
-                    if len(fresh) < 2:
-                        continue
-                    for it in fresh:
-                        it["rule_id"] = int(rule["id"])
-                    grouped.setdefault(g["sha1"], []).extend(fresh)
+                index_rules.append((int(rule["id"]), src_dir, subdirs, min_bytes))
                 continue
-            files = _walk_files_sync(
-                int(src_cid), src_dir, subdirs,
+            files, cut = _walk_files_sync(
+                int(src_cid), src_dir, subdirs, account_id=aid, check_cancel=check_cancel,
             )
+            if cut:
+                walk_truncated = True
             scanned_subtrees.append((src_dir, subdirs))
+        except DedupeCancelled:
+            raise
         except Exception as e:
             if client._hits_risk_keyword(str(e).lower()):
                 raise
@@ -168,20 +232,41 @@ def _scan_rules_sync(rule_ids: list[int] | None = None, require_enabled: bool = 
             seen_file_ids.add(fid)
             grouped.setdefault(f["sha1"], []).append({**f, "rule_id": int(rule["id"])})
 
+    # 索引路径统一跨规则按 sha1 聚合（规则间路径重叠时按 file_id 去重，避免漏报/丢副本）
+    if index_rules:
+        idx_by_sha: dict[str, list[dict]] = {}
+        idx_seen: set[str] = set()
+        for rid, sdir, ssub, smin in index_rules:
+            for g in scan_index.dedupe_groups(sdir, smin, ssub):
+                for it in g["items"]:
+                    fid = it.get("file_id") or ""
+                    if not fid or fid in idx_seen:
+                        continue
+                    idx_seen.add(fid)
+                    idx_by_sha.setdefault(g["sha1"], []).append({**it, "rule_id": rid})
+        for sha1, items in idx_by_sha.items():
+            if len(items) >= 2:
+                grouped.setdefault(sha1, []).extend(items)
+
     groups: list[dict] = []
+    dup_fids = [it["file_id"] for items in grouped.values() if len(items) >= 2 for it in items if it.get("file_id")]
+    organized_fids = load_organized_file_ids(dup_fids, account_id=aid)
     for sha1, items in grouped.items():
         if len(items) < 2:
             continue
+        ordered = prioritize_group_items(items, organized_fids)
         groups.append({
             "sha1": sha1,
-            "size": int(items[0]["size"]),
-            "freeable": int(items[0]["size"]) * (len(items) - 1),
-            "keep_id": items[0]["file_id"],
-            "items": items,
+            "size": int(ordered[0]["size"]),
+            "freeable": int(ordered[0]["size"]) * (len(ordered) - 1),
+            "keep_id": ordered[0]["file_id"],
+            "items": ordered,
         })
     groups.sort(key=lambda g: (g["freeable"], g["size"]), reverse=True)
     if blocked:
         stats["blocked_rules"] = blocked
+    if walk_truncated:
+        stats["truncated"] = True
     if ctx is not None and ctx.truncated:
         stats["truncated"] = True
     return rules, groups, stats
@@ -370,7 +455,9 @@ async def _run_dedupe_inner(
                 "mode": "dedupe", "phase": "scanning", "current": 0, "total": 0,
                 "label": "正在重新扫描并校验重复文件",
             })
-            _, groups, _ = await client.run_pan_thread(_scan_rules_sync, rids, False, None, aid)
+            _, groups, scan_stats = await client.run_pan_thread(_scan_rules_sync, rids, True, None, aid, True)
+            if scan_stats.get("truncated"):
+                logstream.warn("dedupe", "重复清理执行期重扫达到目录上限或风控冷却截断，部分条目可能被暂缓判定")
             valid, stale, protected = _select_valid_deletions(groups, delete_items)
             total_valid = len(valid)
             if not valid:
@@ -431,17 +518,28 @@ async def _run_dedupe_inner(
                         await asyncio.sleep(0.8 * max(1.0, client.pace_factor()))
 
                 now = time.time()
-                for rid in rids:
-                    await asyncio.to_thread(
-                        db.execute,
-                        "UPDATE dedupe_rules SET last_run_at=?, last_deleted_count=? WHERE id=?",
-                        (now, per_rule_deleted.get(rid, 0), rid),
+                if outcome == "done":
+                    for rid in rids:
+                        await asyncio.to_thread(
+                            db.execute,
+                            "UPDATE dedupe_rules SET last_run_at=?, last_deleted_count=? WHERE id=? AND account_id=?",
+                            (now, per_rule_deleted.get(rid, 0), rid, aid),
+                        )
+                    from ..pan115 import manager as _pan_mgr
+                    await asyncio.to_thread(db.set_account_setting, aid, "dedupe_last_run", now)
+                    if aid == _pan_mgr.default_account_id():
+                        await asyncio.to_thread(db.set_setting, "dedupe_last_run", now)
+                    logstream.info(
+                        "dedupe",
+                        f"✅ 重复清理完成：移入回收站 {deleted}，失败 {failed}，失效跳过 {stale}，整组保护 {protected}",
+                        account_id=aid,
                     )
-                await asyncio.to_thread(db.set_setting, "dedupe_last_run", now)
-                logstream.info(
-                    "dedupe",
-                    f"✅ 重复清理完成：移入回收站 {deleted}，失败 {failed}，失效跳过 {stale}，整组保护 {protected}",
-                )
+                else:
+                    logstream.warn(
+                        "dedupe",
+                        f"⏹ 重复清理已中止（{outcome}）：已移入回收站 {deleted}，失败 {failed}，失效跳过 {stale}，整组保护 {protected}",
+                        account_id=aid,
+                    )
     except DedupeCancelled as e:
         ok_flag = False
         outcome = "cancelled"
@@ -459,9 +557,10 @@ async def _run_dedupe_inner(
         transfer_gate.resume_all()
 
     elapsed = int(round(time.monotonic() - started_at))
-    if bool(await asyncio.to_thread(db.get_setting, "media_dedupe_notify", True)):
+    if (deleted > 0 or failed > 0 or outcome != "done") and bool(await asyncio.to_thread(db.get_setting, "media_dedupe_notify", True)):
         from . import jobs
         from .media_worker.reports import _build_dedupe_tg_report
+        sys_run = await asyncio.to_thread(is_system_running)
         tg_text = _build_dedupe_tg_report(
             outcome=outcome,
             batch_id=batch_id,
@@ -472,7 +571,7 @@ async def _run_dedupe_inner(
             deleted_items=deleted_items,
             fail_items=fail_items,
             error_msg=outcome_msg,
-            system_running=is_system_running(),
+            system_running=sys_run,
         )
         if tg_text:
             jobs.enqueue_tg_message(tg_text, gap_sec=1.0)

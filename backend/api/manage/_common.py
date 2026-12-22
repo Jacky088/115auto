@@ -1,4 +1,5 @@
 """manage 子路由公共工具：代理/IP/Cookie、分页夹紧、LIKE 转义、路径动作校验。"""
+import asyncio
 from ipaddress import ip_address, ip_network
 
 from fastapi import HTTPException, Request, Response
@@ -14,14 +15,22 @@ POSTER_COOKIE = "sa_poster"
 # 改回哨兵值；PUT 收到哨兵值表示「保持已存值不变」，防止表单整体保存把密钥冲掉
 SECRET_MASK = "__SAVED__"
 
+# 全局备份/迁移包恢复互斥锁：覆盖本地、上传与 WebDAV 全部恢复入口，防止并发覆写凭据与回滚链
+RESTORE_LOCK = asyncio.Lock()
 
-def _is_trusted_proxy(host: str) -> bool:
-    """判断直连来源是否在可信代理列表（支持 CIDR）。"""
+
+def _parse_bool(v) -> bool:
+    if isinstance(v, str):
+        return v.strip().lower() in ("1", "true", "yes", "on")
+    return bool(v)
+
+
+def _host_in_cidrs(host: str, items: tuple[str, ...]) -> bool:
     try:
         ip = ip_address(host)
     except ValueError:
         return False
-    for item in config.TRUSTED_PROXIES:
+    for item in items:
         try:
             if "/" in item:
                 if ip in ip_network(item, strict=False):
@@ -33,20 +42,31 @@ def _is_trusted_proxy(host: str) -> bool:
     return False
 
 
+def _is_trusted_proxy(host: str) -> bool:
+    """判断直连来源是否在可信代理列表（支持 CIDR）。"""
+    return _host_in_cidrs(host, config.TRUSTED_PROXIES)
+
+
+def _is_cloudflare_proxy(host: str) -> bool:
+    """判断直连来源是否属于 Cloudflare 网段（仅此时采信 CF-Connecting-IP）。"""
+    return bool(config.TRUST_CLOUDFLARE) and _host_in_cidrs(host, config._CLOUDFLARE_PROXIES)
+
+
 def _client_ip(request: Request) -> str:
-    """来源 IP：仅当直连来源是可信代理时才解析 CF-Connecting-IP / X-Forwarded-For，
+    """来源 IP：仅当直连来源是 Cloudflare 时采信 CF-Connecting-IP；命中 TRUSTED_PROXIES 时解析 XFF，
     并从右往左取第一个非可信地址；否则用 socket 地址，防止伪造请求头绕过限速。"""
     remote = request.client.host if request.client else ""
     if not _is_trusted_proxy(remote):
         return remote
-    cf_ip = request.headers.get("cf-connecting-ip", "").strip()
-    if cf_ip:
-        try:
-            ip_address(cf_ip)
-            if not _is_trusted_proxy(cf_ip):
-                return cf_ip
-        except ValueError:
-            pass
+    if _is_cloudflare_proxy(remote):
+        cf_ip = request.headers.get("cf-connecting-ip", "").strip()
+        if cf_ip:
+            try:
+                ip_address(cf_ip)
+                if not _is_trusted_proxy(cf_ip):
+                    return cf_ip
+            except ValueError:
+                pass
     fwd = request.headers.get("x-forwarded-for", "")
     if not fwd:
         return remote
@@ -109,7 +129,7 @@ def _check_restore_password(request: Request, password: str) -> None:
     if auth.login_throttled(ip):
         raise HTTPException(429, "密码错误次数过多，请 1 分钟后再试", headers={"Retry-After": "60"})
     stored_hash = str(db.get_setting("web_password_hash", "") or "")
-    if not password or not auth.verify_password(password, stored_hash):
+    if len(password) > 128 or not password or not auth.verify_password(password, stored_hash):
         auth.record_login_fail(ip)
         raise HTTPException(400, "恢复含凭据与会话的迁移包前，必须输入正确的当前登录密码")
 
@@ -136,23 +156,25 @@ def _web_username() -> str:
 
 
 
-def _clamp_page(page: int, size: int, max_size: int) -> tuple[int, int]:
-    """分页参数收紧：size 设上限防一次性拖全表（DoS/内存），page 至少为 1。"""
-    return max(page, 1), max(1, min(size, max_size))
+def _clamp_page(page: int, size: int, max_size: int, max_page: int = 10000) -> tuple[int, int]:
+    """分页参数收紧：size 与 page 均设合理上限，防一次性拖全表或 OFFSET 整型溢出。"""
+    return max(1, min(page, max_page)), max(1, min(size, max_size))
 
 
 
 def _clean_dir_action(v) -> str:
-    """未分类动作：skip，或 / 开头的 115 网盘子目录（拒绝根目录、.、..、反斜杠、空字符、空格）。"""
+    """未分类动作：skip，或 / 开头的 115 网盘子目录（拒绝根目录、.、..、反斜杠、空字符、控制字符、空格）。"""
     s = str(v or "").strip()
     if not s or s == "skip":
         return "skip"
-    if "\x00" in s or "\\" in s:
-        raise HTTPException(400, "目录不能包含反斜杠或空字符")
+    if "\x00" in s or "\\" in s or any(ord(ch) < 32 or ord(ch) == 127 for ch in s):
+        raise HTTPException(400, "目录不能包含反斜杠、空字符或控制字符")
     if not s.startswith("/") or not s.strip("/"):
         raise HTTPException(400, "未分类动作需为 skip 或 / 开头的网盘目录（如 /未整理）")
-    if any(p in (".", "..") for p in s.split("/") if p) or any(ch.isspace() for ch in s):
+    segs = [p for p in s.split("/") if p]
+    if not segs or any(p in (".", "..") for p in segs) or any(ch.isspace() for ch in s):
         raise HTTPException(400, "未分类目录不能包含 .、.. 或空格（如 /未整理）")
-    if len(s) > 200:
+    norm = "/" + "/".join(segs)
+    if len(norm) > 200:
         raise HTTPException(400, "未分类目录过长，请控制在 200 个字符以内")
-    return s.rstrip("/")
+    return norm

@@ -7,6 +7,7 @@
   </div>
   <el-form
     :model="cfg"
+    :disabled="loadingSettings"
     label-position="top"
     class="cfg-form-full cfg-settings-form"
   >
@@ -28,127 +29,8 @@
       :switch-tab="switchTab"
     />
 
-    <!-- 规范命名与路径模板 -->
-    <div class="section-card">
-      <div class="section-title">规范命名与路径模板</div>
-
-      <div class="cfg-card-body">
-        <el-form-item label="目录拼接 [tmdbid=xxx]">
-          <div class="switch-row">
-            <el-switch v-model="cfg.media_append_tmdb_tag" />
-            <span class="tip-inline">Emby / Jellyfin / Infuse 零误识核心开关（例：<code>狂飙 (2023) [tmdbid=215403]</code>）</span>
-          </div>
-        </el-form-item>
-
-        <el-form-item label="电影目标路径模板">
-          <div style="display: flex; align-items: center; gap: 8px; width: 100%">
-            <el-input v-model="cfg.media_organize_template_movie" style="flex: 1; min-width: 0" />
-            <el-button
-              size="small"
-              plain
-              :disabled="cfg.media_organize_template_movie === DEFAULT_MOVIE_TPL"
-              @click="resetTemplate('movie')"
-            >
-              恢复默认
-            </el-button>
-          </div>
-          <div class="tip-block">可用变量：<code>{title} {year} {year_tag} {tmdb_id} {tmdb_tag} {part_tag} {res_tag} {resolution} {ext}</code></div>
-        </el-form-item>
-
-        <el-form-item label="剧集目标路径模板">
-          <div style="display: flex; align-items: center; gap: 8px; width: 100%">
-            <el-input v-model="cfg.media_organize_template_tv" style="flex: 1; min-width: 0" />
-            <el-button
-              size="small"
-              plain
-              :disabled="cfg.media_organize_template_tv === DEFAULT_TV_TPL"
-              @click="resetTemplate('tv')"
-            >
-              恢复默认
-            </el-button>
-          </div>
-          <div class="tip-block">可用变量：<code>{title} {year} {year_tag} {tmdb_id} {tmdb_tag} {season} {season_00} {episode} {episode_00} {part_tag} {res_tag} {resolution} {ext}</code></div>
-        </el-form-item>
-      </div>
-    </div>
-
-    <!-- 洗版冲突与附件净化 -->
-    <div class="section-card">
-      <div class="section-title">洗版冲突与附件净化</div>
-
-      <div class="cfg-card-body">
-        <el-form-item label="重名冲突策略">
-          <el-radio-group v-model="cfg.media_conflict_policy">
-            <el-radio-button value="skip">安全跳过</el-radio-button>
-            <el-radio-button value="replace_if_better">高画质替换（旧版移至归档目录）</el-radio-button>
-            <el-radio-button value="keep_both">保留双版本</el-radio-button>
-          </el-radio-group>
-        </el-form-item>
-
-        <el-form-item v-if="cfg.media_conflict_policy === 'replace_if_better'" label="原盘优先策略">
-          <div class="feature-switches-grid" style="width: 100%">
-            <div class="feature-switch-pill" :class="{ 'is-active': cfg.media_bdmv_prefer_best }">
-              <div class="feature-meta">
-                <span class="feature-name">BDMV 蓝光原盘优先</span>
-                <span class="feature-hint">默认以 BDMV 原盘为最优版本，自动替换普通视频且不被普通视频覆盖</span>
-              </div>
-              <el-switch v-model="cfg.media_bdmv_prefer_best" />
-            </div>
-          </div>
-        </el-form-item>
-
-        <el-form-item v-if="cfg.media_conflict_policy === 'replace_if_better'" label="旧版归档目录">
-          <div v-if="cfg.wash_archive_dir" style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap; width: 100%">
-            <el-tag type="info" effect="plain" size="default">
-              📁 {{ cfg.wash_archive_dir }}
-            </el-tag>
-            <el-button link type="primary" size="small" @click="$router.push('/settings?tab=wash')">
-              前往「系统设置 → 洗版升级」修改 →
-            </el-button>
-          </div>
-          <div v-else class="tip-box is-warn" style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; width: 100%">
-            <span>⚠️ 尚未在「系统设置 → 洗版升级」配置旧版归档目录，当前无法启用高画质替换。</span>
-            <el-button type="primary" plain size="small" @click="$router.push('/settings?tab=wash')">
-              前往配置归档目录 →
-            </el-button>
-          </div>
-          <div class="tip-block">
-            旧版归档目录统一在「系统设置 → 洗版升级」配置；替换时旧版将移入此目录，不直接删除。
-          </div>
-        </el-form-item>
-
-        <el-form-item label="附件与目录净化">
-          <div class="feature-switches-grid">
-            <div class="feature-switch-pill" :class="{ 'is-active': cfg.media_move_subtitles }">
-              <div class="feature-meta">
-                <span class="feature-name">配套字幕随动</span>
-                <span class="feature-hint">随主视频自动重命名并移动</span>
-              </div>
-              <el-switch v-model="cfg.media_move_subtitles" />
-            </div>
-            <div class="feature-switch-pill" :class="{ 'is-active': cfg.media_skip_extras }">
-              <div class="feature-meta">
-                <span class="feature-name">过滤非正片杂项</span>
-                <span class="feature-hint">自动跳过预告/样片/花絮</span>
-              </div>
-              <el-switch v-model="cfg.media_skip_extras" />
-            </div>
-            <div class="feature-switch-pill" :class="{ 'is-active': cfg.media_clean_empty_dirs }">
-              <div class="feature-meta">
-                <span class="feature-name">清理旧空子目录</span>
-                <span class="feature-hint">批末自动删除已搬空的旧目录</span>
-              </div>
-              <el-switch v-model="cfg.media_clean_empty_dirs" />
-            </div>
-          </div>
-        </el-form-item>
-
-        <el-form-item v-if="cfg.media_skip_extras" label="电影最小正片体积">
-          <el-input-number v-model="cfg.media_extra_min_mb" :min="0" :max="2048" :step="10" :precision="0" :value-on-clear="0" />
-          <span class="tip-inline">MB（小于该值的非 ISO 电影视作预告样片跳过；剧集不受此限）</span>
-        </el-form-item>
-      </div>
-    </div>
+    <!-- 规范命名与洗版冲突 -->
+    <MediaNamingWashCard :cfg="cfg" />
 
     <!-- 刮削精准度与本地元数据 -->
     <div class="section-card">
@@ -214,7 +96,6 @@
       <div class="section-title">115 防风控节流</div>
 
       <div class="cfg-card-body">
-        <!-- 单次写操作随机延时 -->
         <el-form-item label="单次写操作随机延时">
           <div class="delay-inputs">
             <el-input-number v-model="cfg.media_op_delay_min" :min="0.3" :max="30" :step="0.2" :precision="1" :value-on-clear="0.8" />
@@ -251,7 +132,7 @@
 
     <!-- 保存控制台操作栏 -->
     <div class="cfg-actions-card">
-      <span v-if="dirty" class="tip-text">修改需点击「保存设置」后生效</span>
+      <div v-if="dirty" class="tip-box">修改需点击「保存设置」后生效</div>
       <el-button size="large" :disabled="!dirty || savingCfg" :loading="cancelingCfg" @click="cancelSettings">
         取消更改
       </el-button>
@@ -284,8 +165,9 @@ import SaveDock from '../SaveDock.vue'
 import MediaStrmCard from './MediaStrmCard.vue'
 import MediaOpenListMountCard from './MediaOpenListMountCard.vue'
 import MediaModuleScheduleCard from './MediaModuleScheduleCard.vue'
+import MediaNamingWashCard from './MediaNamingWashCard.vue'
 
-const { status, activeOrganizeRules, activeScrapeRules, loadStatus, switchTab } = inject('mediaCtx', {})
+const { status, activeOrganizeRules, activeScrapeRules, loadStatus, switchTab, clearPreviewCache } = inject('mediaCtx', {})
 const { currentAccount, currentAccountId } = useAccountStore()
 const localMetaRelDir = computed(() => {
   const aid = Number(cfg.value.account_id || currentAccountId.value || 1)
@@ -331,21 +213,9 @@ const strmAutoHint = computed(() => {
   return ''
 })
 
-const DEFAULT_MOVIE_TPL = '{title} ({year}){tmdb_tag}/{title} ({year}){part_tag}{res_tag}{ext}'
-const DEFAULT_TV_TPL = '{title} ({year}){tmdb_tag}/Season {season_00}/{title} - S{season_00}E{episode_00}{part_tag}{ext}'
-
-function resetTemplate(kind) {
-  if (kind === 'movie') {
-    cfg.value.media_organize_template_movie = DEFAULT_MOVIE_TPL
-    toast.info('已恢复电影默认路径模板（请点击「保存设置」生效）')
-  } else {
-    cfg.value.media_organize_template_tv = DEFAULT_TV_TPL
-    toast.info('已恢复剧集默认路径模板（请点击「保存设置」生效）')
-  }
-}
-
 const savingCfg = ref(false)
 const cancelingCfg = ref(false)
+const loadingSettings = ref(false)
 const dirty = ref(false)
 let suppressWatch = false
 let baselineSnapshot = ''
@@ -431,20 +301,30 @@ useUnsavedGuard(dirty, () => {
   dirty.value = false
 })
 
+let loadSeq = 0
 async function loadSettings() {
+  const seq = ++loadSeq
   suppressWatch = true
+  loadingSettings.value = true
   try {
     const { data } = await api.get('/api/media/settings')
+    if (seq !== loadSeq) return false
     Object.assign(cfg.value, data)
     if (data && data.next_runs) {
       nextRuns.value = data.next_runs
     }
     await nextTick()
+    if (seq !== loadSeq) return false
     lockBaseline()
+    return true
   } catch (e) {
-    toast.error(errMsg(e))
+    if (seq === loadSeq) toast.error(errMsg(e))
+    return false
   } finally {
-    suppressWatch = false
+    if (seq === loadSeq) {
+      suppressWatch = false
+      loadingSettings.value = false
+    }
   }
 }
 
@@ -457,8 +337,7 @@ const isValidHttpUrl = (val) => {
   }
 }
 
-// 前端仅做明显不合规地址的快速拦截；真正的 SSRF 校验（含 DNS 解析结果检查）以后端
-// backend/core/url_safety.py::validate_outbound_http_url 为准，两处规则需保持同步。
+// 前端仅做明显不合规地址的快速拦截；真正的 SSRF 校验（含 DNS 解析结果检查）以后端为准
 const isMetadataOrUnspecifiedHost = (val) => {
   try {
     const h = new URL(String(val || '').trim()).hostname.replace(/^\[|\]$/g, '').toLowerCase()
@@ -487,8 +366,10 @@ async function cancelSettings() {
   if (!ok) return
   cancelingCfg.value = true
   try {
-    await loadSettings()
-    toast.success('已取消更改，已还原为上次保存的配置')
+    const okReload = await loadSettings()
+    if (okReload) {
+      toast.success('已取消更改，已还原为上次保存的配置')
+    }
   } finally {
     cancelingCfg.value = false
   }
@@ -496,33 +377,31 @@ async function cancelSettings() {
 
 async function saveSettings() {
   if (cfg.value.media_conflict_policy === 'replace_if_better' && !String(cfg.value.wash_archive_dir || '').trim()) {
-    cfg.value.media_conflict_policy = 'skip'
     await alertWarning({ title: '无法保存设置', message: '启用「高画质替换」时，请先前往「系统设置 → 洗版升级」配置旧版归档目录。' })
     return
   }
   if (Number(cfg.value.media_op_delay_min) > Number(cfg.value.media_op_delay_max)) {
-    cfg.value.media_op_delay_max = cfg.value.media_op_delay_min
-    await alertWarning({ title: '延时参数不合规', message: '单次写操作随机延时的最小值不能大于最大值，已自动对齐，请确认后重试。' })
+    await alertWarning({ title: '延时参数不合规', message: '单次写操作随机延时的最小值不能大于最大值，请调整后再保存。' })
     return
   }
   if (cfg.value.media_organize_schedule_enabled && !canOrgSchedule.value) {
-    cfg.value.media_organize_schedule_enabled = false
     await alertWarning({ title: '无法开启「定时整理」', message: orgScheduleHint.value })
     return
   }
   if (cfg.value.media_organize_schedule_enabled && cfg.value.media_organize_schedule_type === 'fixed_times') {
     const fixedTimes = Array.isArray(cfg.value.media_organize_fixed_times) ? cfg.value.media_organize_fixed_times.filter(Boolean) : []
     if (!fixedTimes.length) {
-      cfg.value.media_organize_schedule_enabled = false
       await alertWarning({ title: '缺少定时整理时间点', message: '已选择「每天固定时间点」，请至少保留或添加一个执行时间点（如 04:00）。' })
       return
     }
   }
   if (cfg.value.media_scrape_auto_on_new && !canScrapeAuto.value) {
-    cfg.value.media_scrape_auto_on_new = false
+    await alertWarning({ title: '无法开启「新片/洗版自动增量刮削」', message: scrapeAutoHint.value })
+    return
   }
   if (cfg.value.media_strm_auto_on_scrape && !canStrmAuto.value) {
-    cfg.value.media_strm_auto_on_scrape = false
+    await alertWarning({ title: '无法开启「刮削后自动增量生成 STRM」', message: strmAutoHint.value })
+    return
   }
   const scrollToStrm = () => document.getElementById('media-strm-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
   const olUrl = String(cfg.value.media_strm_openlist_url || '').trim()
@@ -605,21 +484,26 @@ async function saveSettings() {
     cfg.value.media_local_meta_dir = ''
     const { data } = await api.put('/api/media/settings', cfg.value)
     suppressWatch = true
-    if (data && data.normalized && typeof data.normalized === 'object') {
-      Object.assign(cfg.value, data.normalized)
+    try {
+      if (data && data.normalized && typeof data.normalized === 'object') {
+        Object.assign(cfg.value, data.normalized)
+      }
+      if (data && data.next_runs) {
+        nextRuns.value = data.next_runs
+      }
+      await nextTick()
+      lockBaseline()
+    } finally {
+      suppressWatch = false
     }
-    if (data && data.next_runs) {
-      nextRuns.value = data.next_runs
-    }
-    await nextTick()
-    lockBaseline()
-    suppressWatch = false
+    clearPreviewCache?.()
     await loadStatus?.()
     toast.success('策略与设置已保存')
   } catch (e) {
     toast.error(errMsg(e))
+  } finally {
+    savingCfg.value = false
   }
-  finally { savingCfg.value = false }
 }
 
 defineExpose({
@@ -627,14 +511,3 @@ defineExpose({
   isDirty: () => dirty.value,
 })
 </script>
-
-<style scoped>
-.cfg-sub-divider {
-  margin: 16px 0 12px;
-  padding-top: 14px;
-  border-top: 1px dashed var(--saas-line, rgba(148, 163, 184, 0.35));
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--saas-text-main);
-}
-</style>

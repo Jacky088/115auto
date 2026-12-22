@@ -1,4 +1,5 @@
 """向导、系统启停/自检、仪表盘与版本信息路由。"""
+import threading
 import time
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -90,11 +91,11 @@ def system_start(_=Depends(require_user)):
 
 @router.post("/system/stop")
 def system_stop(_=Depends(require_user)):
-    """停止运行：暂停监听、转存与定时调度（队列与功能开关配置保留）。"""
+    """停止运行：暂停监听、转存与所有工作区的定时调度（队列与功能开关配置保留）。"""
     from ...core import transfer_gate
     db.set_setting("running", False)
     db.set_setting("auto_stop_reason", "")  # 手动停止时清除自动停止标记
-    transfer_gate.request_cancel()
+    transfer_gate.request_cancel_all()
     logstream.warn("system", "⏸ 系统已停止运行（队列与功能开关配置已保留，定时调度暂停）")
     return {"ok": True}
 
@@ -109,10 +110,39 @@ def system_resume(_=Depends(require_user)):
     return {"ok": True}
 
 
+_PROBE_COOLDOWN_SEC = 5.0
+_probe_lock = threading.Lock()
+_last_probe_by_acc: dict[int, tuple[float, dict]] = {}
+
+_DASH_CACHE_TTL = 15.0
+_dash_cache_lock = threading.Lock()
+_dash_cache: dict[tuple[str, int], tuple[float, object]] = {}
+
+
+def _clear_dashboard_cache(account_id: int | None = None) -> None:
+    with _dash_cache_lock:
+        if account_id is None:
+            _dash_cache.clear()
+        else:
+            aid = int(account_id)
+            for k in [key for key in _dash_cache if key[1] == aid]:
+                _dash_cache.pop(k, None)
+
+
 @router.post("/system/115/probe")
 async def system_115_probe(_=Depends(require_user)):
-    """手动探测 115 接口并尝试解除风控冷却。"""
-    return await pan.run_pan_thread(pan.probe_and_recover_risk)
+    """手动探测 115 接口并尝试解除风控冷却（按工作区 5 秒冷却，防连点加重风控）。"""
+    aid = pan_mgr.resolve_account_id(None)
+    now = time.monotonic()
+    with _probe_lock:
+        hit = _last_probe_by_acc.get(aid)
+        if hit and (now - hit[0]) < _PROBE_COOLDOWN_SEC:
+            rem = max(1, int(_PROBE_COOLDOWN_SEC - (now - hit[0]) + 0.99))
+            return {**hit[1], "cooldown": True, "err": f"操作过于频繁，请 {rem} 秒后再试探测"}
+    res = await pan.run_pan_thread(pan.probe_and_recover_risk)
+    with _probe_lock:
+        _last_probe_by_acc[aid] = (time.monotonic(), dict(res) if isinstance(res, dict) else {"ok": bool(res)})
+    return res
 
 
 @router.get("/system/state")
@@ -127,9 +157,21 @@ def system_state(_=Depends(require_user)):
     reason = str(db.get_setting("auto_stop_reason", "") or "")
     if reason:
         if "Cookie 失效" in reason and r.get("ok_115"):
-            reason = ""
+            # 多工作区下仅当所有已启用工作区 115 均恢复有效时，才清除全局自动停止告警
+            enabled_accs = db.list_accounts(True) or []
+            if len(enabled_accs) <= 1:
+                all_115_ok = True
+            else:
+                all_115_ok = all(
+                    bool(pan.check_login(False, account_id=int(a["id"])).get("ok"))
+                    for a in enabled_accs
+                )
+            if all_115_ok:
+                reason = ""
         elif "Userbot 已断开" in reason and r.get("userbot_ok"):
-            reason = ""
+            # 复核全部已启用工作区的纯 Userbot 频道依赖
+            from ...worker.jobs import health as _health
+            reason = "" if _health._tg_health_ok() else reason
         if not reason:
             db.set_setting("auto_stop_reason", "")
             logstream.info("system", "故障已恢复，自动停止警示已清除（点击「开始运行」恢复转存）")
@@ -350,12 +392,24 @@ def system_doctor(request: Request = None, _=Depends(require_user)):
 def _category_breakdown() -> dict:
     """按分类汇总有效转存（已成功 + 已提交云下载）的条数与累计体积。
 
-    单次聚合查询同时返回全部、近 30 天与近 7 天三个口径，零冗余存储、毫秒级开销。
+    时间窗口与趋势图统一按服务器本地自然日零点起算（近 7 天含今日、近 30 天含今日），
+    并带 15 秒短缓存以减轻每 10 秒仪表盘轮询对全局 DB 锁的争用。
     """
+    from datetime import date, datetime, timedelta
+
     aid = pan_mgr.resolve_account_id(None)
-    now = time.time()
-    cut_30d = now - 30 * 86400
-    cut_7d = now - 7 * 86400
+    now_m = time.monotonic()
+    ckey = ("cat", aid)
+    with _dash_cache_lock:
+        hit = _dash_cache.get(ckey)
+        if hit and hit[0] > now_m:
+            return hit[1]  # type: ignore[return-value]
+
+    today = date.today()
+    day_30 = today - timedelta(days=29)
+    day_7 = today - timedelta(days=6)
+    cut_30d = datetime(day_30.year, day_30.month, day_30.day).timestamp()
+    cut_7d = datetime(day_7.year, day_7.month, day_7.day).timestamp()
     rows = db.query(
         "SELECT COALESCE(NULLIF(TRIM(category), ''), '未分类') AS category,"
         " COUNT(*) AS cnt_all,"
@@ -385,24 +439,36 @@ def _category_breakdown() -> dict:
         items.sort(key=lambda x: (-x["count"], -x["size"], x["category"]))
         return {"total": total, "total_size": total_size, "items": items}
 
-    return {
+    res = {
         "all": _pack("cnt_all", "size_all"),
         "30d": _pack("cnt_30d", "size_30d"),
         "7d": _pack("cnt_7d", "size_7d"),
     }
+    with _dash_cache_lock:
+        if len(_dash_cache) > 100:
+            _dash_cache.clear()
+        _dash_cache[ckey] = (time.monotonic() + _DASH_CACHE_TTL, res)
+    return res
 
 
 def _transfer_trend(days: int = 30) -> list[dict]:
-    """按天统计近 N 天转存成功、失败/拦截数量与成功转存体积（GB）。"""
+    """按天统计近 N 天转存成功、失败/拦截数量与成功转存体积（精确字节 + GB）。"""
     from datetime import date, datetime, timedelta
 
     aid = pan_mgr.resolve_account_id(None)
+    now_m = time.monotonic()
+    ckey = (f"trend_{days}", aid)
+    with _dash_cache_lock:
+        hit = _dash_cache.get(ckey)
+        if hit and hit[0] > now_m:
+            return hit[1]  # type: ignore[return-value]
+
     today = date.today()
     start_day = today - timedelta(days=days - 1)
     start_ts = datetime(start_day.year, start_day.month, start_day.day).timestamp()
     rows = db.query(
         "SELECT date(created_at,'unixepoch','localtime') d, status, count(*) c,"
-        " sum(CASE WHEN status='success' THEN COALESCE(size, 0) ELSE 0 END) sz"
+        " sum(CASE WHEN status='success' AND size > 0 THEN size ELSE 0 END) sz"
         " FROM transfers WHERE account_id=? AND created_at>=? GROUP BY d, status",
         (aid, start_ts),
     )
@@ -431,8 +497,13 @@ def _transfer_trend(days: int = 30) -> list[dict]:
             "success": v["success"],
             "failed": v["failed"],
             "blocked": v["blocked"],
+            "size_bytes": v["bytes"],
             "size_gb": round(v["bytes"] / (1024 ** 3), 2),
         })
+    with _dash_cache_lock:
+        if len(_dash_cache) > 100:
+            _dash_cache.clear()
+        _dash_cache[ckey] = (time.monotonic() + _DASH_CACHE_TTL, out)
     return out
 
 

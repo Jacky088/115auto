@@ -2,14 +2,58 @@
 from __future__ import annotations
 
 import html
+import json
 import time
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from ..pan115 import client as pan, entries as pan_entries, manager as pan_mgr
-from .manage import require_user
+from ..pan115 import client as pan, manager as pan_mgr
+from .deps import require_user
 
 router = APIRouter()
+
+_ALLOWED_CONFLICT_POLICIES = frozenset({"keep_both", "merge", "replace"})
+
+
+def _touch_scan_cids(cids: list[int], aid: int) -> None:
+    try:
+        from ..worker import scan_index
+        scan_index.mark_dirty_for_cids(cids, account_id=aid)
+    except Exception:
+        pass
+
+
+def _touch_scan_entries(file_ids: list[str], aid: int, include_subtree: bool = False) -> None:
+    try:
+        from ..worker import scan_index
+        scan_index.mark_dirty_for_file_ids(file_ids, account_id=aid, include_subtree=include_subtree)
+    except Exception:
+        pass
+
+
+def _verify_target_and_ancestors(f, client, ids: list[str], target: int, action_label: str) -> None:
+    """校验目标目录存在且并非源目录本身或其子孙目录（防止孤儿节点与循环移动）。"""
+    if str(target) in ids:
+        raise HTTPException(400, f"不能将目录{action_label}到其自身内部")
+    if target <= 0:
+        return
+    try:
+        raw = pan.read_call(client.fs_category_get, {"cid": target})
+    except Exception as e:
+        clean_err = pan.Pan115Error._scrub(str(e))
+        pan.note_115_error(clean_err)
+        raise HTTPException(400, f"校验目标目录失败: {clean_err[:150]}")
+    checked = f._check_category_resp(raw, "校验目标目录")
+    info = checked.get("data") if isinstance(checked.get("data"), dict) else checked
+    ancestors = {str(target)}
+    for p in (info.get("paths") or []):
+        if isinstance(p, dict):
+            pid = p.get("file_id") if p.get("file_id") is not None else p.get("cid")
+            if pid not in (None, "", 0, "0"):
+                ancestors.add(str(f._int(pid, 0)))
+    hit = next((sid for sid in ids if sid in ancestors), None)
+    if hit:
+        raise HTTPException(400, f"不能将目录{action_label}到其自身或其子目录内部")
 
 
 def _f():
@@ -63,13 +107,16 @@ async def mkdir(body: dict, _=Depends(require_user)):
 
 def _mkdir_sync(body: dict):
     f = _f()
+    aid = pan_mgr.resolve_account_id(None)
     client = f._client()
     name = f._validate_entry_name(body.get("name"), "目录名")
     pid = f._target(body, key="pid", allow_missing=True)
     resp = f._call("新建目录", client.fs_mkdir, {"cname": name, "pid": pid})
-    pan.clear_dir_cache()
-    f._clear_stat_cache()
-    data = resp.get("data", {}) or {}
+    pan.clear_dir_cache(aid)
+    f._clear_stat_cache(aid)
+    _touch_scan_cids([pid], aid)
+    raw_data = resp.get("data")
+    data = raw_data if isinstance(raw_data, dict) else {}
     cid = data.get("file_id") or data.get("cid") or data.get("fid") or resp.get("cid")
     return {"ok": True, "cid": cid, "name": name}
 
@@ -82,13 +129,14 @@ async def rename(body: dict, _=Depends(require_user)):
 
 def _rename_sync(body: dict):
     f = _f()
+    aid = pan_mgr.resolve_account_id(None)
     client = f._client()
     fid = f._validate_entry_id(body.get("id"), "文件 ID")
     name = f._validate_entry_name(body.get("name"), "文件名")
     f._call("重命名", client.fs_rename, (fid, name))
-    pan.clear_dir_cache()
-    f._clear_stat_cache()
-    pan_entries._touch_scan_index([fid])
+    pan.clear_dir_cache(aid)
+    f._clear_stat_cache(aid)
+    _touch_scan_entries([fid], aid, include_subtree=True)
     return {"ok": True}
 
 
@@ -100,35 +148,47 @@ async def delete(body: dict, _=Depends(require_user)):
 
 def _delete_sync(body: dict):
     f = _f()
+    aid = pan_mgr.resolve_account_id(None)
     client = f._client()
     ids = f._ids(body)
     try:
         f._call_chunked("删除", client.fs_delete, ids)
     finally:
-        pan.clear_dir_cache()
-        f._clear_stat_cache()
-        pan_entries._touch_scan_index(ids)
+        pan.clear_dir_cache(aid)
+        f._clear_stat_cache(aid)
+        _touch_scan_entries(ids, aid, include_subtree=True)
     return {"ok": True, "count": len(ids)}
 
 
 @router.post("/move")
 async def move(body: dict, _=Depends(require_user)):
-    """移动到目录。body: {ids: [...], target_cid}"""
+    """移动到目录。body: {ids: [...], target_cid, conflict_policy?: 'keep_both'|'merge'|'replace'}"""
     return await pan.run_pan_thread(_move_sync, body)
 
 
 def _move_sync(body: dict):
     f = _f()
+    aid = pan_mgr.resolve_account_id(None)
     client = f._client()
     ids, target = f._ids(body), f._target(body)
-    if str(target) in ids:
-        raise HTTPException(400, "不能将目录移动到其自身内部")
+    policy = str(body.get("conflict_policy") or "keep_both").strip().lower()
+    if policy not in _ALLOWED_CONFLICT_POLICIES:
+        raise HTTPException(400, "conflict_policy 仅支持 keep_both / merge / replace")
+    _verify_target_and_ancestors(f, client, ids, target, "移动")
+
+    def _build_move_payload(chunk: list[str]) -> dict:
+        pl = {f"fid[{idx}]": fid for idx, fid in enumerate(chunk)}
+        pl["pid"] = target
+        pl["conflict_policy"] = json.dumps({fid: {"action": policy} for fid in chunk})
+        return pl
+
     try:
-        f._call_chunked("移动", client.fs_move, ids, pid=target)
+        f._call_chunked("移动", client.fs_move, ids, payload_builder=_build_move_payload)
     finally:
-        pan.clear_dir_cache()
-        f._clear_stat_cache()
-        pan_entries._touch_scan_index(ids)
+        pan.clear_dir_cache(aid)
+        f._clear_stat_cache(aid)
+        _touch_scan_entries(ids, aid, include_subtree=True)
+        _touch_scan_cids([target], aid)
     return {"ok": True, "count": len(ids)}
 
 
@@ -140,16 +200,17 @@ async def copy_files(body: dict, _=Depends(require_user)):
 
 def _copy_files_sync(body: dict):
     f = _f()
+    aid = pan_mgr.resolve_account_id(None)
     client = f._client()
     ids, target = f._ids(body), f._target(body)
-    if str(target) in ids:
-        raise HTTPException(400, "不能将目录复制到其自身内部")
+    _verify_target_and_ancestors(f, client, ids, target, "复制")
     try:
         f._call_chunked("复制", client.fs_copy, ids, pid=target)
     finally:
-        pan.clear_dir_cache()
-        f._clear_stat_cache()
-        pan_entries._touch_scan_index(ids)
+        pan.clear_dir_cache(aid)
+        f._clear_stat_cache(aid)
+        _touch_scan_entries(ids, aid)
+        _touch_scan_cids([target], aid)
     return {"ok": True, "count": len(ids)}
 
 
@@ -208,12 +269,18 @@ async def revert_recyclebin(body: dict, _=Depends(require_user)):
 
 def _revert_recyclebin_sync(body: dict):
     f = _f()
+    aid = pan_mgr.resolve_account_id(None)
     client = f._client()
     ids = f._ids(body, max_items=100)
     try:
         f._call_chunked("还原文件", client.recyclebin_revert, ids)
     finally:
-        pan.clear_dir_cache()
-        f._clear_stat_cache()
-        pan_entries._touch_scan_index(ids)
+        pan.clear_dir_cache(aid)
+        f._clear_stat_cache(aid)
+        # 回收站还原的 ids 为 rid，无法从 scan_entries 反查，直接标脏当前工作区扫描索引
+        try:
+            from ..worker import scan_index
+            scan_index.mark_all_dirty(account_id=aid)
+        except Exception:
+            pass
     return {"ok": True, "count": len(ids)}

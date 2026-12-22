@@ -1,4 +1,5 @@
-.openlist-card-head {
+.media-page .openlist-card-head,
+.settings-page .openlist-card-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -7,25 +8,29 @@
   margin-bottom: 12px;
 }
 
-.openlist-head-left {
+.media-page .openlist-head-left,
+.settings-page .openlist-head-left {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
 }
 
-.openlist-head-right {
+.media-page .openlist-head-right,
+.settings-page .openlist-head-right {
   display: flex;
   align-items: center;
   gap: 8px;
 }
 
-.openlist-meta-time {
+.media-page .openlist-meta-time,
+.settings-page .openlist-meta-time {
   font-size: 12px;
   color: var(--text-muted);
 }
 
-.openlist-cred-row {
+.media-page .openlist-cred-row,
+.settings-page .openlist-cred-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -34,13 +39,15 @@
   width: 100%;
 }
 
-.openlist-cred-actions {
+.media-page .openlist-cred-actions,
+.settings-page .openlist-cred-actions {
   display: flex;
   align-items: center;
   gap: 6px;
 }
 
-.openlist-mount-row {
+.media-page .openlist-mount-row,
+.settings-page .openlist-mount-row {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -48,19 +55,31 @@
   width: 100%;
 }
 
-.openlist-mount-select {
+.media-page .openlist-mount-select,
+.settings-page .openlist-mount-select {
   min-width: 240px;
   flex: 1 1 240px;
 }
 
-.openlist-preview-box {
+.media-page .openlist-preview-box,
+.settings-page .openlist-preview-box {
   width: 100%;
   margin-top: 8px;
   word-break: break-all;
 }
 
-.openlist-unit {
+.media-page .openlist-unit,
+.settings-page .openlist-unit {
   margin-left: 8px;
   font-size: 12px;
   color: var(--text-muted);
+}
+
+.media-page .openlist-issue-list,
+.settings-page .openlist-issue-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
 }

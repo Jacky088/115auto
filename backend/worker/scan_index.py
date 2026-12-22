@@ -35,7 +35,7 @@ MAX_ENTRIES_PER_DIR = 5000    # 单目录最多索引条数（超出标记 dirty
 SCOPE_CONFIRM_DIRS = 20000    # 预估目录数超过此值：先弹确认（分批扫描）
 SCOPE_REJECT_DIRS = 100000    # 预估目录数超过此值：直接拒绝全盘扫描
 SCOPE_REQUESTS_PER_ROUND = 480  # 每轮约可发起的请求数（480 秒预算、约 1 秒/请求）
-_SKIP_DIR_NAMES = {"@eadir", ".ds_store", "__macosx", "_待清理旧版"}
+_SKIP_DIR_NAMES = {"@eadir", ".ds_store", "__macosx", "_待清理旧版", "_待清理重复", "bdmv", "certificate", "video_ts"}
 _JOB_KEEP = 30
 
 
@@ -47,8 +47,10 @@ class ScanContext:
     """一次扫描的进度、预算与取消信号（跨线程使用，全部经锁保护）。"""
 
     def __init__(self, kind: str, max_requests: int = DEFAULT_MAX_REQUESTS,
-                 max_seconds: float = DEFAULT_MAX_SECONDS, max_dirs: int = DEFAULT_MAX_DIRS):
+                 max_seconds: float = DEFAULT_MAX_SECONDS, max_dirs: int = DEFAULT_MAX_DIRS,
+                 account_id: int | None = None):
         self.kind = kind
+        self.account_id = _owner_key(account_id)
         self.max_requests = max(1, int(max_requests))
         self.max_seconds = max(5.0, float(max_seconds))
         self.max_dirs = max(1, int(max_dirs))
@@ -84,19 +86,19 @@ class ScanContext:
     # ---- 预算 ----
     def can_continue(self) -> bool:
         self.check()
-        if transfer_gate.is_exclusive_busy():
+        if transfer_gate.is_exclusive_busy(account_id=self.account_id):
             # 写任务优先：扫描在目录间让路，写任务结束后自动继续
             self.set_phase("waiting", "有整理/转存写任务在执行，扫描暂停让路……")
             for _ in range(240):
                 self.check()
-                if not transfer_gate.is_exclusive_busy():
+                if not transfer_gate.is_exclusive_busy(account_id=self.account_id):
                     break
                 time.sleep(0.5)
             else:
                 self.truncated = True
                 return False
             self.set_phase("scanning", "已恢复扫描")
-        if client.risk_cooldown_remaining() > 0:
+        if client.risk_cooldown_remaining(account_id=self.account_id) > 0:
             self.truncated = True
             return False
         with self._lock:
@@ -112,7 +114,7 @@ class ScanContext:
         with self._lock:
             now = time.monotonic()
             wait = 0.0
-            gap = SCAN_MIN_INTERVAL * min(4, max(1, int(client.pace_factor())))
+            gap = SCAN_MIN_INTERVAL * min(4, max(1, int(client.pace_factor(account_id=self.account_id))))
             if self._last_request_at > 0:
                 wait = self._last_request_at + gap - now
             self._last_request_at = now + max(0.0, wait)
@@ -176,17 +178,14 @@ _ACTIVE_JOB_IDS: dict[int, str] = {}
 
 
 def _owner_key(account_id: int | None) -> int:
-    """未显式传入账号时归属默认工作区（账号 1），兼容旧调用与单账号场景。"""
-    try:
-        return int(account_id) if account_id else 1
-    except (TypeError, ValueError):
-        return 1
+    """未显式传入账号时优先从当前工作区上下文解析，否则归属默认工作区（账号 1）。"""
+    return _pan_mgr.resolve_account_id(account_id)
 
 
 def start_job(kind: str, runner, account_id: int | None = None) -> dict:
     """启动一个后台扫描任务。runner 为 async callable(ctx) -> dict。"""
     owner = _owner_key(account_id)
-    cd = client.risk_cooldown_remaining()
+    cd = client.risk_cooldown_remaining(account_id=owner)
     if cd > 0:
         return {"ok": False, "msg": f"115 风控冷却中，请 {cd} 秒后再试"}
     if transfer_gate.is_exclusive_busy(account_id=owner):
@@ -204,7 +203,7 @@ def start_job(kind: str, runner, account_id: int | None = None) -> dict:
             return {"ok": False, "msg": f"已有「{kind_label}」扫描任务正在执行，"
                                          f"请等待结束或先取消"}
         job_id = uuid.uuid4().hex[:12]
-        ctx = ScanContext(kind)
+        ctx = ScanContext(kind, account_id=owner)
         _JOBS[job_id] = {
             "job_id": job_id,
             "kind": kind,
@@ -226,6 +225,36 @@ def start_job(kind: str, runner, account_id: int | None = None) -> dict:
     else:
         _JOBS[job_id]["task"] = loop.create_task(_run_job(job_id, runner, ctx))
     return {"ok": True, "job_id": job_id, "kind": kind}
+
+
+def has_running_job(account_id: int) -> bool:
+    """检查指定工作区是否存在正在运行的目录扫描任务。"""
+    aid = int(account_id)
+    with _JOBS_LOCK:
+        jid = _ACTIVE_JOB_IDS.get(aid, "")
+        cur = _JOBS.get(jid)
+        return bool(cur and cur.get("state") == "running")
+
+
+def cancel_account_jobs(account_id: int, reason: str = "工作区已停止") -> int:
+    """取消指定工作区全部运行中的扫描任务，返回取消数量。"""
+    aid = int(account_id)
+    cancelled = 0
+    with _JOBS_LOCK:
+        for job in _JOBS.values():
+            if int(job.get("account_id", 1)) == aid and job.get("state") == "running":
+                job["ctx"].cancel(reason)
+                cancelled += 1
+    return cancelled
+
+
+def clear_account_jobs(account_id: int) -> None:
+    """移除已删除工作区的扫描任务注册记录。"""
+    aid = int(account_id)
+    with _JOBS_LOCK:
+        _ACTIVE_JOB_IDS.pop(aid, None)
+        for jid in [k for k, v in _JOBS.items() if int(v.get("account_id", 1)) == aid]:
+            _JOBS.pop(jid, None)
 
 
 def _prune_jobs_locked() -> None:
@@ -254,7 +283,8 @@ def _finish_job(job_id: str, state: str, result: dict | None, error: str = "") -
 async def _run_job(job_id: str, runner, ctx: ScanContext) -> None:
     try:
         ctx.set_phase("scanning", "正在扫描 115 目录")
-        result = await runner(ctx)
+        with _pan_mgr.account_scope(ctx.account_id):
+            result = await runner(ctx)
         if not isinstance(result, dict):
             result = {"ok": True, "data": result}
         if ctx.truncated and result.get("ok", True):
@@ -263,22 +293,25 @@ async def _run_job(job_id: str, runner, ctx: ScanContext) -> None:
                 "msg", "本轮扫描达到预算上限，已返回部分结果；点击「继续扫描」可基于索引快速续跑")
         _finish_job(job_id, "done" if result.get("ok", True) else "failed", result)
     except ScanCancelled as e:
-        logstream.info("scan", f"扫描任务 {job_id} 已取消：{e}")
+        with _pan_mgr.account_scope(ctx.account_id):
+            logstream.info("scan", f"扫描任务 {job_id} 已取消：{e}")
         _finish_job(job_id, "cancelled",
                     {"ok": False, "cancelled": True, "msg": str(e) or "扫描已取消"})
     except Exception as e:
-        logstream.warn("scan", f"扫描任务 {job_id} 失败：{e}")
+        with _pan_mgr.account_scope(ctx.account_id):
+            logstream.warn("scan", f"扫描任务 {job_id} 失败：{e}")
         _finish_job(job_id, "failed", {"ok": False, "msg": f"扫描失败：{str(e)[:300]}"},
                     error=str(e)[:500])
 
 
 def _run_job_sync(job_id: str, runner, ctx: ScanContext) -> None:
     try:
-        coro = runner(ctx)
-        if asyncio.iscoroutine(coro):
-            result = asyncio.run(coro)
-        else:
-            result = coro
+        with _pan_mgr.account_scope(ctx.account_id):
+            coro = runner(ctx)
+            if asyncio.iscoroutine(coro):
+                result = asyncio.run(coro)
+            else:
+                result = coro
         if ctx.truncated and isinstance(result, dict) and result.get("ok", True):
             result["truncated"] = True
         _finish_job(job_id, "done" if isinstance(result, dict) and result.get("ok", True)
@@ -477,7 +510,23 @@ def list_dir_cached(cid: int, path: str, ctx: ScanContext | None = None,
     return entries
 
 
-def mark_dirty_for_file_ids(file_ids: list[str], account_id: int | None = None) -> None:
+def mark_dirty_for_cids(cids: list[int], account_id: int | None = None) -> None:
+    """直接将指定目录 CID 列表标记为脏（mkdir / move 目标 / copy 目标等场景调用）。"""
+    aid = _pan_mgr.resolve_account_id(account_id)
+    uniq = sorted({int(c) for c in cids if c is not None and int(c) >= 0})
+    if not uniq:
+        return
+    for i in range(0, len(uniq), 500):
+        chunk = uniq[i:i + 500]
+        db.execute(
+            "UPDATE scan_dirs SET dirty=1 WHERE account_id=? AND cid IN ("
+            + ",".join("?" for _ in chunk) + ")",
+            (aid, *chunk),
+        )
+
+
+def mark_dirty_for_file_ids(file_ids: list[str], account_id: int | None = None,
+                            include_subtree: bool = False) -> None:
     """把指定文件所在的目录标脏（写操作后调用），下次预览重扫该目录。"""
     aid = _pan_mgr.resolve_account_id(account_id)
     ids = [str(x) for x in file_ids if x]
@@ -490,6 +539,26 @@ def mark_dirty_for_file_ids(file_ids: list[str], account_id: int | None = None) 
             "SELECT DISTINCT cid FROM scan_entries WHERE account_id=? AND file_id IN ("
             + ",".join("?" for _ in chunk) + ")", (aid, *chunk))
         cids.update(int(r["cid"]) for r in rows)
+    if include_subtree:
+        numeric_ids = [int(x) for x in ids if x.isdigit()]
+        cids.update(numeric_ids)
+        # 若被改名/删除/移动的条目本身在 scan_dirs 中有缓存路径，把其全部子目录前缀一并标脏
+        if numeric_ids:
+            for i in range(0, len(numeric_ids), 200):
+                chunk = numeric_ids[i:i + 200]
+                dir_rows = db.query(
+                    "SELECT path FROM scan_dirs WHERE account_id=? AND cid IN ("
+                    + ",".join("?" for _ in chunk) + ")",
+                    (aid, *chunk),
+                )
+                for dr in dir_rows:
+                    p = str(dr["path"] or "").rstrip("/")
+                    if p and p != "/":
+                        escaped = p.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                        db.execute(
+                            "UPDATE scan_dirs SET dirty=1 WHERE account_id=? AND path LIKE ? ESCAPE '\\'",
+                            (aid, f"{escaped}/%"),
+                        )
     if cids:
         db.execute("UPDATE scan_dirs SET dirty=1 WHERE account_id=? AND cid IN ("
                    + ",".join("?" for _ in cids) + ")", (aid, *cids))
@@ -542,12 +611,14 @@ def estimate_scope(paths: list[str]) -> dict:
     dirs = 0
     entries = 0
     for r in roots:
-        row = db.query("SELECT COUNT(*) c FROM scan_dirs WHERE account_id=? AND (path=? OR path LIKE ?)",
-                       (aid, r, r + "/%"), one=True)
+        esc = str(r).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        row = db.query(
+            "SELECT COUNT(*) c FROM scan_dirs WHERE account_id=? AND (path=? OR path LIKE ? ESCAPE '\\')",
+            (aid, r, esc + "/%"), one=True)
         dirs += int(row["c"] or 0)
         row2 = db.query(
             "SELECT COUNT(*) c FROM scan_entries WHERE account_id=? AND is_dir=0 AND gone_at IS NULL "
-            "AND (path=? OR path LIKE ?)", (aid, r, r + "/%"), one=True)
+            "AND (path=? OR path LIKE ? ESCAPE '\\')", (aid, r, esc + "/%"), one=True)
         entries += int(row2["c"] or 0)
     requests = dirs + (math.ceil(entries / 1150) if entries else 0)
     rounds = max(1, math.ceil(requests / SCOPE_REQUESTS_PER_ROUND)) if requests else 0

@@ -1,5 +1,6 @@
 """通知推送模块：TG 异步推送队列、多渠道通知（TG/Bark/PushPlus/ntfy）与转存/空间告警。"""
 import asyncio
+import contextvars
 import queue
 import threading
 import time
@@ -268,7 +269,10 @@ def _notify_pushplus(message: str) -> bool:
         payload["topic"] = topic
     try:
         resp = _jobs().httpx.post("https://www.pushplus.plus/send", json=payload, timeout=10)
-        return resp.status_code == 200
+        if resp.status_code != 200:
+            return False
+        data = resp.json()
+        return isinstance(data, dict) and data.get("code") == 200
     except Exception:
         return False
 
@@ -336,8 +340,10 @@ def notify_detail(message: str) -> dict[str, bool]:
         with lock:
             out[ch] = ok
 
-    threads = [threading.Thread(target=_run, args=(ch, fn), daemon=True)
-               for ch, fn in CHANNEL_FNS.items()]
+    threads = [
+        threading.Thread(target=contextvars.copy_context().run, args=(_run, ch, fn), daemon=True)
+        for ch, fn in CHANNEL_FNS.items()
+    ]
     for t in threads:
         t.start()
     deadline = time.time() + 20
@@ -432,21 +438,23 @@ def _fmt_size(size: int) -> str:
 
 def notify_failure(kind: str, title: str, category: str, source: str, reason: str,
                    retry_info: str = ""):
-    """转存/云下载失败通知（含具体原因）。失败静默，不影响主流程。"""
+    """转存/云下载失败通知（简洁格式）。失败静默，不影响主流程。"""
     try:
         if not db.get_setting("notify_transfer_success", True):
             return
         title = classifier.headline(title) or title
-        lines = ["❌ 云下载失败" if kind == "offline" else "❌ 转存失败", ""]
-        lines.append("📺 " + (title or "未命名")[:80])
-        if category:
-            lines.append("🏷 分类：" + category)
+        head = "❌ 云下载失败" if kind == "offline" else "❌ 转存失败"
+        name_line = (title or "未命名")[:80]
         if source:
-            lines.append("📡 来源：@" + source.lstrip("@"))
+            name_line += f" · @{source.lstrip('@')}"
+        lines = [head, name_line]
+        if category:
+            lines.append(f"分类：{category}")
         if reason:
-            lines.append("❓ 原因：" + reason[:200])
+            lines.append(f"原因：{reason[:200]}")
         if retry_info:
-            lines.append(retry_info)
+            cleaned = str(retry_info).lstrip("💡 ").strip()
+            lines.append(f"处理：{cleaned}")
         _jobs().notify("\n".join(lines))
     except Exception:
         pass
@@ -462,32 +470,39 @@ def notify_transfer(title: str, category: str, source: str, target: str,
         if not db.get_setting("notify_transfer_success", True):
             return
         title = classifier.headline(title) or title
-        head = {"offline": "☁️ 云下载任务已添加", "offline_done": "✅ 云下载任务完成"}.get(kind, "✅ 转存成功")
+        head = {"offline": "☁️ 云下载已提交", "offline_done": "✅ 云下载完成"}.get(kind, "✅ 转存成功")
         big = bool(size and size >= BIG_TRANSFER_SIZE)
         if big:  # 超大资源：标题加红块前缀，一眼可见
             head = "🟥 " + head + "｜超大资源 🟥"
-        lines = [head, ""]
-        lines.append("📺 " + (title or "未命名")[:80])
-        if category:
-            lines.append("🏷 分类：" + category)
         ep = extract_episode(title)
-        if ep:
-            lines.append("🎬 集数：" + ep)
-        if source:
-            lines.append("📡 来源：@" + source.lstrip("@"))
-        if target:
-            lines.append("📂 目标：" + target)
-        if kind == "offline":
-            lines.append("① 已提交 115 云下载，完成后将发第②条通知")
-        elif kind == "offline_done":
-            lines.append("② 文件已落盘至目标目录")
+        item_line = (title or "未命名")[:80]
+        if ep and ep.lower() not in item_line.lower():
+            import re
+            if not re.search(r"(?:s\d+\s*e\d+|(?<![a-z])ep?\s*\d+|第\s*\d+\s*[集期])", item_line, re.I):
+                item_line += f" {ep}"
+        meta = []
         if size:
-            if big:
-                lines.append("🚨 本次占用：" + _fmt_size(size) + "（≥ 1 TB，请留意 115 空间）")
-            else:
-                lines.append("💾 大小：" + _fmt_size(size))
+            meta.append(_fmt_size(size))
         if file_count:
-            lines.append("🗃 文件数：" + str(file_count))
+            meta.append(f"{file_count} 个文件")
+        if meta:
+            item_line += " · " + "，".join(meta)
+        lines = [head, item_line]
+        ctx_parts = []
+        if category:
+            ctx_parts.append(f"分类：{category}")
+        if source:
+            ctx_parts.append("@" + source.lstrip("@"))
+        if ctx_parts:
+            lines.append(" · ".join(ctx_parts))
+        if kind == "offline":
+            lines.append(f"① 云下载已提交 → {target}" if target else "① 云下载已提交")
+        elif kind == "offline_done":
+            lines.append(f"② 已落盘：{target}" if target else "② 已落盘至目标目录")
+        elif target:
+            lines.append(f"目标：{target}")
+        if big:
+            lines.append(f"🚨 占用 {_fmt_size(size)}（≥ 1 TB，请留意空间）")
         _jobs().notify("\n".join(lines))
     except Exception:
         pass  # 通知失败不影响转存
@@ -508,34 +523,35 @@ def check_space_alert(trigger: str = "", account_id: int | None = None):
         acc = db.get_account(aid)
         with pan_mgr.account_scope(aid):
             sp = pan.space_info()
-        total = int(sp.get("total") or 0)
-        use = int(sp.get("use") or 0)
-        if total <= 0:
-            return
-        ratio = use * 100.0 / total
-        level = 95 if ratio >= 95 else 90 if ratio >= 90 else 0
-        prev = int(db.get_account_setting(aid, "space_alert_level", 0) or 0)
-        if level == 0:
-            if prev:
-                db.set_account_setting(aid, "space_alert_level", 0)
-            return
-        if level < prev:  # 空间略有回落（如 95% → 92%）：静默降档，便于再次跨档提醒
+            total = int(sp.get("total") or 0)
+            use = int(sp.get("use") or 0)
+            if total <= 0:
+                return
+            ratio = use * 100.0 / total
+            level = 95 if ratio >= 95 else 90 if ratio >= 90 else 0
+            prev = int(db.get_account_setting(aid, "space_alert_level", 0) or 0)
+            if level == 0:
+                if prev:
+                    db.set_account_setting(aid, "space_alert_level", 0)
+                return
+            if level < prev:  # 空间略有回落（如 95% → 92%）：静默降档，便于再次跨档提醒
+                db.set_account_setting(aid, "space_alert_level", level)
+                return
+            last = float(db.get_account_setting(aid, "space_alert_at", 0) or 0)
+            if level <= prev and time.time() - last < 86400:
+                return  # 同档位 24 小时内只提醒一次
+            remain = max(total - use, 0)
+            acc_label = f"（工作区：{acc['name']}）" if (acc and len(db.list_accounts(enabled_only=False)) > 1) else ""
+            _jobs().notify(
+                f"🟥 115 空间告急（{ratio:.1f}%）{acc_label}\n"
+                f"已用 {_fmt_size(use)} / {_fmt_size(total)} · 剩余 {_fmt_size(remain)}\n"
+                + (f"触发：{trigger}\n" if trigger else "")
+                + "请及时清理，降至 90% 以下自动解除"
+            )
             db.set_account_setting(aid, "space_alert_level", level)
-            return
-        last = float(db.get_account_setting(aid, "space_alert_at", 0) or 0)
-        if level <= prev and time.time() - last < 86400:
-            return  # 同档位 24 小时内只提醒一次
-        remain = max(total - use, 0)
-        acc_label = f"（工作区：{acc['name']}）" if (acc and len(db.list_accounts(enabled_only=False)) > 1) else ""
-        _jobs().notify(f"🟥🟥 115 空间告急！{acc_label} 🟥🟥\n\n"
-               f"📊 已用：{_fmt_size(use)} / {_fmt_size(total)}（{ratio:.1f}%）\n"
-               f"📉 剩余：{_fmt_size(remain)}\n"
-               + (f"📌 触发：{trigger}\n" if trigger else "") +
-               "\n⚠️ 空间接近上限，后续转存/云下载可能失败。请到 115 网盘或网页「网盘文件」清理，也可在「系统设置」调低每日上限。\n"
-               "空间降至 90% 以下后自动解除。")
-        db.set_account_setting(aid, "space_alert_level", level)
-        db.set_account_setting(aid, "space_alert_at", time.time())
-        logstream.warn("system",
-                       f"115 空间告急{acc_label}：已用 {ratio:.1f}%（{_fmt_size(use)} / {_fmt_size(total)}）")
+            db.set_account_setting(aid, "space_alert_at", time.time())
+            logstream.warn("system",
+                           f"115 空间告急{acc_label}：已用 {ratio:.1f}%（{_fmt_size(use)} / {_fmt_size(total)}）",
+                           account_id=aid)
     except Exception as e:
         logstream.warn("system", f"空间告急检查失败: {e}")

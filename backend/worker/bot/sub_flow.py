@@ -76,7 +76,7 @@ def _handle_sub(args: list[str]) -> str:
         for row in matched:
             db.execute("DELETE FROM subscriptions WHERE id=?", (row["id"],))
         if matched:
-            _sub.invalidate_cache()
+            _sub.invalidate_cache(aid)
             shown = "、".join(f"「{r['keyword']}」" for r in matched[:3])
             if len(matched) > 3:
                 reply = f"🗑 已删除 {len(matched)} 条订阅：{shown} 等"
@@ -126,6 +126,8 @@ def _sub_add(name: str, note: str, aliases: list | None = None,
         return "片名不能为空"
     if len(name) > _sub.MAX_KEYWORD_LEN:
         return f"片名过长（最多 {_sub.MAX_KEYWORD_LEN} 字符）"
+    if not _sub.normalize(name):
+        return "片名需包含有效文字或数字"
     al = [a for a in (str(x or "").strip() for x in (aliases or []))
           if a and len(a) <= _sub.MAX_KEYWORD_LEN][:_sub.MAX_ALIASES]
     kn = _sub.normalize(name)
@@ -133,12 +135,16 @@ def _sub_add(name: str, note: str, aliases: list | None = None,
     conflict = _sub.find_conflict(name, al, account_id=aid)
     if conflict:
         return f"订阅「{name}」已存在（与「{conflict['keyword']}」重复）"
-    db.execute(
-        "INSERT INTO subscriptions(account_id,keyword,note,aliases,tmdb_id,kind,created_at)"
-        " VALUES(?,?,?,?,?,?,?)",
-        (aid, name, note, json.dumps(al, ensure_ascii=False), tmdb_id,
-         kind if kind in ("tv", "movie") else "", time.time()))
-    _sub.invalidate_cache()
+    import sqlite3
+    try:
+        db.execute(
+            "INSERT INTO subscriptions(account_id,keyword,note,aliases,tmdb_id,kind,created_at)"
+            " VALUES(?,?,?,?,?,?,?)",
+            (aid, name, note, json.dumps(al, ensure_ascii=False), tmdb_id,
+             kind if kind in ("tv", "movie") else "", time.time()))
+    except sqlite3.IntegrityError:
+        return f"订阅「{name}」已存在"
+    _sub.invalidate_cache(aid)
     logstream.info("subscribe", f"已通过 TG Bot 搜索订阅: {name}（{note}，别名 {len(al)} 个）")
     return (f"✅ 已订阅「{name}」\n"
             "命中该剧的频道消息后会记录追更进度并推送通知；"
@@ -149,11 +155,14 @@ async def sub_search_flow(client: httpx.AsyncClient, token: str,
                           chat_id: str, query: str) -> None:
     """/sub <片名>：搜索 TMDB → 相册发海报（带编号说明）→ 编号按钮点选订阅。"""
     from ...api.manage import _tmdb_get, _tmdb_item
+    from ...pan115 import manager as pan_mgr
+    aid = pan_mgr.default_account_id()
     api_key = str(db.get_setting("tmdb_api_key", "") or "").strip()
     if not api_key:
         await _bot_send_text(client, token, chat_id,
                              "请先在网页「订阅追剧」页填写并保存 TMDB API Key，再使用搜索订阅")
         return
+    lang = str(db.get_setting("tmdb_language", "zh-CN") or "zh-CN").strip() or "zh-CN"
     cands = []
     for k in ("tv", "movie"):
         try:
@@ -161,7 +170,7 @@ async def sub_search_flow(client: httpx.AsyncClient, token: str,
             # 否则慢代理下既会卡死事件循环，也会挤占默认池拖累 TG 轮询
             resp = await run_ext_thread(
                 _tmdb_get, f"/search/{k}",
-                {"api_key": api_key, "query": query, "language": "zh-CN"})
+                {"api_key": api_key, "query": query, "language": lang})
             if resp.status_code == 200:
                 cands += [x for x in (_tmdb_item(it, k)
                                       for it in (resp.json().get("results") or [])) if x]
@@ -171,19 +180,29 @@ async def sub_search_flow(client: httpx.AsyncClient, token: str,
             logstream.warn("system", f"TG /sub 搜索 /search/{k} 失败: {logstream.exc(e)}")
             continue
     cands.sort(key=lambda x: -x["popularity"])
-    cands = [c for c in cands if c["poster_path"]][:6]
+    cands = cands[:6]
     if not cands:
         await _bot_send_text(client, token, chat_id,
                              f"未找到与「{query}」相关的影视，请换个名称重试")
         return
 
+    # 清理过期搜索缓存，避免内存持续增长
+    now_ts = time.time()
+    for ck in list(_SUB_SEARCH_CACHE.keys()):
+        ent = _SUB_SEARCH_CACHE.get(ck)
+        if not ent or now_ts - ent[0] > _SUB_SEARCH_TTL:
+            _SUB_SEARCH_CACHE.pop(ck, None)
+
     proxy = _tg_proxy()
     media, files, kept = [], {}, []  # files 必须是 dict（httpx multipart 字段名 → 内容）
     for it in cands:
+        p = str(it.get("poster_path") or "")
+        if not re.fullmatch(r"/[A-Za-z0-9._-]+(\.jpg|\.png|\.jpeg|\.webp)", p):
+            continue
         try:  # 海报经代理下载后以上传方式发给 TG（服务端通常也连不上 image.tmdb.org）
             resp = await run_ext_thread(
-                lambda p=it["poster_path"]: httpx.get(
-                    f"https://image.tmdb.org/t/p/w200{p}", proxy=proxy, timeout=15))
+                lambda path=p: httpx.get(
+                    f"https://image.tmdb.org/t/p/w200{path}", proxy=proxy, timeout=15))
             if resp.status_code != 200 or not resp.content:
                 continue
             img = resp.content
@@ -195,25 +214,31 @@ async def sub_search_flow(client: httpx.AsyncClient, token: str,
             cap += f" · {it['year']} 开播"
         if it["rating"]:
             cap += f" · ⭐{it['rating']}"
+        cap = cap[:900]
         files[f"f{i}"] = ("poster.jpg", img, "image/jpeg")
         media.append({"type": "photo", "media": f"attach://f{i}", "caption": cap})
         kept.append(it)
-    if not kept:
-        await _bot_send_text(client, token, chat_id, "海报获取失败，请检查网络/代理设置后重试")
-        return
-    _SUB_SEARCH_CACHE[str(chat_id)] = (time.time(), kept)
 
-    try:  # 相册消息：一次发齐全部海报
-        mg_resp = await client.post(
-            f"https://api.telegram.org/bot{token}/sendMediaGroup",
-            data={"chat_id": chat_id, "media": json.dumps(media, ensure_ascii=False)},
-            files=files, timeout=60)
-        if mg_resp.status_code != 200 or not mg_resp.json().get("ok", True):
-            raise RuntimeError(f"sendMediaGroup HTTP {mg_resp.status_code}")
-    except Exception:  # 相册失败退化为纯文本列表，按钮选择不受影响
+    # 若海报拉取全部失败，降级为纯文本列表，确保按钮点选订阅仍可用
+    if not kept:
+        kept = cands
         lines = [f"{_SUB_NUMS[i]} {it['name']}（{'电视剧' if it['kind'] == 'tv' else '电影'}"
                  f"{('·' + it['year']) if it['year'] else ''}）" for i, it in enumerate(kept)]
-        await _bot_send_text(client, token, chat_id, "搜索结果：\n" + "\n".join(lines))
+        await _bot_send_text(client, token, chat_id, "搜索结果（海报暂不可用）：\n" + "\n".join(lines))
+    else:
+        try:  # 相册消息：一次发齐全部海报
+            mg_resp = await client.post(
+                f"https://api.telegram.org/bot{token}/sendMediaGroup",
+                data={"chat_id": chat_id, "media": json.dumps(media, ensure_ascii=False)},
+                files=files, timeout=60)
+            if mg_resp.status_code != 200 or not mg_resp.json().get("ok", True):
+                raise RuntimeError(f"sendMediaGroup HTTP {mg_resp.status_code}")
+        except Exception:  # 相册失败退化为纯文本列表，按钮选择不受影响
+            lines = [f"{_SUB_NUMS[i]} {it['name']}（{'电视剧' if it['kind'] == 'tv' else '电影'}"
+                     f"{('·' + it['year']) if it['year'] else ''}）" for i, it in enumerate(kept)]
+            await _bot_send_text(client, token, chat_id, "搜索结果：\n" + "\n".join(lines))
+
+    _SUB_SEARCH_CACHE[str(chat_id)] = (time.time(), kept, aid)
 
     kb = {"inline_keyboard": [
         [{"text": f"{_SUB_NUMS[i]} {kept[i]['name'][:24]}", "callback_data": f"subpick:{i}"}]
@@ -238,7 +263,15 @@ def _backfill_candidates(arg: str) -> tuple[str, dict | None]:
     ep_hint = 0
     tokens = arg.rsplit(" ", 1)
     if len(tokens) == 2 and tokens[1].isdigit():
-        arg, ep_hint = tokens[0].strip(), int(tokens[1])
+        cand_ep = int(tokens[1])
+        # 仅当末尾数字处于合理集数范围且未把整个词拆空时视为集数提示（如「沙丘 2」可优先查完整标题）
+        if 2 <= cand_ep <= 999:
+            full_hit = db.query(
+                "SELECT 1 FROM transfers WHERE account_id=? AND status IN ('success','failed')"
+                " AND kind='share' AND message_id>0 AND title LIKE ? ESCAPE '\\' LIMIT 1",
+                (aid, f"%{_like_escape(arg)}%"), one=True)
+            if not full_hit:
+                arg, ep_hint = tokens[0].strip(), cand_ep
     if arg:
         rows = db.query(
             "SELECT id, title FROM transfers WHERE account_id=? AND status IN ('success','failed')"
@@ -277,46 +310,52 @@ def _backfill_candidates(arg: str) -> tuple[str, dict | None]:
 
 def _backfill_confirm(tid: int, ep_hint: int = 0) -> tuple[str, dict | None]:
     """bfpick 回调：回显补全摘要 + 确认按钮。ep_hint 为 /backfill 手动指定的集数。"""
-    row = db.query("SELECT id, title, channel, message_id, status, kind FROM transfers WHERE id=?",
-                   (tid,), one=True)
-    if not row or row["status"] not in ("success", "failed") or row["kind"] != "share" or not row["message_id"]:
-        return "该记录不可作为补全锚点（需为已转存的分享，含已失效的）", None
     from ...pan115 import manager as pan_mgr
     aid = pan_mgr.default_account_id()
+    row = db.query(
+        "SELECT id, title, channel, message_id, status, kind FROM transfers WHERE id=? AND account_id=?",
+        (tid, aid), one=True)
+    if not row or row["status"] not in ("success", "failed") or row["kind"] != "share" or not row["message_id"]:
+        return "该记录不可作为补全锚点（需为当前默认工作区已转存的分享，含已失效的）", None
     ch = db.query("SELECT type FROM channels WHERE account_id=? AND name=? COLLATE NOCASE",
                   (aid, row["channel"]), one=True)
     if ch and ch["type"] == "userbot":
         return "该频道为 Userbot 接入，暂不支持向前补全（仅网页轮询频道可翻页查找）", None
-    from ...tg.episode_backfill import base_title, parse_episode
+    from ...tg.episode_backfill import _page_budget, base_title, parse_episode
     base = base_title(row["title"] or "")
     season, ep = parse_episode(row["title"] or "")
-    if ep is None and ep_hint > 1:
-        season, ep = None, ep_hint  # 手动指定集数兜底
+    if 1 < ep_hint <= 999:
+        ep = ep_hint  # 用户显式传入集数时优先采用
     if ep is None or ep <= 1:
         return ("该记录标题未识别出集数（需 S01E52 / 第52集 等格式）。\n"
                 "请改用 /backfill <剧名关键词> <当前集数> 发起，"
                 "或在网页「记录查询」页发起并手动填写"), None
+    budget = _page_budget(ep)
     kb = {"inline_keyboard": [[{"text": "✅ 确认补全", "callback_data": f"bfgo:{tid}:{ep}"}]]}
     rng = (f"S{season:02d} " if season is not None else "") + f"E01~E{ep - 1:02d}"
     return (f"向前补全：《{base}》\n"
             f"频道：@{row['channel']}（仅网页轮询频道支持补全）\n"
             f"当前已存：E{ep:02d}\n"
-            f"将向前查找：{rng}（最多翻 50 页历史）\n"
+            f"将向前查找：{rng}（最多翻 {budget} 页历史）\n"
             f"将优先消耗每日额度，完成后推送汇总。"), kb
 
 
 async def _backfill_execute(tid: int, ep_hint: int = 0) -> str:
     """bfgo 回调：执行向前补全请求（与网页 API 共用同一执行器）。"""
+    from ...pan115 import manager as pan_mgr
     from ...tg.episode_backfill import submit_backfill
-    row = db.query("SELECT id, title, channel, message_id, category, target_dir FROM transfers WHERE id=?",
-                   (tid,), one=True)
-    if not row:
-        return "该记录已不存在"
+    aid = pan_mgr.default_account_id()
+    row = db.query(
+        "SELECT id, title, channel, message_id, status, kind, category, target_dir FROM transfers WHERE id=? AND account_id=?",
+        (tid, aid), one=True)
+    if not row or row["status"] not in ("success", "failed") or row["kind"] != "share" or not row["message_id"]:
+        return "该记录已不存在或不可作为补全锚点"
     try:
         summary = await submit_backfill(row["channel"], row["message_id"], row["title"] or "",
-                                        ep=ep_hint or None,
+                                        ep=ep_hint if 1 < ep_hint <= 999 else None,
                                         anchor_category=row["category"] or "",
-                                        anchor_target=row["target_dir"] or "")
+                                        anchor_target=row["target_dir"] or "",
+                                        account_id=aid)
     except ValueError as e:
         return f"❌ 无法发起补全：{e}"
     logstream.info("system", f"用户（TG）发起向前补全：《{summary['base']}》{summary['episodes']}，"
@@ -325,29 +364,46 @@ async def _backfill_execute(tid: int, ep_hint: int = 0) -> str:
 
 
 async def _handle_subpick(client: httpx.AsyncClient, token: str,
-                          chat_id: str, data: str) -> None:
-    """处理 subpick 按钮回调：完成订阅/取消，回复新消息（不动搜索结果）。"""
+                          chat_id: str, data: str, message_id: int = 0) -> None:
+    """处理 subpick 按钮回调：完成订阅/取消，并原位移除按钮防连点。"""
     idx = data.split(":", 1)[1].strip() if ":" in data else "x"
     entry = _SUB_SEARCH_CACHE.get(str(chat_id))
+    cached_aid = None
     if not entry or time.time() - entry[0] > _SUB_SEARCH_TTL:
         cands = []  # 过期按钮不再指向新的缓存，避免订错片
     else:
         cands = entry[1]
+        if len(entry) >= 3:
+            cached_aid = entry[2]
     if idx == "x":
         reply = "已取消订阅"
     elif not cands:
         reply = "搜索选项已过期，请重新发送 /sub <片名>"
     else:
-        try:
-            it = cands[int(idx)]
-        except (ValueError, IndexError):
-            reply = "选项已过期，请重新发送 /sub <片名> 搜索"
+        from ...pan115 import manager as pan_mgr
+        if cached_aid is not None and cached_aid != pan_mgr.default_account_id():
+            reply = "默认工作区已切换，请重新发送 /sub <片名> 搜索后再订阅"
         else:
-            note = f"TMDB {'电视剧' if it['kind'] == 'tv' else '电影'}" + \
-                   (f" · {it['year']}" if it["year"] else "")
-            aliases = []
-            if it.get("original") and it["original"] != it["name"]:
-                aliases.append(it["original"])
-            reply = _sub_add(it["name"], note, aliases=aliases,
-                             tmdb_id=it.get("id"), kind=it.get("kind") or "")
+            try:
+                it = cands[int(idx)]
+            except (ValueError, IndexError):
+                reply = "选项已过期，请重新发送 /sub <片名> 搜索"
+            else:
+                note = f"TMDB {'电视剧' if it['kind'] == 'tv' else '电影'}" + \
+                       (f" · {it['year']}" if it["year"] else "")
+                aliases = []
+                if it.get("original") and it["original"] != it["name"]:
+                    aliases.append(it["original"])
+                reply = _sub_add(it["name"], note, aliases=aliases,
+                                 tmdb_id=it.get("id"), kind=it.get("kind") or "")
+    if message_id > 0:
+        try:
+            await client.post(
+                f"https://api.telegram.org/bot{token}/editMessageText",
+                json={"chat_id": str(chat_id), "message_id": int(message_id),
+                      "text": reply, "reply_markup": {"inline_keyboard": []}},
+            )
+            return
+        except Exception:
+            pass
     await _bot_send_text(client, token, chat_id, reply)

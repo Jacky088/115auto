@@ -79,6 +79,7 @@
       <el-dropdown
         v-if="accounts.length > 0"
         trigger="click"
+        @visible-change="(v) => v && $emit('account-dropdown-open')"
         @command="$emit('account-cmd', $event)"
       >
         <button class="acc-switch-btn" type="button" :title="`当前工作区：${currentAccount?.name || '默认账户'}`">
@@ -196,7 +197,7 @@ const props = defineProps({
 })
 
 const emit = defineEmits([
-  'open-menu', 'start', 'resume', 'stop', 'account-cmd',
+  'open-menu', 'start', 'resume', 'stop', 'account-cmd', 'account-dropdown-open',
   'refresh', 'install', 'toggle-theme', 'user-cmd',
 ])
 

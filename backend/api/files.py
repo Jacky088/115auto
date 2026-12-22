@@ -91,10 +91,10 @@ def _list_files_sync(
     total_count: int | None = None,
     refresh: bool = False,
 ):
-    client = _client()
     order_col = _SORT_FIELD_MAP.get((sort or "").strip().lower(), "file_name")
     asc_flag = 0 if (order or "").strip().lower() == "desc" else 1
     scope = "dir" if (search_scope or "").strip().lower() == "dir" else "all"
+    search = (search or "").strip()
 
     if not search:
         from ..pan115 import manager as _pan_mgr
@@ -104,16 +104,25 @@ def _list_files_sync(
             cached = _get_list_cache(lkey)
             if cached is not None:
                 return cached
+        client = _client()
         res = _list_files_uncached(
-            client, cid, order_col, asc_flag, file_type, page, size, fc, file_count, total_count
+            client, cid, order_col, asc_flag, file_type, page, size,
+            None if refresh else fc,
+            None if refresh else file_count,
+            None if refresh else total_count,
+            refresh=refresh,
         )
         _set_list_cache(lkey, res)
         return res
 
+    offset = (page - 1) * size
+    if offset >= 10000:
+        raise HTTPException(400, "115 搜索接口最多支持浏览前 10000 条结果，请缩小搜索关键词")
+    client = _client()
     payload = {
         "search_value": search,
-        "limit": size,
-        "offset": (page - 1) * size,
+        "limit": min(size, 10000 - offset),
+        "offset": offset,
         "o": order_col,
         "asc": asc_flag,
         "fc_mix": 0,
@@ -138,14 +147,15 @@ def _list_files_sync(
 def _list_files_uncached(
     client, cid: int, order_col: str, asc_flag: int, file_type: int,
     page: int, size: int, fc: int | None, file_count: int | None, total_count: int | None,
+    refresh: bool = False,
 ) -> dict:
     """常规目录浏览（无缓存直查 115，含两阶段分页算法）。"""
 
     # 常规全目录/文件浏览（fc_mix=0 目录置顶模式）：
     # 115 的 fs_files 接口中，limit/offset 仅对文件生效，文件夹会作为置顶项全量返回。
     # 为保证单页展示条数严格不超过 size、且翻页无空页或错位，采用复合两阶段分页算法。
-    cached_counts = _get_counts_cache(cid)
-    if fc is not None and file_count is not None:
+    cached_counts = None if refresh else _get_counts_cache(cid, file_type)
+    if not refresh and fc is not None and file_count is not None:
         known_f = fc
         known_n = file_count
         known_tot = total_count if total_count is not None else (known_f + known_n)
@@ -177,10 +187,16 @@ def _list_files_uncached(
 
         resp_f = _opt_int(resp.get("folder_count"))
         cur_f = resp_f if resp_f is not None else len(folders)
+        resp_tot = _opt_int(resp.get("count"))
         resp_n = _opt_int(resp.get("file_count"))
-        cur_n = resp_n if resp_n is not None else len(files)
-        cur_tot = _int(resp.get("count"), cur_f + cur_n)
-        _set_counts_cache(cid, cur_f, cur_n, cur_tot)
+        if resp_n is not None:
+            cur_n = resp_n
+        elif resp_tot is not None:
+            cur_n = max(len(files), resp_tot - cur_f)
+        else:
+            cur_n = len(files)
+        cur_tot = resp_tot if resp_tot is not None else (cur_f + cur_n)
+        _set_counts_cache(cid, cur_f, cur_n, cur_tot, file_type)
 
         if page == 1:
             folder_need = min(cur_f, size)
@@ -296,9 +312,9 @@ async def stat_dir(
 
 
 def _stat_dir_sync(cid: int, refresh: bool = False):
-    global _last_stat_at
     from ..pan115 import manager as _pan_mgr
-    skey = (_pan_mgr.resolve_account_id(None), cid)
+    rt = _pan_mgr.get_runtime(None)
+    skey = (rt.account_id, cid)
     now = time.monotonic()
     if not refresh:
         with _stat_cache_lock:
@@ -308,7 +324,7 @@ def _stat_dir_sync(cid: int, refresh: bool = False):
 
     client = _client()
     _check_cooldown()
-    with _stat_call_lock:
+    with rt.stat_lock:
         # 复查缓存：防止同目录并发点击重复打 115
         now = time.monotonic()
         if not refresh:
@@ -316,7 +332,8 @@ def _stat_dir_sync(cid: int, refresh: bool = False):
                 hit = _stat_cache.get(skey)
                 if hit and hit[0] > now:
                     return {**hit[1], "cached": True}
-        wait = (_last_stat_at + (_STAT_MIN_GAP * pan.pace_factor())) - time.monotonic()
+        base_last = max(rt.last_stat_at, _last_stat_at) if rt.account_id == _pan_mgr.default_account_id() else rt.last_stat_at
+        wait = (base_last + (_STAT_MIN_GAP * pan.pace_factor())) - time.monotonic()
         if wait > 0:
             time.sleep(wait)
         try:
@@ -324,9 +341,10 @@ def _stat_dir_sync(cid: int, refresh: bool = False):
         except Exception as e:
             clean_err = pan.Pan115Error._scrub(str(e))
             pan.note_115_error(clean_err)
-            raise HTTPException(400, f"统计目录失败: {clean_err[:150]}")
+            raise HTTPException(429 if _pan_mgr.hits_risk_keyword(clean_err.lower()) else 400,
+                                f"统计目录失败: {clean_err[:150]}")
         finally:
-            _last_stat_at = time.monotonic()
+            rt.last_stat_at = time.monotonic()
 
     checked = _check_category_resp(resp, "统计目录")
     info = checked.get("data") if isinstance(checked.get("data"), dict) else checked

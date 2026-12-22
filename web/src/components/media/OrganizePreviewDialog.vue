@@ -1,5 +1,5 @@
 <template>
-  <el-dialog :model-value="visible" title="目录整理预览 — 确认后执行" :width="'min(920px, calc(100vw - 36px))'" align-center
+  <el-dialog :model-value="visible" class="media-dialog" title="目录整理预览 — 确认后执行" :width="'min(920px, calc(100vw - 36px))'" align-center
              @update:model-value="(v) => emit('update:visible', v)">
     <el-alert
       v-if="!orgPendingItems.length"
@@ -18,10 +18,10 @@
       </span>
     </div>
     <div v-if="scanStats" class="skip-stats">
-      已过滤：非视频 {{ scanStats.non_video }} ·
-      类型互斥 {{ scanStats.media_type_skip }} ·
-      花絮广告 {{ scanStats.extra_skip }} ·
-      已被其他规则处理 {{ scanStats.dedup_seen }}
+      已过滤：非视频 {{ scanStats.non_video || 0 }} ·
+      类型互斥 {{ scanStats.media_type_skip || 0 }} ·
+      花絮广告 {{ scanStats.extra_skip || 0 }} ·
+      已被其他规则处理 {{ scanStats.dedup_seen || 0 }}
     </div>
     <div v-if="countdown > 0" class="stat-line">
       ⏱ {{ Math.floor(countdown / 60) }} 分 {{ countdown % 60 }} 秒后自动暂存
@@ -30,8 +30,12 @@
     <el-collapse v-if="orgGroups.length" v-model="orgCollapseNames" class="mb12">
       <el-collapse-item :title="`分组摘要（${orgGroups.length} 个目标目录）`" name="groups">
         <div v-for="g in orgGroups" :key="g.path"
-             style="display: flex; justify-content: space-between; gap: 10px; padding: 3px 4px; font-size: var(--fs-caption); cursor: pointer"
-             @click="orgGroupFilter = orgGroupFilter === g.path ? '' : g.path; orgPage = 1">
+             class="org-group-row"
+             role="button"
+             tabindex="0"
+             @click="orgGroupFilter = orgGroupFilter === g.path ? '' : g.path; orgPage = 1"
+             @keydown.enter.prevent="orgGroupFilter = orgGroupFilter === g.path ? '' : g.path; orgPage = 1"
+             @keydown.space.prevent="orgGroupFilter = orgGroupFilter === g.path ? '' : g.path; orgPage = 1">
           <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap"
                 :style="orgGroupFilter === g.path ? 'color: var(--el-color-primary); font-weight: 600' : ''">
             {{ g.path }}
@@ -109,8 +113,8 @@
                    :page-size="orgPageSize" v-model:current-page="orgPage" />
 
     <template #footer>
-      <el-button @click="emit('rescan')" :loading="confirming">重新扫描</el-button>
-      <el-button @click="emit('update:visible', false)">取消</el-button>
+      <el-button :disabled="confirming" @click="emit('rescan')">重新扫描</el-button>
+      <el-button :disabled="confirming" @click="emit('update:visible', false)">取消</el-button>
       <el-button type="primary" :loading="confirming" :disabled="!orgSelectedCount" @click="onConfirm">
         🚀 确认执行（已选 {{ orgSelectedCount }} / {{ pending }} 个文件）
       </el-button>
@@ -229,3 +233,14 @@ const onConfirm = () => {
   emit('confirm', orgSelectedIds.value)
 }
 </script>
+
+<style scoped>
+.org-group-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 3px 4px;
+  font-size: var(--fs-caption);
+  cursor: pointer;
+}
+</style>

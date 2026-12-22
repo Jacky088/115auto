@@ -92,11 +92,25 @@ def test_parent_child_switch_linkage():
     assert ch_after["enabled"] == 0
     assert ch_after["sub_only"] == 0, "频道停用后，下级 sub_only 必须联动归零！"
 
-    # 2. 系统设置联动：auto_move_enabled 能被正常读取与保存
-    manage.put_settings({"auto_move_enabled": True})
-    assert manage.get_settings()["auto_move_enabled"] is True
-    manage.put_settings({"auto_move_enabled": False})
-    assert manage.get_settings()["auto_move_enabled"] is False
+    # 2. 系统设置联动：无启用归档规则时拦截开启 auto_move_enabled；添加启用规则后可正常开启/关闭
+    import pytest
+    from fastapi import HTTPException
+    db.execute("DELETE FROM auto_move_rules WHERE account_id=1")
+    with pytest.raises(HTTPException) as exc:
+        manage.put_settings({"auto_move_enabled": True})
+    assert exc.value.status_code == 400
+    cur_id = db.execute(
+        "INSERT INTO auto_move_rules (account_id, source_dir, target_dir, keyword, enabled, created_at) "
+        "VALUES (1, '/下载', '/归档', 'test', 1, ?)",
+        (time.time(),),
+    )
+    try:
+        manage.put_settings({"auto_move_enabled": True})
+        assert manage.get_settings()["auto_move_enabled"] is True
+        manage.put_settings({"auto_move_enabled": False})
+        assert manage.get_settings()["auto_move_enabled"] is False
+    finally:
+        db.execute("DELETE FROM auto_move_rules WHERE id=?", (cur_id,))
 
 
 if __name__ == "__main__":

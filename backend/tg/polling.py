@@ -95,6 +95,8 @@ async def check_channel(name: str) -> dict:
 
 
 async def _poll_one(client: httpx.AsyncClient, ch: dict):
+    from ..pan115 import manager as pan_mgr
+    ch_aid = int(ch.get("account_id") or 1)
     name = ch["name"]
     msgs = await fetch_channel(client, name)
     if not msgs:
@@ -105,69 +107,69 @@ async def _poll_one(client: httpx.AsyncClient, ch: dict):
         return
     new.sort(key=lambda m: m["id"])
 
-    # 缺口检测：最新一页的最小 id 超过 last+1 → 中间有消息没见过（高频更新/停机漏掉）
-    # 交给 backfill 按 ID 向旧方向逐页回溯补齐（按每日限额节奏慢慢补）
-    preserve_gap = False
-    if last > 0 and new[0]["id"] > last + 1:
-        try:
-            done = await backfill.backfill_channel(client, ch, new[0]["id"])
-        except Exception as e:
-            # 补漏失败（网络/分页异常）：缺口必须保留，否则 last_message_id 一推进就永久漏消息
-            logstream.error("backfill", f"[{name}] 补漏任务异常（保留缺口，下一轮重试）: {e}")
-            preserve_gap = True
-        else:
-            if not done:
-                return  # 本轮预算用完，剩余缺口下轮继续；最新消息下轮一起入队
-            # 续补完成后，最新页与接缝之间可能仍有新缺口（期间又来了新消息），再补一次
-            if new[0]["id"] > ch["last_message_id"] + 1:
-                try:
-                    done = await backfill.backfill_channel(client, ch, new[0]["id"])
-                except Exception as e:
-                    logstream.error("backfill", f"[{name}] 补漏任务异常（保留缺口，下一轮重试）: {e}")
-                    preserve_gap = True
-                else:
-                    if not done:
-                        return
-
-    ch_aid = int(ch.get("account_id") or 1)
-    first_fail_id: int | None = None
-    for m in new:
-        if m["text"] or m.get("buttons"):
+    with pan_mgr.account_scope(ch_aid):
+        # 缺口检测：最新一页的最小 id 超过 last+1 → 中间有消息没见过（高频更新/停机漏掉）
+        # 交给 backfill 按 ID 向旧方向逐页回溯补齐（按每日限额节奏慢慢补）
+        preserve_gap = False
+        if last > 0 and new[0]["id"] > last + 1:
             try:
-                # 解析内联按钮里的资源链接（如"查看资源"→ telegra.ph 文章）
-                full_text = await resolver.resolve_message(m["text"], m.get("buttons") or [])
-                if full_text:
-                    # 消息入库/分类/去重是同步 DB 操作：放线程池，不阻塞事件循环
-                    await asyncio.to_thread(pipeline.process_message, name, m["id"], full_text, account_id=ch_aid)
-                _msg_fail_streak.pop((ch_aid, name, m["id"]), None)
+                done = await backfill.backfill_channel(client, ch, new[0]["id"])
             except Exception as e:
-                streak = _msg_fail_streak.get((ch_aid, name, m["id"]), 0) + 1
-                _msg_fail_streak[(ch_aid, name, m["id"])] = streak
-                if streak >= _MSG_FAIL_SKIP_ROUNDS:
+                # 补漏失败（网络/分页异常）：缺口必须保留，否则 last_message_id 一推进就永久漏消息
+                logstream.error("backfill", f"[{name}] 补漏任务异常（保留缺口，下一轮重试）: {e}", account_id=ch_aid)
+                preserve_gap = True
+            else:
+                if not done:
+                    return  # 本轮预算用完，剩余缺口下轮继续；最新消息下轮一起入队
+                # 续补完成后，最新页与接缝之间可能仍有新缺口（期间又来了新消息），再补一次
+                if new[0]["id"] > ch["last_message_id"] + 1:
+                    try:
+                        done = await backfill.backfill_channel(client, ch, new[0]["id"])
+                    except Exception as e:
+                        logstream.error("backfill", f"[{name}] 补漏任务异常（保留缺口，下一轮重试）: {e}", account_id=ch_aid)
+                        preserve_gap = True
+                    else:
+                        if not done:
+                            return
+
+        first_fail_id: int | None = None
+        for m in new:
+            if m["text"] or m.get("buttons"):
+                try:
+                    # 解析内联按钮里的资源链接（如"查看资源"→ telegra.ph 文章）
+                    full_text = await resolver.resolve_message(m["text"], m.get("buttons") or [])
+                    if full_text:
+                        # 消息入库/分类/去重是同步 DB 操作：放线程池，不阻塞事件循环
+                        await asyncio.to_thread(pipeline.process_message, name, m["id"], full_text, account_id=ch_aid)
                     _msg_fail_streak.pop((ch_aid, name, m["id"]), None)
-                    logstream.error("polling",
-                                    f"[{name}] 消息 {m['id']} 连续 {streak} 轮处理失败，本轮起跳过该消息"
-                                    "（不再阻塞频道水位线，可用「消息预览」复核）: "
-                                    f"{str(e)[:160]}")
-                    continue
-                logstream.error("polling", f"[{name}] 消息 {m['id']} 处理失败（第 {streak} 次重试）: {e}")
-                if first_fail_id is None:
-                    first_fail_id = m["id"]
-    if preserve_gap:
-        logstream.warn("polling", f"[{name}] 补漏未完成，本轮不推进 last_message_id（下一轮继续补）")
-        return
-    # 处理失败的消息不推进水位线：下一轮重抓重试（pipeline 入库幂等，
-    # 已成功的消息会被去重跳过），避免瞬时异常导致该消息永久丢失
-    advance_to = (first_fail_id - 1) if first_fail_id is not None else new[-1]["id"]
-    if advance_to <= ch["last_message_id"]:
-        logstream.warn("polling", f"[{name}] 消息 {first_fail_id} 处理失败，本轮不推进 last_message_id（下一轮重试）")
-        return
-    await asyncio.to_thread(
-        db.execute,
-        "UPDATE channels SET last_message_id=?, last_fetch_at=? WHERE id=?",
-        (advance_to, time.time(), ch["id"]),
-    )
-    logstream.info("polling", f"[{name}] 新增 {len(new)} 条消息")
+                except Exception as e:
+                    streak = _msg_fail_streak.get((ch_aid, name, m["id"]), 0) + 1
+                    _msg_fail_streak[(ch_aid, name, m["id"])] = streak
+                    if streak >= _MSG_FAIL_SKIP_ROUNDS:
+                        _msg_fail_streak.pop((ch_aid, name, m["id"]), None)
+                        logstream.error("polling",
+                                        f"[{name}] 消息 {m['id']} 连续 {streak} 轮处理失败，本轮起跳过该消息"
+                                        "（不再阻塞频道水位线，可用「消息预览」复核）: "
+                                        f"{str(e)[:160]}", account_id=ch_aid)
+                        continue
+                    logstream.error("polling", f"[{name}] 消息 {m['id']} 处理失败（第 {streak} 次重试）: {e}", account_id=ch_aid)
+                    if first_fail_id is None:
+                        first_fail_id = m["id"]
+        if preserve_gap:
+            logstream.warn("polling", f"[{name}] 补漏未完成，本轮不推进 last_message_id（下一轮继续补）", account_id=ch_aid)
+            return
+        # 处理失败的消息不推进水位线：下一轮重抓重试（pipeline 入库幂等，
+        # 已成功的消息会被去重跳过），避免瞬时异常导致该消息永久丢失
+        advance_to = (first_fail_id - 1) if first_fail_id is not None else new[-1]["id"]
+        if advance_to <= ch["last_message_id"]:
+            logstream.warn("polling", f"[{name}] 消息 {first_fail_id} 处理失败，本轮不推进 last_message_id（下一轮重试）", account_id=ch_aid)
+            return
+        await asyncio.to_thread(
+            db.execute,
+            "UPDATE channels SET last_message_id=?, last_fetch_at=? WHERE id=?",
+            (advance_to, time.time(), ch["id"]),
+        )
+        logstream.info("polling", f"[{name}] 新增 {len(new)} 条消息", account_id=ch_aid)
 
 
 async def polling_loop():

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import time
 
+from . import manager as _mgr
+
 
 def _pan():
     """延迟获取 pan115.client 门面，避免循环导入并确保单测 patch 生效。"""
@@ -80,7 +82,10 @@ def list_file_names(cid: int, limit: int = 500) -> set[str]:
                 names.add(name)
         if not data or len(data) < page_size:
             break
-        count = int(resp.get("count") or 0)
+        try:
+            count = int(resp.get("count") or 0)
+        except (TypeError, ValueError):
+            count = 0
         offset += len(data)
         if count and offset >= count:
             break
@@ -110,6 +115,17 @@ def _touch_scan_index(file_ids) -> None:
         pass
 
 
+def _clear_all_file_caches() -> None:
+    c = _pan()
+    aid = _mgr.resolve_account_id(None)
+    c.clear_dir_cache(aid)
+    try:
+        from ..api.files_common import _clear_stat_cache
+        _clear_stat_cache(aid)
+    except Exception:
+        pass
+
+
 def rename_entry(fid: str | int, new_name: str) -> None:
     """重命名单个文件或文件夹（经 pan_call 串行并清目录缓存）。"""
     c = _pan()
@@ -120,7 +136,7 @@ def rename_entry(fid: str | int, new_name: str) -> None:
     try:
         resp = c.pan_call(client.fs_rename, (str(fid), name))
         _unwrap_write_resp(resp, "重命名")
-        c.clear_dir_cache()
+        _clear_all_file_caches()
         _touch_scan_index([fid])
     except c.Pan115Error:
         raise
@@ -136,20 +152,27 @@ def move_entries(fids: list[str], target_cid: int) -> None:
     if not ids:
         return
     client = c._get_client()
-    for i in range(0, len(ids), 30):
-        chunk = ids[i:i + 30]
-        if i > 0:
-            time.sleep(0.4 * c.pace_factor())
+    try:
+        for i in range(0, len(ids), 30):
+            chunk = ids[i:i + 30]
+            if i > 0:
+                time.sleep(0.4 * c.pace_factor())
+            try:
+                resp = c.pan_call(client.fs_move, chunk, pid=int(target_cid))
+                _unwrap_write_resp(resp, "移动")
+            except c.Pan115Error:
+                raise
+            except Exception as e:
+                c.note_115_error(str(e))
+                raise
+    finally:
+        _clear_all_file_caches()
+        _touch_scan_index(ids)
         try:
-            resp = c.pan_call(client.fs_move, chunk, pid=int(target_cid))
-            _unwrap_write_resp(resp, "移动")
-        except c.Pan115Error:
-            raise
-        except Exception as e:
-            c.note_115_error(str(e))
-            raise
-    c.clear_dir_cache()
-    _touch_scan_index(ids)
+            from ..worker import scan_index
+            scan_index.mark_dirty_for_cids([int(target_cid)])
+        except Exception:
+            pass
 
 
 def delete_entries(fids: list[str]) -> None:
@@ -159,17 +182,19 @@ def delete_entries(fids: list[str]) -> None:
     if not ids:
         return
     client = c._get_client()
-    for i in range(0, len(ids), 30):
-        chunk = ids[i:i + 30]
-        if i > 0:
-            time.sleep(0.4 * c.pace_factor())
-        try:
-            resp = c.pan_call(client.fs_delete, chunk)
-            _unwrap_write_resp(resp, "移入回收站")
-        except c.Pan115Error:
-            raise
-        except Exception as e:
-            c.note_115_error(str(e))
-            raise
-    c.clear_dir_cache()
-    _touch_scan_index(ids)
+    try:
+        for i in range(0, len(ids), 30):
+            chunk = ids[i:i + 30]
+            if i > 0:
+                time.sleep(0.4 * c.pace_factor())
+            try:
+                resp = c.pan_call(client.fs_delete, chunk)
+                _unwrap_write_resp(resp, "移入回收站")
+            except c.Pan115Error:
+                raise
+            except Exception as e:
+                c.note_115_error(str(e))
+                raise
+    finally:
+        _clear_all_file_caches()
+        _touch_scan_index(ids)

@@ -16,7 +16,7 @@ const routesRef = ref(null)
 const moveRef = ref(null)
 
 const onRoutesSaved = () => {
-  moveRef.value?.loadAutoMove()
+  moveRef.value?.loadAutoMove(true)
 }
 
 onMounted(async () => {

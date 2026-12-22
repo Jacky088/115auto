@@ -5,6 +5,9 @@
     :width="'min(480px, calc(100vw - 36px))'"
     align-center
     destroy-on-close
+    :close-on-click-modal="!loading"
+    :close-on-press-escape="!loading"
+    :show-close="!loading"
   >
     <el-form label-width="96px">
       <el-form-item label="剧名关键词">
@@ -35,7 +38,7 @@
     </div>
 
     <template #footer>
-      <el-button @click="visible = false">取消</el-button>
+      <el-button :disabled="loading" @click="visible = false">取消</el-button>
       <el-button type="primary" :loading="loading" @click="submit">确认补全</el-button>
     </template>
   </el-dialog>
@@ -47,8 +50,10 @@ import { ElMessage } from 'element-plus'
 import { api, errMsg, saveOk } from '../api'
 import { alertWarning } from '../composables/confirmDialog'
 
+const emit = defineEmits(['done'])
 const visible = ref(false)
 const loading = ref(false)
+let openSeq = 0
 const form = ref({
   mode: 'subscription', // 'subscription' | 'transfer'
   keyword: '',
@@ -63,33 +68,49 @@ const epRange = computed(() => {
   return `（将向前翻找第 1~${n - 1} 集）`
 })
 
-const stripEpisode = (t) => t
+const extractEp = (t) => {
+  const clean = String(t || '').replace(/(?:[全共总]\s*\d+\s*[集话話期]|\d+\s*[集话話期]\s*全)/g, ' ')
+  const mRangeS = clean.match(/(?<![0-9A-Za-z])[Ss]0*\d{1,4}[\s._-]*[Ee]0*\d{1,4}\s*[-~～]\s*[Ee]?0*(\d{1,4})(?![0-9A-Za-z])/)
+  if (mRangeS) return parseInt(mRangeS[1], 10)
+  const mRangeCn = clean.match(/第\s*0*\d{1,4}\s*[-~～至到]\s*0*(\d{1,4})\s*[集话話期]/)
+  if (mRangeCn) return parseInt(mRangeCn[1], 10)
+  const mRangeE = clean.match(/(?<![0-9A-Za-z])[Ee][Pp]?\s?0*\d{1,4}\s*[-~～]\s*(?:[Ee][Pp]?)?0*(\d{1,4})(?![0-9A-Za-z])/)
+  if (mRangeE) return parseInt(mRangeE[1], 10)
+  const m = clean.match(/(?<![0-9A-Za-z])[Ss]0*\d{1,4}[\s._-]*[Ee]0*(\d{1,4})(?![0-9A-Za-z])/)
+    || clean.match(/第\s*0*(\d{1,4})\s*[集话話期]/)
+    || clean.match(/(?<![0-9A-Za-z])[Ee][Pp]?\s?0*(\d{1,4})(?![0-9A-Za-z])/)
+  return m ? parseInt(m[1], 10) : 1
+}
+
+const stripEpisode = (t) => String(t || '')
   .replace(/【.*?】|\[.*?\]/g, ' ')
-  .replace(/[Ss]\d{1,2}\s?[Ee]\d{1,3}/g, '')
-  .replace(/[Ee][Pp]\s?\d{1,3}/g, '')
-  .replace(/第\s?\d{1,3}\s?[集话話期]/g, '')
+  .replace(/(?:[全共总]\s*\d+\s*[集话話期]|\d+\s*[集话話期]\s*全)/g, ' ')
+  .replace(/(?<![0-9A-Za-z])[Ss]\d{1,2}[\s._-]*[Ee]\d{1,4}(?:\s*[-~～]\s*[Ee]?\d{1,4})?(?![0-9A-Za-z])/g, '')
+  .replace(/(?<![0-9A-Za-z])[Ee][Pp]?\s?\d{1,4}(?:\s*[-~～]\s*(?:[Ee][Pp]?)?\d{1,4})?(?![0-9A-Za-z])/g, '')
+  .replace(/第\s?\d{1,4}(?:\s*[-~～至到]\s*\d{1,4})?\s?[集话話期]/g, '')
   .replace(/[（(]\d{4}[）)]?/g, '')
   .trim()
 
 const openForTransfer = (row) => {
+  openSeq += 1
   const t = row.title || ''
-  const m = t.match(/[Ss]\d{1,2}\s?[Ee](\d{1,3})/) || t.match(/第\s?(\d{1,3})\s?[集话話期]/)
-            || t.match(/[Ee][Pp]\s?(\d{1,3})/)
+  const kw = (stripEpisode(t) || t).slice(0, 100)
   form.value = {
     mode: 'transfer',
     transferId: row.id,
-    keyword: stripEpisode(t) || t,
+    keyword: kw,
     channel: row.channel || '',
-    ep: m ? parseInt(m[1], 10) : 1
+    ep: Math.min(999, Math.max(1, extractEp(t)))
   }
   visible.value = true
 }
 
 const openForSubscription = (row) => {
+  openSeq += 1
   form.value = {
     mode: 'subscription',
     transferId: null,
-    keyword: row.keyword || '',
+    keyword: String(row.keyword || '').slice(0, 100),
     channel: '',
     ep: 1
   }
@@ -97,32 +118,35 @@ const openForSubscription = (row) => {
 }
 
 const submit = async () => {
+  if (loading.value) return
   if (!form.value.keyword.trim()) {
     alertWarning({ title: '请完善输入', message: '请填写剧名关键词' })
     return
   }
   if (form.value.mode === 'transfer' && (!form.value.ep || form.value.ep < 2)) {
-    form.value.ep = 2
     alertWarning({ title: '集数需大于 1', message: '当前集数需 ≥ 2（第 1 集没有更早的分集可补）' })
     return
   }
+  const seq = openSeq
   loading.value = true
   try {
     const payload = form.value.mode === 'transfer'
       ? {
           transfer_id: form.value.transferId,
-          keyword: form.value.keyword.trim(),
+          keyword: form.value.keyword.trim().slice(0, 100),
           current_ep: form.value.ep
         }
-      : { keyword: form.value.keyword.trim() }
+      : { keyword: form.value.keyword.trim().slice(0, 100) }
 
     const { data } = await api.post('/api/backfill/episodes', payload)
+    if (seq !== openSeq) return
     saveOk('已开始向前补全', `《${data.base}》${data.episodes}，任务将优先入队`)
     visible.value = false
+    emit('done')
   } catch (e) {
-    ElMessage.error(errMsg(e))
+    if (seq === openSeq) ElMessage.error(errMsg(e))
   } finally {
-    loading.value = false
+    if (seq === openSeq) loading.value = false
   }
 }
 

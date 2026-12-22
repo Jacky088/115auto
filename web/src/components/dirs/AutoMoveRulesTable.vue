@@ -30,11 +30,11 @@
         <el-table-column label="归档模式" width="125">
           <template #default="{ row }">
             <el-tag
-              :type="(row.mode === 'library' || (!row.mode || row.mode === 'default') && moveSettings.auto_move_mode === 'library') ? 'success' : 'primary'"
+              :type="isLibraryMode(row) ? 'success' : 'primary'"
               effect="plain"
               size="small"
             >
-              {{ (row.mode === 'library' || (!row.mode || row.mode === 'default') && moveSettings.auto_move_mode === 'library') ? '总库智能分流' : '一对一精确匹配' }}
+              {{ isLibraryMode(row) ? '总库智能分流' : '一对一精确匹配' }}
             </el-tag>
           </template>
         </el-table-column>
@@ -45,9 +45,9 @@
                 <el-icon><FolderOpened /></el-icon>
                 <span>{{ row.source_dir || '请选择源目录' }}</span>
               </el-button>
-              <el-tooltip placement="top" :disabled="sourceInRoutes(row)"
+              <el-tooltip v-if="!sourceInRoutes(row)" placement="top" effect="dark"
                           content="该源目录不是任何分类的转存/云下载目录（分类路由未把文件落盘到这里）：按分类限定的规则可能匹配不到转存记录，请核对分类路由目录">
-                <el-icon v-if="!sourceInRoutes(row)" style="color: var(--el-color-warning); flex-shrink: 0">
+                <el-icon style="color: var(--el-color-warning); flex-shrink: 0">
                   <WarningFilled />
                 </el-icon>
               </el-tooltip>
@@ -64,7 +64,7 @@
         </el-table-column>
         <el-table-column label="匹配关键词" width="130">
           <template #default="{ row }">
-            <span v-if="(row.mode === 'library' || (!row.mode || row.mode === 'default') && moveSettings.auto_move_mode === 'library')">
+            <span v-if="isLibraryMode(row)">
               <el-tag type="info" size="small">自动识别总库子剧</el-tag>
             </span>
             <span v-else>
@@ -206,7 +206,16 @@
         <el-table-column label="操作" width="140" fixed="right">
           <template #default="{ row }">
             <div class="table-actions">
-              <el-button type="primary" text @click="$emit('preview-rule', row)">预览</el-button>
+              <el-tooltip
+                effect="dark"
+                placement="top"
+                :disabled="Boolean(row.enabled) && canPreview"
+                :content="!row.enabled ? '请先启用该规则后再预览' : '请确保系统运行中、总开关已开启且无互斥任务执行中'"
+              >
+                <span>
+                  <el-button type="primary" text :disabled="!row.enabled || !canPreview" @click="$emit('preview-rule', row)">预览</el-button>
+                </span>
+              </el-tooltip>
               <el-button type="danger" text @click="$emit('delete-rule', row.id)">删除</el-button>
             </div>
           </template>
@@ -239,11 +248,16 @@ const props = defineProps({
   routeDirs: {
     type: Array,
     default: () => []
+  },
+  canPreview: {
+    type: Boolean,
+    default: false
   }
 })
 
 defineEmits(['add', 'pick-dir', 'save-rule', 'delete-rule', 'toggle-dir-match', 'preview-rule'])
 
+const isLibraryMode = (row) => row.mode === 'library' || ((!row.mode || row.mode === 'default') && props.moveSettings.auto_move_mode === 'library')
 const cloudValid = (row) => (props.cloudDirs || []).includes(normPath(row.source_dir))
 const isStaleCategory = (row) => !!row.category && !(props.categories || []).includes(row.category)
 const sourceInRoutes = (row) => !row.source_dir || (props.routeDirs || []).includes(normPath(row.source_dir))

@@ -2,21 +2,20 @@
 import re
 import time
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 
 from ... import database as db
 from ...core import logstream, pipeline
-from ...pan115 import manager as pan_mgr
-from ..deps import require_user
+from ..deps import require_explicit_account_id, require_user
 
 router = APIRouter()
 
 
 # ---------- channels ----------
 @router.get("/channels")
-def list_channels(_=Depends(require_user)):
+def list_channels(request: Request = None, _=Depends(require_user)):
     """频道列表 + 健康信息：连续失败轮数（poll_fail_*）、最近抓取时间、消息量。"""
-    aid = pan_mgr.resolve_account_id(None)
+    aid = require_explicit_account_id(request)
     items = []
     for r in db.query("SELECT * FROM channels WHERE account_id=? ORDER BY id DESC", (aid,)):
         item = dict(r)
@@ -29,8 +28,8 @@ def list_channels(_=Depends(require_user)):
 
 
 @router.post("/channels")
-async def add_channel(body: dict, _=Depends(require_user)):
-    aid = pan_mgr.resolve_account_id(None)
+async def add_channel(body: dict, request: Request = None, _=Depends(require_user)):
+    aid = require_explicit_account_id(request)
     name = (body.get("name") or "").strip()
     ctype = body.get("type", "polling")
     # 允许粘贴完整链接
@@ -80,8 +79,8 @@ async def add_channel(body: dict, _=Depends(require_user)):
 
 
 @router.put("/channels/{ch_id}")
-def update_channel(ch_id: int, body: dict, _=Depends(require_user)):
-    aid = pan_mgr.resolve_account_id(None)
+def update_channel(ch_id: int, body: dict, request: Request = None, _=Depends(require_user)):
+    aid = require_explicit_account_id(request)
     if "type" in body:
         new_type = body["type"]
         if new_type not in ("polling", "userbot"):
@@ -94,9 +93,13 @@ def update_channel(ch_id: int, body: dict, _=Depends(require_user)):
             from ...tg.validate import check_channel_access
             loop = getattr(logstream, "_loop", None)
             if loop is not None and loop.is_running():
-                res = asyncio.run_coroutine_threadsafe(
-                    check_channel_access(ch["name"], new_type), loop
-                ).result(timeout=20)
+                import concurrent.futures
+                try:
+                    res = asyncio.run_coroutine_threadsafe(
+                        check_channel_access(ch["name"], new_type), loop
+                    ).result(timeout=20)
+                except concurrent.futures.TimeoutError as e:
+                    raise HTTPException(504, f"校验 @{ch['name']} 访问超时，请稍后重试") from e
             else:
                 res = asyncio.run(check_channel_access(ch["name"], new_type))
             if not res.get("ok"):
@@ -133,9 +136,9 @@ def update_channel(ch_id: int, body: dict, _=Depends(require_user)):
 
 
 @router.delete("/channels/{ch_id}")
-def delete_channel(ch_id: int, _=Depends(require_user)):
+def delete_channel(ch_id: int, request: Request = None, _=Depends(require_user)):
     """删除频道：连同该频道的消息 ID 记忆一起清除。"""
-    aid = pan_mgr.resolve_account_id(None)
+    aid = require_explicit_account_id(request)
     ch = db.query("SELECT name FROM channels WHERE id=? AND account_id=?", (ch_id, aid), one=True)
     if not ch:
         return {"ok": True, "cleared": 0}
@@ -154,9 +157,9 @@ def delete_channel(ch_id: int, _=Depends(require_user)):
 
 
 @router.post("/channels/{ch_id}/reset")
-def reset_channel(ch_id: int, _=Depends(require_user)):
+def reset_channel(ch_id: int, request: Request = None, _=Depends(require_user)):
     """重置频道：清除消息 ID 记忆与抓取游标，回到初始状态重新获取数据。"""
-    aid = pan_mgr.resolve_account_id(None)
+    aid = require_explicit_account_id(request)
     ch = db.query("SELECT * FROM channels WHERE id=? AND account_id=?", (ch_id, aid), one=True)
     if not ch:
         raise HTTPException(404, "频道不存在")
@@ -176,8 +179,8 @@ def reset_channel(ch_id: int, _=Depends(require_user)):
 
 
 @router.get("/channels/{ch_id}/messages")
-def channel_messages(ch_id: int, _=Depends(require_user)):
-    aid = pan_mgr.resolve_account_id(None)
+def channel_messages(ch_id: int, request: Request = None, _=Depends(require_user)):
+    aid = require_explicit_account_id(request)
     ch = db.query("SELECT * FROM channels WHERE id=? AND account_id=?", (ch_id, aid), one=True)
     if not ch:
         raise HTTPException(404, "频道不存在")
@@ -189,9 +192,9 @@ def channel_messages(ch_id: int, _=Depends(require_user)):
 
 
 @router.post("/channels/{ch_id}/messages/{message_id}/transfer")
-def transfer_message(ch_id: int, message_id: int, _=Depends(require_user)):
+def transfer_message(ch_id: int, message_id: int, request: Request = None, _=Depends(require_user)):
     """手动转存：把消息预览里的某条消息重新走一遍处理管道。"""
-    aid = pan_mgr.resolve_account_id(None)
+    aid = require_explicit_account_id(request)
     ch = db.query("SELECT * FROM channels WHERE id=? AND account_id=?", (ch_id, aid), one=True)
     if not ch:
         raise HTTPException(404, "频道不存在")

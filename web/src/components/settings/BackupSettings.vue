@@ -10,39 +10,48 @@
         </div>
       </el-form-item>
       <el-form-item label="备份途径">
-        <div class="backup-channel-switches">
-          <div class="switch-row">
+        <div class="feature-switches-grid" style="width: 100%">
+          <div class="feature-switch-pill" :class="{ 'is-active': selectedChannels.includes('tgbot') }">
+            <div class="feature-meta">
+              <span class="feature-name">Telegram Bot</span>
+              <span class="feature-hint">
+                JSON 业务数据
+                <template v-if="!hasTgBot">（未配置，请先在「消息通知」设置）</template>
+              </span>
+            </div>
             <el-switch
               :model-value="selectedChannels.includes('tgbot')"
               :disabled="!f.auto_backup_enabled"
               @update:model-value="toggleChannel('tgbot', $event)"
             />
-            <span class="tip">
-              Telegram Bot（JSON 业务数据）
-              <span v-if="!hasTgBot" class="warn-text">（未配置，请先在「消息通知」设置）</span>
-            </span>
           </div>
           <el-tooltip
             :disabled="davReady"
             content="WebDAV 尚未配置或测试未通过，请先在下方配置"
             placement="top"
           >
-            <div class="switch-row">
+            <div class="feature-switch-pill" :class="{ 'is-active': selectedChannels.includes('webdav') }">
+              <div class="feature-meta">
+                <span class="feature-name">WebDAV 云端</span>
+                <span class="feature-hint">整机包 ZIP：瘦身库 + .nfo</span>
+              </div>
               <el-switch
                 :model-value="selectedChannels.includes('webdav')"
                 :disabled="!f.auto_backup_enabled || !davReady"
                 @update:model-value="toggleChannel('webdav', $event)"
               />
-              <span class="tip">WebDAV 云端（整机包 ZIP：瘦身库 + .nfo）</span>
             </div>
           </el-tooltip>
-          <div class="switch-row">
+          <div class="feature-switch-pill" :class="{ 'is-active': selectedChannels.includes('local') }">
+            <div class="feature-meta">
+              <span class="feature-name">本地存储</span>
+              <span class="feature-hint">JSON.GZ，服务器 data/backups/ 目录</span>
+            </div>
             <el-switch
               :model-value="selectedChannels.includes('local')"
               :disabled="!f.auto_backup_enabled"
               @update:model-value="toggleChannel('local', $event)"
             />
-            <span class="tip">本地存储（JSON.GZ，服务器 data/backups/ 目录）</span>
           </div>
         </div>
       </el-form-item>
@@ -73,18 +82,18 @@
             />
           </template>
         </div>
-        <div v-if="f.auto_backup_enabled" class="tip row-hint">
+        <div v-if="f.auto_backup_enabled" class="tip-box mt8" style="width: 100%">
           周期到达当天在此时间推送（默认 04:00，推荐凌晨闲时备份）
         </div>
-        <span v-else class="warn-text">（需先开启上方「自动备份」总开关）</span>
+        <div v-else class="tip-box is-warn mt8" style="width: 100%">需先开启上方「自动备份」总开关</div>
       </el-form-item>
 
       <!-- 已开通途径与恢复指引 -->
       <el-form-item label="开通与恢复">
-        <div v-if="!f.auto_backup_enabled" class="tip warn-text">
-          （请先开启上方「自动备份」总开关以激活所选途径的定时备份任务）
+        <div v-if="!f.auto_backup_enabled" class="tip-box is-warn" style="width: 100%">
+          请先开启上方「自动备份」总开关以激活所选途径的定时备份任务
         </div>
-        <div v-else-if="selectedChannels.length === 0" class="tip warn-text">
+        <div v-else-if="selectedChannels.length === 0" class="tip-box is-warn" style="width: 100%">
           ⚠️ 当前尚未勾选任何备份途径，定时备份任务触发时将不会分发到任何目标。请至少勾选一种备份途径并保存设置。
         </div>
         <div v-else class="channel-status-list">
@@ -179,7 +188,7 @@
       <div class="section-title">JSON 备份恢复</div>
       <el-form-item label="备份数据">
         <div class="range-row" style="width: 100%">
-          <el-button @click="backupExport">导出数据备份</el-button>
+          <el-button :loading="exporting" :disabled="exporting" @click="backupExport">导出数据备份</el-button>
         </div>
         <div class="tip" style="width: 100%">
           备份含设置/频道/规则/路由/黑名单/订阅/转存记录/自动整理/媒体规则/操作账本及待刮削/跳过任务（JSON，不含登录密码、Bot Token 等敏感凭据与本地海报目录）
@@ -223,6 +232,7 @@
       :webdav-exporting="!!webdavRef?.isExporting"
       :fmt-backup-counts="fmtBackupCounts"
       @dirty="emit('dirty')"
+      @clear-dirty="emit('clear-dirty')"
       @export-webdav="webdavRef?.exportToWebDAV($event)"
       @open-webdav-restore="webdavRef?.openRestoreDialog('migration')"
     />
@@ -235,10 +245,11 @@
       @status-changed="onDavStatusChanged"
       @keep-count-changed="onDavKeepChanged"
       @backup-done="bundleCardRef?.loadBundleEstimate()"
+      @clear-dirty="emit('clear-dirty')"
     />
 
     <!-- 本地备份历史与恢复弹窗 -->
-    <LocalBackupRestoreDialog v-model="localRestoreVisible" />
+    <LocalBackupRestoreDialog v-model="localRestoreVisible" @clear-dirty="emit('clear-dirty')" />
   </div>
 </template>
 
@@ -258,7 +269,7 @@ const props = defineProps({
   },
 })
 
-const emit = defineEmits(['dirty'])
+const emit = defineEmits(['dirty', 'clear-dirty', 'sync-f'])
 
 const webdavRef = ref(null)
 const bundleCardRef = ref(null)
@@ -313,12 +324,21 @@ const toggleChannel = (value, enabled) => {
   selectedChannels.value = [...next]
 }
 
-const onDavStatusChanged = (ready) => {
+const onDavStatusChanged = (ready, isInitial = false) => {
   if (!ready) {
-    if (props.f.bundle_export_dest === 'webdav') props.f.bundle_export_dest = 'local'
-    if (props.f.bundle_restore_source === 'webdav') props.f.bundle_restore_source = 'local'
+    const patch = {}
+    if (props.f.bundle_export_dest === 'webdav') patch.bundle_export_dest = 'local'
+    if (props.f.bundle_restore_source === 'webdav') patch.bundle_restore_source = 'local'
     if (Array.isArray(props.f.auto_backup_channels) && props.f.auto_backup_channels.includes('webdav')) {
-      selectedChannels.value = selectedChannels.value.filter((c) => c !== 'webdav')
+      patch.auto_backup_channels = props.f.auto_backup_channels.filter((c) => c !== 'webdav')
+    }
+    if (Object.keys(patch).length) {
+      if (isInitial) {
+        emit('sync-f', patch)
+      } else {
+        Object.assign(props.f, patch)
+        emit('dirty')
+      }
     }
   }
 }
@@ -327,17 +347,35 @@ const onDavStatusChanged = (ready) => {
 const restoreInput = ref(null)
 const restoreFile = ref(null)
 const restoring = ref(false)
+const exporting = ref(false)
+
+const extractBlobErr = async (e) => {
+  const d = e?.response?.data
+  if (d instanceof Blob) {
+    try {
+      const txt = await d.text()
+      const parsed = JSON.parse(txt)
+      if (parsed?.detail) return String(parsed.detail)
+    } catch { /* ignore */ }
+  }
+  return errMsg(e)
+}
 
 const onRestoreFile = (ev) => {
   const file = ev.target.files?.[0]
+  ev.target.value = ''
   restoreFile.value = null
   if (!file) return
+  const lower = (file.name || '').toLowerCase()
+  if (!lower.endsWith('.json') && !lower.endsWith('.gz') && !lower.endsWith('.zip')) {
+    alertWarning({ title: '文件格式无效', message: '请选择 .json、.json.gz 或 .zip 格式的备份文件' })
+    return
+  }
   if (file.size > 64 * 1024 * 1024) {
     alertWarning({ title: '备份文件过大', message: '文件超过 64MB 上限，无法作为备份导入' })
     return
   }
   restoreFile.value = file
-  ev.target.value = ''
 }
 
 const fmtBackupCounts = (s) => (
@@ -348,6 +386,8 @@ const fmtBackupCounts = (s) => (
 )
 
 const backupExport = async () => {
+  if (exporting.value) return
+  exporting.value = true
   try {
     const resp = await api.get('/api/backup/export', { responseType: 'blob' })
     const url = URL.createObjectURL(resp.data)
@@ -357,10 +397,12 @@ const backupExport = async () => {
     const m = cd.match(/filename="?([^";]+)"?/)
     a.download = m ? m[1] : 'autosave_backup.json'
     a.click()
-    URL.revokeObjectURL(url)
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
     saveOk('备份已导出', '包含设置/频道/规则/路由/黑名单/订阅/转存记录/自动整理/媒体规则/操作账本及待刮削/跳过任务')
   } catch (e) {
-    ElMessage.error(errMsg(e))
+    ElMessage.error(await extractBlobErr(e))
+  } finally {
+    exporting.value = false
   }
 }
 
@@ -406,7 +448,7 @@ const doRestore = async () => {
         auto_move_rules: (jsonData.auto_move_rules || []).length,
         media_rules: (jsonData.media_rules || []).length,
         organized_records: (jsonData.organized_records || []).length,
-        media_tasks: Array.isArray(jsonData.media_tasks) ? jsonData.media_tasks.length : 0,
+        media_tasks: Array.isArray(jsonData.media_tasks) ? jsonData.media_tasks.length : undefined,
       }
     }
     const ok = await confirmAction({
@@ -431,12 +473,18 @@ const doRestore = async () => {
           },
         })
       : await api.post('/api/backup/restore', jsonData, { timeout: 120000 })
-    await ElMessageBox.alert(
-      `恢复完成：设置 ${resp.stats.settings} 项、${fmtBackupCounts(resp.stats)}。` +
-      `页面即将刷新以加载恢复后的数据。`, '恢复成功', { confirmButtonText: '刷新页面' })
-    location.reload()
+    try {
+      await ElMessageBox.alert(
+        `恢复完成：设置 ${resp.stats.settings} 项、${fmtBackupCounts(resp.stats)}。` +
+        `页面即将刷新以加载恢复后的数据。`, '恢复成功', { confirmButtonText: '刷新页面' })
+    } catch { /* 关闭弹窗仍继续刷新 */ } finally {
+      emit('clear-dirty')
+      location.reload()
+    }
   } catch (e) {
-    if (e !== 'cancel' && e?.message !== 'cancel') ElMessage.error(errMsg(e))
+    if (e !== 'cancel' && e !== 'close' && e?.message !== 'cancel' && e?.message !== 'close') {
+      ElMessage.error(errMsg(e))
+    }
   } finally {
     restoring.value = false
   }

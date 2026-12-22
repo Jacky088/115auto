@@ -134,6 +134,20 @@ async def _finalize_scraped_task(
             if _is_risk_error(ge):
                 consec_ep_risk += 1
                 if consec_ep_risk >= 2:
+                    if ok_cnt > 0:
+                        # 已有前几集落盘成功时，保留已选 TMDB 身份，方便后续点击「重试」续跑剩余集
+                        await asyncio.to_thread(
+                            db.execute,
+                            "UPDATE media_tasks SET selected_tmdb_id=?, selected_kind=?, selected_title=?, "
+                            "selected_year=?, target_path=?, target_name=?, error=?, updated_at=? WHERE id=?",
+                            (
+                                tmdb_id, kind, title, year,
+                                rep_place_now["dest_path"] if (rep_place_now := first_ok_placement or last_placement) else "",
+                                f"{rep_place_now['dest_name']} 等{ok_cnt}集" if rep_place_now else "",
+                                f"已落盘 {ok_cnt}/{len(work_items)} 集后触发 115 风控熔断，可稍后点击重试继续",
+                                time.time(), task_row["id"],
+                            ),
+                        )
                     logstream.error("scrape", "🚨 刮削批量落盘连续触发 2 次 115 风控拦截，已立即安全熔断并恢复主程序队列！")
                     raise _RiskCircuitBreak("连续触发 115 风控限制，刮削落盘已安全熔断")
             else:
@@ -223,13 +237,19 @@ async def _finalize_scraped_task(
 
     if replaced_file_ids:
         from . import meta_gc
-        new_ep_stems = {stem for _, _, stem in ep_items} if ep_items else None
+        keep_stems: set[str] = {stem for _, _, stem in ep_items if stem}
+        for si in placed_strm_items:
+            st = str(si.get("ep_stem") or "").strip()
+            if st:
+                keep_stems.add(st)
+        new_ep_stems = keep_stems or None
         for rfid in replaced_file_ids:
             await asyncio.to_thread(
                 meta_gc.cleanup_replaced_media_task,
                 rfid,
                 local_dir_str,
                 new_ep_stems,
+                account_id=task_row.get("account_id"),
             )
 
     now = time.time()

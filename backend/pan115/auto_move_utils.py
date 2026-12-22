@@ -15,19 +15,32 @@ def _pan():
 
 _CHINESE_CHAR_RE = re.compile(r"[一-龥]")
 
-_SUBTITLE_EXTENSIONS = {".srt", ".ass", ".vtt", ".sub"}
+_SUBTITLE_EXTENSIONS = {".srt", ".ass", ".ssa", ".vtt", ".sub", ".idx", ".sup"}
 _MEDIA_EXTENSIONS = {
     ".mp4", ".mkv", ".ts", ".mov", ".avi", ".flv", ".wmv", ".m2ts", ".rmvb", ".iso",
     *_SUBTITLE_EXTENSIONS,
 }
 _EXTRA_KEYWORDS = (
     "预告", "预告片", "花絮", "特辑", "彩蛋", "片段", "宣传片", "制作特辑",
-    "sample", "trailer", "preview", "teaser", "extra", "behindthescenes", "featurette"
 )
+_EXTRA_ASCII_RE = re.compile(
+    r"(?<![a-z0-9])(?:sample|trailer|preview|teaser|extras?|behindthescenes|featurette)(?![a-z0-9])",
+    re.IGNORECASE,
+)
+
+
+def _has_extra_keyword(name: str) -> bool:
+    low = (name or "").lower()
+    if any(k in low for k in _EXTRA_KEYWORDS):
+        return True
+    return bool(_EXTRA_ASCII_RE.search(low))
+
+
 _ROMAN_NUMS = {
     "Ⅰ": "1", "Ⅱ": "2", "Ⅲ": "3", "Ⅳ": "4", "Ⅴ": "5",
     "Ⅵ": "6", "Ⅶ": "7", "Ⅷ": "8", "Ⅸ": "9", "Ⅹ": "10",
     "ⅰ": "1", "ⅱ": "2", "ⅲ": "3", "ⅳ": "4", "ⅴ": "5",
+    "ⅵ": "6", "ⅶ": "7", "ⅷ": "8", "ⅸ": "9", "ⅹ": "10",
 }
 _CN_NUM_MAP = {
     "一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10,
@@ -35,8 +48,16 @@ _CN_NUM_MAP = {
 }
 _GENERIC_CN_TERMS = {
     "第一季", "第二季", "第三季", "第四季", "第五季", "第六季", "第七季", "第八季",
-    "特别篇", "剧场版", "全集", "完结", "合集", "更新", "重制版", "电影版"
+    "第九季", "第十季", "第十一季", "第十二季",
+    "特别篇", "剧场版", "全集", "完结", "合集", "更新", "重制版", "电影版",
+    "导演剪辑版", "未删减版", "加长版", "粤语版", "国语版", "中英双字", "中文字幕",
+    "蓝光原盘", "番外", "外传", "前传", "后传", "修复版", "收藏版",
 }
+_GENERIC_CN_SEASON_RE = re.compile(r"^第[一二三四五六七八九十百\d]+季$")
+_COMMON_TECH_SHORT_WORDS = frozenset({
+    "mp4", "mkv", "avi", "mov", "wmv", "flv", "ts", "iso", "srt", "ass", "ssa", "vtt",
+    "4k", "8k", "2k", "hd", "fhd", "uhd", "sdr", "hdr", "dv", "web", "rip", "aac", "dts", "ddp", "raw",
+})
 
 
 def extract_chinese_subject(kw: str) -> str:
@@ -46,7 +67,10 @@ def extract_chinese_subject(kw: str) -> str:
     cn_chunks = re.findall(r"[\u4e00-\u9fa5]+", kw)
     if not cn_chunks:
         return ""
-    valid_chunks = [c for c in cn_chunks if len(c) >= 2 and c not in _GENERIC_CN_TERMS]
+    valid_chunks = [
+        c for c in cn_chunks
+        if len(c) >= 2 and c not in _GENERIC_CN_TERMS and not _GENERIC_CN_SEASON_RE.match(c)
+    ]
     if not valid_chunks:
         return ""
     return max(valid_chunks, key=len)
@@ -56,23 +80,20 @@ _GENERIC_LIBRARY_SKIP_FOLDERS = {
     "其他", "未整理", "待整理", "待分类", "临时", "新建文件夹", "temp", "trash", "recycle", "lost+found"
 }
 
-_DUP_SUFFIX_RE = re.compile(r"[\s\._-]*[\(\[（【]\s*([1-9]\d{0,2})\s*[\)\]）】]$")
+# 圆括号支持 1-99 的副本后缀 (1)/(2)；方括号仅支持 1-9 避免吞掉 [101]..[999] 集数标记
+_DUP_SUFFIX_RE = re.compile(
+    r"[\s\._-]*(?:[\(（]\s*([1-9]\d?)\s*[\)）]|[\[\【]\s*([1-9])\s*[\]\】])$"
+)
 
 
 def strip_duplicate_suffix(filename: str) -> tuple[str, int]:
-    """剥离 115 重复转存时自动追加的 (1)、(2)、（1）、（2）、 (1) 等冲突后缀。
-    返回 (clean_name, dup_index)：
-    - 若无后缀：返回 (原文件名, 0)
-    - 若有后缀：返回 (去除后缀后的规范文件名, 后缀编号数字)
-    同时兼容半角括号 ()、全角括号（）、中括号 []、全角中括号【】及有无前置空格。
-    排除 4 位年份（如 2019、2024），避免误伤正片标题年份。
-    """
+    """剥离 115 重复转存时自动追加的 (1)、(2)、（1）、（2）、[2] 等冲突后缀。"""
     root, ext = os.path.splitext(filename or "")
     m = _DUP_SUFFIX_RE.search(root)
     if m:
         clean_root = root[:m.start()].rstrip()
         try:
-            dup_idx = int(m.group(1))
+            dup_idx = int(m.group(1) or m.group(2) or 1)
         except ValueError:
             dup_idx = 1
         return f"{clean_root}{ext}", dup_idx
@@ -116,11 +137,31 @@ def normalize_title(s: str, fuzzy_t2s: bool = True) -> str:
     return re.sub(r"[^\w\u4e00-\u9fa5]+|_", "", s)
 
 
+_TRAILING_BRACKET_YEAR_RE = re.compile(r"[\s.\-_]*[\(\[\{（【]\s*(?:19\d{2}|20\d{2})\s*[\)\]\}）】]$")
+_TRAILING_DELIM_YEAR_RE = re.compile(r"[\s.\-_]+(?:19\d{2}|20\d{2})$")
+
+
+def _strip_single_trailing_year(text: str) -> str:
+    """安全剥离末尾单个发行年份（如 (2017)、[2024]、.2023），避免指数回溯及误剥片名数字（如 银翼杀手2049）。"""
+    s = (text or "").strip()
+    if not s:
+        return ""
+    m = _TRAILING_BRACKET_YEAR_RE.search(s)
+    if m:
+        rem = s[:m.start()].strip()
+        return rem if rem else s
+    m2 = _TRAILING_DELIM_YEAR_RE.search(s)
+    if m2:
+        rem = s[:m2.start()].strip()
+        return rem if rem else s
+    return s
+
+
 def extract_target_folder_name(target_dir: str) -> str:
     """从目标目录路径中提取匹配关键词：
     1. 优先取末级目录，若末级为季目录（如 Season 1、第1季、特别篇等），自动回溯上级剧名目录；
-    2. 若回溯后仍无中文（如 /电视剧/Drama/Season 1），尝试继续向上找包含中文的目录；
-    3. 自动剥离常见的年份后缀（如 (2023)、[2024]、.2023 等），提取出纯净剧名。
+    2. 仅当发生季目录回溯后仍无中文（如 /电视剧/Drama/Season 1），才不再强取父级通用库名（如 电视剧）；
+    3. 安全剥离单个末尾发行年份（如 (2023)、[2024]、.2023）。
     """
     parts = [p.strip() for p in (target_dir or "").strip().strip("/").split("/") if p.strip()]
     if not parts:
@@ -129,9 +170,7 @@ def extract_target_folder_name(target_dir: str) -> str:
     if idx > 0 and parse_season_number(parts[idx]) is not None:
         idx -= 1
     candidate = parts[idx]
-    if not _CHINESE_CHAR_RE.search(candidate) and idx > 0 and _CHINESE_CHAR_RE.search(parts[idx - 1]):
-        candidate = parts[idx - 1]
-    cleaned = re.sub(r"(?:[\s\.\-_]*[\(\[\{（【]?\s*(?:19\d{2}|20\d{2})\s*[\)\]\}）】]?)+$", "", candidate).strip()
+    cleaned = _strip_single_trailing_year(candidate)
     return cleaned or candidate
 
 
@@ -145,13 +184,14 @@ _AUTO_MOVE_SCAN_MAX_DIRS = 50
 _DIR_MATCH_MIN_SIZE = 10 * 1024 * 1024
 # 广告括号段：【更多高清影视请访问 www.xxx.com】/（www.xxx.com）等——比标题还长，匹配前必须剥离
 _AD_BRACKET_RE = re.compile(
-    r"【[^】]*(?:www\.|http)[^】]*】"
-    r"|（[^）]*(?:www\.|http)[^）]*）"
-    r"|\([^)]*(?:www\.|http)[^)]*\)", re.IGNORECASE)
+    r"【[^】]*(?:www\.|http|抢先看|最新电影|资源分享|扫码|关注)[^】]*】"
+    r"|（[^）]*(?:www\.|http|抢先看|最新电影|资源分享|扫码|关注)[^）]*）"
+    r"|\([^)]*(?:www\.|http)[^)]*\)"
+    r"|\[[^\]]*(?:www\.|http)[^\]]*\]", re.IGNORECASE)
 
 
 def _strip_ad_brackets(name: str) -> str:
-    """剥离目录名中含 www/http 的广告括号段（【…】/（…）/(…) 三种括号），还原真实标题。"""
+    """剥离目录名中含 www/http 或明显广告词的括号段，还原真实标题。"""
     cleaned = _AD_BRACKET_RE.sub(" ", name or "")
     return re.sub(r"\s{2,}", " ", cleaned).strip()
 
@@ -160,12 +200,13 @@ def _should_skip_auto_move_dir(dir_name: str) -> bool:
     low = (dir_name or "").strip().lower()
     if not low or low in _AUTO_MOVE_SKIP_SCAN_DIRS:
         return True
-    return any(extra in low for extra in _EXTRA_KEYWORDS)
+    return _has_extra_keyword(low)
 
 
 def collect_library_keyword_conflicts(targets: list[str], fuzzy_t2s: bool = True,
                                       scan_cache: dict | None = None,
-                                      create_missing: bool = True) -> set[str]:
+                                      create_missing: bool = True,
+                                      allow_english: bool = False) -> set[str]:
     """跨规则同名歧义预检：返回被 ≥2 个总库同时拥有的剧名关键词集合。
 
     对每个总库目标列出一级子目录，按与 move_matched_files_for_rule 完全相同的口径
@@ -191,22 +232,33 @@ def collect_library_keyword_conflicts(targets: list[str], fuzzy_t2s: bool = True
             cid = _pan().mkdirs(t) if create_missing else _pan().resolve_dir_cid(t)
         except Exception as e:
             if _pan()._hits_risk_keyword(str(e).lower()):
+                _pan().note_115_error(str(e))
                 raise
             cid = 0
         if not cid:
             per_rule.append(set())
             continue
-        if cid in entries_cache:
-            entries = entries_cache[cid]
+        cached = entries_cache.get(cid)
+        if isinstance(cached, tuple):
+            c_lim, c_entries = cached
+            entries = c_entries if (c_lim >= 2000 or len(c_entries) < c_lim) else None
+        elif isinstance(cached, list):
+            entries = cached
         else:
+            entries = None
+        if entries is None:
             try:
                 entries = _pan().list_entries(cid, limit=2000)
             except Exception as e:
                 if _pan()._hits_risk_keyword(str(e).lower()):
+                    _pan().note_115_error(str(e))
                     raise
                 entries = []
             if scan_cache is not None:
-                entries_cache[cid] = entries
+                entries_cache[cid] = (2000, entries)
+        if len(entries) >= 2000:
+            from ..core import logstream
+            logstream.warn("auto_move", f"同名歧义预检目录「{t}」条目达到 2000 上限，可能存在未检测剧目")
         kws: set[str] = set()
         for e in entries:
             if not e.get("is_dir"):
@@ -216,11 +268,17 @@ def collect_library_keyword_conflicts(targets: list[str], fuzzy_t2s: bool = True
                 continue
             if parse_season_number(nm) is not None:
                 continue
-            if not _CHINESE_CHAR_RE.search(nm):
+            if not allow_english and not _CHINESE_CHAR_RE.search(nm):
                 continue
-            nk = normalize_title(extract_target_folder_name(nm), fuzzy_t2s=fuzzy_t2s)
+            kw_raw = extract_target_folder_name(nm)
+            nk = normalize_title(kw_raw, fuzzy_t2s=fuzzy_t2s)
             if len(nk) >= 2:
                 kws.add(nk)
+            cn_subj = extract_chinese_subject(kw_raw)
+            if cn_subj:
+                cnk = normalize_title(cn_subj, fuzzy_t2s=fuzzy_t2s)
+                if len(cnk) >= 2:
+                    kws.add(cnk)
         per_rule.append(kws)
     seen: set[str] = set()
     ambiguous: set[str] = set()

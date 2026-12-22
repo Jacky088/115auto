@@ -134,17 +134,29 @@ def ignore_task(task_id: int, source: str = "web", account_id: int | None = None
     return {"ok": True, "code": "ignored", "msg": "已忽略此条目", "task": updated}
 
 
+def _commit_precheck_sync(aid: int) -> dict | None:
+    """同步预检系统运行态与 115 风控冷却（供提交队列前统一拦截，避免任务卡死 queued）。"""
+    from ...pan115 import client as _pan
+    if not is_system_running():
+        return {"ok": False, "code": "system_stopped", "msg": "系统处于停止状态，请先在顶栏点击「开始运行」后再提交执行！已为您保留已选条目。"}
+    cd = _pan.risk_cooldown_remaining(account_id=aid)
+    if cd > 0:
+        return {"ok": False, "code": "risk_cooldown", "msg": f"115 风控冷却中（剩余 {cd} 秒），请冷却结束后再提交队列！已为您保留已选条目。"}
+    return None
+
+
 def commit_staged_tasks(
     task_ids: list[int] | None = None,
     tg_batch_id: str = "",
     source: str = "web",
     account_id: int | None = None,
 ) -> dict:
-    """统一『🚀 提交队列』按钮逻辑：受顶部 running 开关与四方互斥保护，将 `staged -> queued` 并唤醒串行刮削执行。"""
+    """统一『🚀 提交队列』按钮逻辑：受顶部 running 开关、风控冷却、TMDB 配置与四方互斥保护，将 `staged -> queued` 并唤醒串行刮削执行。"""
     from ...pan115 import manager as _pan_mgr
     aid = _pan_mgr.resolve_account_id(account_id)
-    if not is_system_running():
-        return {"ok": False, "code": "system_stopped", "msg": "系统处于停止状态，请先在顶栏点击「开始运行」后再提交执行！已为您保留已选条目。"}
+    pre_err = _commit_precheck_sync(aid)
+    if pre_err is not None:
+        return pre_err
 
     active_mode = transfer_gate.get_active_mode(account_id=aid)
     if active_mode in ("organize", "auto_move", "strm", "dedupe") or (
@@ -199,8 +211,6 @@ def schedule_commit_runner_if_idle(account_id: int | None = None) -> bool:
     aid = _pan_mgr.resolve_account_id(account_id)
     ref_key = f"scrape:{aid}"
     t = _mw()._ACTIVE_TASK_REF.get(ref_key)
-    if t is None and aid == _pan_mgr.default_account_id():
-        t = _mw()._ACTIVE_TASK_REF.get("scrape")
     if t and not t.done():
         _mw().request_commit_wakeup(aid)
         return False
@@ -228,11 +238,16 @@ async def retry_recall_failed_task(task_row: dict) -> dict:
     from ...core.tmdb_scraper import compact_candidates, decide_match
     from .common import apply_subscription_tmdb, get_media_settings
 
+    from ...pan115 import client as _pan, manager as _pan_mgr
+
     aid = int(task_row.get("account_id") or 1)
-    if not is_system_running():
+    if not await asyncio.to_thread(is_system_running):
         return {"ok": False, "code": 400, "msg": "系统处于停止状态，请先点击顶栏「开始运行」"}
     if not await asyncio.to_thread(lambda: bool(db.get_setting("media_scrape_enabled", False))):
         return {"ok": False, "code": 400, "msg": "「媒体刮削」功能总开关已关闭，请先在「策略与设置」中开启"}
+    cd = await asyncio.to_thread(_pan.risk_cooldown_remaining, aid)
+    if cd > 0:
+        return {"ok": False, "code": 409, "msg": f"115 风控冷却中（剩余 {cd} 秒），请稍后再重试"}
 
     tid = int(task_row["id"])
     settings = await asyncio.to_thread(get_media_settings, aid)
@@ -245,15 +260,20 @@ async def retry_recall_failed_task(task_row: dict) -> dict:
         raw_p = json.loads(task_row.get("parsed_json") or "{}")
     except Exception:
         raw_p = {}
-    pm = parse_media_filename(str(task_row.get("orig_name") or ""))
-    for k in ("title", "alt_title", "year", "media_type", "season", "episode", "tmdb_id"):
+    pm = parse_media_filename(str(task_row.get("orig_name") or ""), is_dir=bool(raw_p.get("is_bdmv")))
+    for k in ("title", "alt_title", "year", "media_type", "season", "episode", "episode_end", "part", "tmdb_id"):
         if k in raw_p and raw_p[k] not in (None, ""):
             setattr(pm, k, raw_p[k])
+    if raw_p.get("is_special"):
+        pm.is_special = True
+    if raw_p.get("is_bdmv"):
+        pm.is_bdmv = True
     if not isinstance(pm, ParsedMedia):
         pm = parse_media_filename(str(task_row.get("orig_name") or ""))
 
     type_hint = str(task_row.get("media_type") or "auto")
-    await asyncio.to_thread(apply_subscription_tmdb, pm, type_hint)
+    with _pan_mgr.account_scope(aid):
+        await asyncio.to_thread(apply_subscription_tmdb, pm, type_hint, account_id=aid)
     scored = await run_ext_thread(_mw().recall_and_score, pm, api_key, type_hint, None)
     conf_th = float(settings.get("media_scrape_confidence_threshold", 85) or 85)
     margin_th = float(settings.get("media_scrape_margin_threshold", 12) or 12)
@@ -269,8 +289,8 @@ async def retry_recall_failed_task(task_row: dict) -> dict:
             db.execute,
             "UPDATE media_tasks SET status='queued', selected_tmdb_id=?, selected_kind=?, "
             "selected_title=?, selected_year=?, confidence=?, candidates_json=?, error='', updated_at=? "
-            "WHERE id=? AND status='failed'",
-            (int(top1["tmdb_id"]), top1["kind"], top1["title"], str(top1.get("year") or ""), conf, cjson, now, tid),
+            "WHERE id=? AND account_id=? AND task_kind='scrape' AND status='failed'",
+            (int(top1["tmdb_id"]), top1["kind"], top1["title"], str(top1.get("year") or ""), conf, cjson, now, tid, aid),
         )
         if not changed:
             return {"ok": False, "code": 409, "msg": "任务状态已变化，请刷新后重试"}
@@ -280,8 +300,8 @@ async def retry_recall_failed_task(task_row: dict) -> dict:
     changed = await asyncio.to_thread(
         db.execute,
         "UPDATE media_tasks SET status='need_confirm', confidence=?, candidates_json=?, error='', updated_at=? "
-        "WHERE id=? AND status='failed'",
-        (conf, cjson, now, tid),
+        "WHERE id=? AND account_id=? AND task_kind='scrape' AND status='failed'",
+        (conf, cjson, now, tid, aid),
     )
     if not changed:
         return {"ok": False, "code": 409, "msg": "任务状态已变化，请刷新后重试"}

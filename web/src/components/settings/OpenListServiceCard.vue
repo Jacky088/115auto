@@ -8,7 +8,7 @@
       </div>
       <div class="openlist-head-right">
         <span class="openlist-meta-time">最近检测：{{ checkedAtText }}</span>
-        <el-button size="small" :loading="probing" :disabled="!cfg.media_openlist_enabled" @click="runProbe">
+        <el-button size="small" :loading="probing" :disabled="!cfg.media_openlist_enabled" @click="runProbe(false)">
           立即检测
         </el-button>
       </div>
@@ -18,29 +18,49 @@
       本页 OpenList 配置为独立保存：开关切换后立即生效；访问地址、请求超时与巡检周期修改后需点击「保存连接参数」，管理员凭据需点击「保存并验证」。
     </div>
 
+    <div v-if="loadError" class="tip-box is-warn" style="margin-bottom: 12px; display: flex; align-items: center; justify-content: space-between; gap: 10px">
+      <span>OpenList 服务信息读取失败：{{ loadError }}</span>
+      <el-button size="small" type="danger" plain @click="loadAll">重试</el-button>
+    </div>
+
     <div class="feature-switches-grid" style="margin-bottom: 14px">
       <div class="feature-switch-pill" :class="{ 'is-active': cfg.media_openlist_enabled }">
-        <div class="feature-switch-info">
-          <div class="feature-title">启用 OpenList 服务联动</div>
+        <div class="feature-meta">
+          <div class="feature-name">启用 OpenList 服务联动</div>
           <div class="feature-hint">用于媒体直链检测与各工作区挂载映射，关闭时不发起任何连接</div>
         </div>
-        <el-switch v-model="cfg.media_openlist_enabled" @change="saveConfig" />
+        <el-switch
+          v-model="cfg.media_openlist_enabled"
+          :loading="savingCfg"
+          :disabled="savingCfg"
+          @change="(v) => saveSwitch('media_openlist_enabled', v)"
+        />
       </div>
 
       <div class="feature-switch-pill" :class="{ 'is-active': cfg.media_openlist_verify_tls }">
-        <div class="feature-switch-info">
-          <div class="feature-title">校验服务端证书</div>
+        <div class="feature-meta">
+          <div class="feature-name">校验服务端证书</div>
           <div class="feature-hint">内网使用自签证书时可关闭此项</div>
         </div>
-        <el-switch v-model="cfg.media_openlist_verify_tls" @change="saveConfig" />
+        <el-switch
+          v-model="cfg.media_openlist_verify_tls"
+          :loading="savingCfg"
+          :disabled="savingCfg"
+          @change="(v) => saveSwitch('media_openlist_verify_tls', v)"
+        />
       </div>
 
       <div class="feature-switch-pill" :class="{ 'is-active': cfg.media_openlist_notify }">
-        <div class="feature-switch-info">
-          <div class="feature-title">异常状态提醒</div>
+        <div class="feature-meta">
+          <div class="feature-name">异常状态提醒</div>
           <div class="feature-hint">仅在服务可用状态发生变化时发送 Telegram 通知</div>
         </div>
-        <el-switch v-model="cfg.media_openlist_notify" @change="saveConfig" />
+        <el-switch
+          v-model="cfg.media_openlist_notify"
+          :loading="savingCfg"
+          :disabled="savingCfg"
+          @change="(v) => saveSwitch('media_openlist_notify', v)"
+        />
       </div>
     </div>
 
@@ -56,9 +76,9 @@
 
     <el-form-item label="请求超时与巡检：">
       <div class="openlist-mount-row">
-        <el-input-number v-model="cfg.media_openlist_timeout_seconds" :min="3" :max="30" :step="1" :precision="0" size="small" />
+        <el-input-number v-model="cfg.media_openlist_timeout_seconds" :min="3" :max="30" :step="1" :step-strictly="true" :precision="0" size="small" />
         <span class="openlist-unit">秒超时</span>
-        <el-input-number v-model="cfg.media_openlist_health_interval" :min="60" :max="3600" :step="30" :precision="0" size="small" style="margin-left: 12px" />
+        <el-input-number v-model="cfg.media_openlist_health_interval" :min="60" :max="3600" :step="30" :step-strictly="true" :precision="0" size="small" style="margin-left: 12px" />
         <span class="openlist-unit">秒巡检周期</span>
       </div>
     </el-form-item>
@@ -70,15 +90,15 @@
           <span class="openlist-unit">账号：{{ cred.username }}</span>
         </div>
         <div class="openlist-cred-actions">
-          <el-button text type="primary" size="small" @click="editingCred = true">更换</el-button>
-          <el-button text type="danger" size="small" @click="clearCred">清除</el-button>
+          <el-button text type="primary" size="small" :disabled="clearingCred" @click="editingCred = true">更换</el-button>
+          <el-button text type="danger" size="small" :loading="clearingCred" :disabled="clearingCred" @click="clearCred">清除</el-button>
         </div>
       </div>
 
       <div v-else style="width: 100%; max-width: 420px">
-        <el-input v-model="credForm.username" placeholder="管理员账号（默认 admin）" style="margin-bottom: 8px" />
-        <el-input v-model="credForm.password" type="password" show-password placeholder="管理员密码" style="margin-bottom: 8px" />
-        <el-input v-if="need2fa" v-model="credForm.otp_code" placeholder="请输入 6 位两步验证码" maxlength="6" style="margin-bottom: 8px" />
+        <el-input v-model="credForm.username" autocomplete="off" placeholder="管理员账号（默认 admin）" style="margin-bottom: 8px" />
+        <el-input v-model="credForm.password" type="password" autocomplete="new-password" show-password placeholder="管理员密码" style="margin-bottom: 8px" />
+        <el-input v-if="need2fa" v-model="credForm.otp_code" autocomplete="one-time-code" placeholder="请输入 6 位两步验证码" maxlength="6" style="margin-bottom: 8px" />
         <div class="openlist-cred-actions">
           <el-button type="primary" size="small" :loading="savingCred" @click="saveCred">保存并验证</el-button>
           <el-button v-if="cred.configured" size="small" @click="cancelEditCred">取消</el-button>
@@ -88,6 +108,17 @@
 
     <div v-if="status.detail && cfg.media_openlist_enabled" class="tip-box" :class="statusHealthy ? 'is-success' : 'is-warn'" style="margin-bottom: 8px">
       状态说明：{{ status.detail }}（存储：共 {{ status.storages?.total || 0 }} 个，正常 {{ status.storages?.work || 0 }} 个）
+    </div>
+
+    <div v-if="cfg.media_openlist_enabled && mappingIssues.length" class="tip-box is-warn" style="margin-bottom: 8px">
+      <div style="font-weight: 600; margin-bottom: 4px">工作区挂载映射异常明细：</div>
+      <ul class="openlist-issue-list">
+        <li v-for="item in mappingIssues" :key="item.account_id || item.account_name">
+          <strong>{{ item.account_name || `工作区 #${item.account_id}` }}</strong>
+          <template v-if="item.fs_mount">（{{ item.fs_mount }}）</template>
+          ：{{ item.detail || item.mapping }}
+        </li>
+      </ul>
     </div>
 
     <div class="tip-box is-warn">
@@ -127,13 +158,16 @@ const editingCred = ref(false)
 const need2fa = ref(false)
 const savingCfg = ref(false)
 const savingCred = ref(false)
+const clearingCred = ref(false)
 const probing = ref(false)
+const loadError = ref('')
 
 const checkedAtText = computed(() => (status.value.checked_at ? fmtTime(status.value.checked_at) : '尚未检测'))
 
-// 工作区映射异常（未映射不算异常）：存在时即使服务本身可用也要提示降级
-const mappingIssueCount = computed(() => (status.value.accounts || [])
-  .filter((a) => !['ok', 'unmapped'].includes(String(a?.mapping || ''))).length)
+// 工作区映射异常（未映射不算异常）：存在时即使服务本身可用也要提示降级并列出受影响工作区
+const mappingIssues = computed(() => (status.value.accounts || [])
+  .filter((a) => !['ok', 'unmapped'].includes(String(a?.mapping || ''))))
+const mappingIssueCount = computed(() => mappingIssues.value.length)
 const statusHealthy = computed(() => Boolean(
   status.value.reachable
   && status.value.auth === 'ok'
@@ -152,18 +186,39 @@ const statusBadge = computed(() => {
   return { type: 'success', text: '正常' }
 })
 
-async function loadAll() {
+async function loadAll(preserveCredForm = false) {
+  loadError.value = ''
   try {
     const [c, s, cr] = await Promise.all([api.openlistConfig(), api.openlistStatus(), api.openlistGetCred()])
     Object.assign(cfg, c || {})
     status.value = s || status.value
     Object.assign(cred, cr || {})
-    credForm.username = cred.username || cfg.media_openlist_username || 'admin'
+    if (!preserveCredForm) {
+      credForm.username = cred.username || cfg.media_openlist_username || 'admin'
+    }
     need2fa.value = !!cred.need_2fa
-  } catch { /* ignore */ }
+  } catch (e) {
+    loadError.value = errMsg(e, '加载失败')
+  }
+}
+
+async function saveSwitch(key, val) {
+  if (savingCfg.value) return
+  savingCfg.value = true
+  try {
+    const res = await api.openlistSaveConfig({ [key]: val })
+    Object.assign(cfg, res?.config || {})
+    toast.success('已保存 OpenList 开关设置')
+  } catch (e) {
+    cfg[key] = !val
+    toast.error(errMsg(e))
+  } finally {
+    savingCfg.value = false
+  }
 }
 
 async function saveConfig() {
+  if (savingCfg.value) return
   savingCfg.value = true
   try {
     const res = await api.openlistSaveConfig({ ...cfg })
@@ -171,18 +226,19 @@ async function saveConfig() {
     toast.success('已保存 OpenList 服务配置')
   } catch (e) {
     toast.error(errMsg(e))
-    await loadAll()
+    await loadAll(true)
   } finally {
     savingCfg.value = false
   }
 }
 
-async function runProbe() {
+async function runProbe(silent429 = false) {
   probing.value = true
   try {
     status.value = await api.openlistProbe()
     toast.success('已完成服务探测')
   } catch (e) {
+    if (silent429 && e?.response?.status === 429) return
     toast.error(errMsg(e))
   } finally {
     probing.value = false
@@ -209,7 +265,7 @@ async function saveCred() {
     editingCred.value = false
     need2fa.value = false
     toast.success('OpenList 凭据验证并保存成功')
-    await runProbe()
+    await runProbe(true)
   } catch (e) {
     const msg = errMsg(e)
     if (msg.includes('两步验证')) need2fa.value = true
@@ -220,25 +276,42 @@ async function saveCred() {
 }
 
 function cancelEditCred() {
+  credForm.username = cred.username || cfg.media_openlist_username || 'admin'
   credForm.password = ''
   credForm.otp_code = ''
   editingCred.value = false
 }
 
 async function clearCred() {
+  if (clearingCred.value) return
   const ok = await confirmAction({
     title: '清除 OpenList 管理员凭据',
     message: '清除后将无法读取 OpenList 存储与探测状态，确认继续？',
     confirmText: '确认清除',
-    type: 'danger',
+    danger: true,
   })
   if (!ok) return
+  clearingCred.value = true
   try {
     await api.openlistClearCred()
     cred.configured = false
+    cred.need_2fa = false
+    need2fa.value = false
+    editingCred.value = false
+    status.value = {
+      enabled: cfg.media_openlist_enabled,
+      checked_at: 0,
+      latency_ms: 0,
+      reachable: false,
+      auth: 'unknown',
+      storages: { total: 0, work: 0, broken: 0 },
+      detail: '',
+    }
     toast.success('已清除 OpenList 凭据')
   } catch (e) {
     toast.error(errMsg(e))
+  } finally {
+    clearingCred.value = false
   }
 }
 

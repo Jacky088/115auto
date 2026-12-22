@@ -71,7 +71,7 @@
           </label>
           <label class="bundle-check">
             <el-switch v-model="f.bundle_include_credentials" @change="emit('dirty')" />
-            <span>包含凭据与 Session（115 Cookie / TG Session / 加密密钥 / 登录密码 / OpenList 管理员凭据，导出需验证密码）</span>
+            <span>包含凭据与登录会话（115 Cookie / TG 会话 / 加密密钥 / 登录密码 / OpenList 管理员凭据，导出需验证密码）</span>
           </label>
         </div>
         <div class="range-row" style="margin-top: 2px">
@@ -104,7 +104,7 @@
             </template>
           </span>
         </div>
-        <div v-if="f.bundle_include_credentials" class="tip warn-text">
+        <div v-if="f.bundle_include_credentials" class="tip-box is-warn" style="width: 100%">
           安全提示：含凭据的迁移包等同于完整账号与登录权限，请勿上传至公网网盘或分享给他人。
         </div>
       </div>
@@ -162,7 +162,7 @@
         <div class="bundle-switch-group">
           <label class="bundle-check">
             <el-switch v-model="f.bundle_restore_credentials" @change="emit('dirty')" />
-            <span>覆盖恢复凭据与 Session（开启后恢复前需输入当前登录密码，不判断包内是否含凭据；关闭则保留本机密码与登录态）</span>
+            <span>覆盖恢复凭据与登录会话（开启后恢复前需输入当前登录密码，不判断包内是否含凭据；关闭则保留本机密码与登录态）</span>
           </label>
           <label class="bundle-check">
             <el-switch v-model="f.bundle_restore_meta" @change="emit('dirty')" />
@@ -173,7 +173,7 @@
           <div class="tip">{{ bundlePhase }}</div>
           <el-progress :percentage="bundleProgress" :stroke-width="14" />
         </div>
-        <div class="tip">
+        <div class="tip-box" style="width: 100%">
           支持最大 <b>2 GB</b> 迁移包（导入前请先在顶栏点「停止运行」）；恢复后系统保持停止，当前页面会自动续签保持登录，恢复前签发的其他登录会话将失效，其他设备需重新登录。
         </div>
       </div>
@@ -194,7 +194,7 @@ const props = defineProps({
   fmtBackupCounts: { type: Function, required: true },
 })
 
-const emit = defineEmits(['dirty', 'export-webdav', 'open-webdav-restore'])
+const emit = defineEmits(['dirty', 'clear-dirty', 'export-webdav', 'open-webdav-restore'])
 
 const bundleEst = ref(null)
 const estLoading = ref(false)
@@ -242,6 +242,7 @@ const estBundleBytes = computed(() => {
 })
 
 const exportBundle = async () => {
+  if (bundleExporting.value) return
   let password = ''
   try {
     if (props.f.bundle_include_credentials) {
@@ -275,13 +276,15 @@ const exportBundle = async () => {
     const m = cd.match(/filename="?([^";]+)"?/)
     a.download = m ? m[1] : 'autosave_migration.zip'
     a.click()
-    URL.revokeObjectURL(url)
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
     saveOk(
       '整机迁移包已导出',
-      props.f.bundle_include_credentials ? '已包含凭据与 Session，请妥善加密保管' : '已打包数据库与所选元数据（不含敏感凭据）',
+      props.f.bundle_include_credentials ? '已包含凭据与登录会话，请妥善加密保管' : '已打包数据库与所选元数据（不含敏感凭据）',
     )
   } catch (e) {
-    if (e !== 'cancel' && e?.message !== 'cancel') ElMessage.error(await extractBlobErr(e))
+    if (e !== 'cancel' && e !== 'close' && e?.message !== 'cancel' && e?.message !== 'close') {
+      ElMessage.error(await extractBlobErr(e))
+    }
   } finally {
     bundleExporting.value = false
   }
@@ -290,6 +293,7 @@ const exportBundle = async () => {
 const onBundleFile = (ev) => {
   const file = ev.target.files?.[0] || null
   ev.target.value = ''
+  bundleFile.value = null
   if (!file) return
   if (file.size > MAX_BUNDLE_BYTES) {
     alertWarning({ title: '迁移包体积超限', message: `迁移包体积超过 2 GB 上限（当前 ${fmtSize(file.size)}），请导出「数据库 + .nfo」版本后再迁移` })
@@ -324,9 +328,12 @@ const doBundleRestore = async () => {
     const restoreCreds = !!props.f.bundle_restore_credentials
     const restoreMeta = props.f.bundle_restore_meta !== undefined ? props.f.bundle_restore_meta : true
 
-    const credLine = p.has_credentials
-      ? (restoreCreds
-        ? `凭据与 Session：包内包含（${(p.credential_files || []).join('、')}），将【覆盖本机凭据与密码】`
+    const hasCredFiles = Boolean(p.include_credentials || (p.credential_files || []).length)
+    const willRestoreCreds = Boolean(restoreCreds && hasCredFiles)
+    const credNames = (p.credential_files || []).join('、')
+    const credLine = hasCredFiles
+      ? (willRestoreCreds
+        ? `凭据与 Session：${credNames ? `包内包含（${credNames}）` : '包内包含凭据'}，将【覆盖本机凭据与密码】`
         : '凭据与 Session：包内包含，当前设为【保留本机凭据（跳过覆盖）】')
       : '凭据与 Session：包内未包含，将保留本机密码与登录态'
     const metaLine = p.has_meta
@@ -350,7 +357,7 @@ const doBundleRestore = async () => {
     if (!ok) return
 
     let restorePassword = ''
-    if (restoreCreds) {
+    if (willRestoreCreds) {
       const pwRes = await ElMessageBox.prompt(
         '恢复将覆盖本机凭据与登录密码，并轮换登录密钥。请输入当前登录密码确认：',
         '安全验证',
@@ -370,9 +377,9 @@ const doBundleRestore = async () => {
 
     bundleProgress.value = 0
     bundlePhase.value = '正在上传并写入整机数据（2/2）'
-    const qs = `restore_credentials=${restoreCreds ? 'true' : 'false'}&restore_meta=${restoreMeta ? 'true' : 'false'}`
+    const qs = `restore_credentials=${willRestoreCreds ? 'true' : 'false'}&restore_meta=${restoreMeta ? 'true' : 'false'}`
     const restoreHeaders = { 'Content-Type': 'application/octet-stream' }
-    if (restoreCreds) restoreHeaders['X-Restore-Password'] = encodeURIComponent(restorePassword)
+    if (willRestoreCreds) restoreHeaders['X-Restore-Password'] = encodeURIComponent(restorePassword)
     const { data: res } = await api.post(`/api/backup/bundle/restore?${qs}`, file, {
       timeout: 600000,
       headers: restoreHeaders,
@@ -382,16 +389,22 @@ const doBundleRestore = async () => {
     })
     bundleProgress.value = 100
     const rc = res.counts || {}
-    await ElMessageBox.alert(
-      `迁移包恢复完成：设置 ${rc.settings || 0} 项、${props.fmtBackupCounts(rc)}；` +
-      `凭据${res.restored_credentials ? '已还原' : '未覆盖'}；` +
-      `本地元数据写入 ${res.meta_files_restored || 0} 个文件。页面即将刷新。`,
-      '迁移恢复成功',
-      { confirmButtonText: '刷新页面' },
-    )
-    location.reload()
+    try {
+      await ElMessageBox.alert(
+        `迁移包恢复完成：设置 ${rc.settings || 0} 项、${props.fmtBackupCounts(rc)}；` +
+        `凭据${res.restored_credentials ? '已还原' : '未覆盖'}；` +
+        `本地元数据写入 ${res.meta_files_restored || 0} 个文件。页面即将刷新。`,
+        '迁移恢复成功',
+        { confirmButtonText: '刷新页面' },
+      )
+    } catch { /* 关闭弹窗仍继续刷新 */ } finally {
+      emit('clear-dirty')
+      location.reload()
+    }
   } catch (e) {
-    if (e !== 'cancel' && e?.message !== 'cancel') ElMessage.error(errMsg(e))
+    if (e !== 'cancel' && e !== 'close' && e?.message !== 'cancel' && e?.message !== 'close') {
+      ElMessage.error(errMsg(e))
+    }
   } finally {
     bundleRestoring.value = false
     bundlePhase.value = ''

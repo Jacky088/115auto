@@ -7,9 +7,16 @@
           <el-tag size="small" class="count-tag">共 {{ total }} 条日志</el-tag>
           <span class="tip">系统自动保留最近 7 天日志，到期自动清理</span>
         </div>
-        <el-button @click="exportTxt">{{ selDate ? '导出当天全部日志' : '导出近 7 天全部日志' }}</el-button>
+        <el-button :loading="exporting" :disabled="exporting" @click="exportTxt">
+          {{ selDate ? '导出当天全部日志' : '导出近 7 天全部日志' }}
+        </el-button>
       </div>
     </template>
+
+    <div v-if="daysError" class="tip-box is-warn mb12" style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap">
+      <span>⚠️ 按天统计加载失败：{{ daysError }}（已为你回退查询最近 7 天日志）</span>
+      <el-button size="small" type="warning" plain @click="loadDays()">重新加载</el-button>
+    </div>
 
     <!-- 按天选择 -->
     <div class="day-chips" v-loading="daysLoading">
@@ -32,11 +39,13 @@
     <!-- 筛选 -->
     <div class="toolbar filter-toolbar" style="margin-top: 14px">
       <div class="filter-selects">
-        <span class="m-chip" :class="{ active: includeAll }" role="button" tabindex="0"
-              :aria-pressed="includeAll" title="开启后按全部工作区统计与查询，关闭时仅看当前工作区"
-              @click="toggleIncludeAll" @keydown.enter="toggleIncludeAll" @keydown.space.prevent="toggleIncludeAll">
-          全部工作区
-        </span>
+        <el-tooltip content="开启后按全部工作区统计与查询，关闭时仅看当前工作区" placement="top" effect="dark">
+          <span class="m-chip" :class="{ active: includeAll }" role="button" tabindex="0"
+                :aria-pressed="includeAll"
+                @click="toggleIncludeAll" @keydown.enter="toggleIncludeAll" @keydown.space.prevent="toggleIncludeAll">
+            全部工作区
+          </span>
+        </el-tooltip>
         <el-select v-model="filter.level" clearable placeholder="级别" class="filter-level" @change="loadFromFirstPage">
           <el-option label="信息" value="info" />
           <el-option label="警告" value="warn" />
@@ -120,6 +129,7 @@ const accountLabel = (id) => {
 
 const days = ref([])
 const daysLoading = ref(false)
+const daysError = ref('')
 const selDate = ref('')
 const modules = ref([])
 // 与仪表盘实时日志共用「全部工作区」会话内偏好
@@ -131,6 +141,7 @@ const total = ref(0)
 const page = ref(1)
 const size = ref(50)  // 每页条数：默认 50，可在分页器里切换（20/50/100）
 const loading = ref(false)
+const exporting = ref(false)
 const filter = reactive({ level: '', module: '', search: '' })
 
 // 切换每页条数：回到第 1 页并重新加载
@@ -152,26 +163,43 @@ const dayLabel = (d) => {
   return s.slice(5)
 }
 
+let daysSeq = 0
 const loadDays = async (silent = false) => {
-  if (!silent) daysLoading.value = true
+  const seq = ++daysSeq
+  if (!silent) {
+    daysLoading.value = true
+    daysError.value = ''
+  }
   try {
     const { data } = await api.get('/api/logs/days', { params: { include_all: includeAll.value } })
-    days.value = Array.isArray(data) ? data : []
-    if (!selDate.value && days.value.length) {
-      selDate.value = days.value[0].d
+    if (seq !== daysSeq) return false
+    const list = Array.isArray(data) ? data : []
+    days.value = list
+    daysError.value = ''
+    if (!selDate.value || !list.some((x) => x.d === selDate.value)) {
+      selDate.value = list[0]?.d || ''
     }
     return true
   } catch (e) {
-    if (!silent) ElMessage.error(errMsg(e))
+    if (seq !== daysSeq) return false
+    if (!silent) daysError.value = errMsg(e)
     return false
   } finally {
-    if (!silent) daysLoading.value = false
+    if (!silent && seq === daysSeq) daysLoading.value = false
   }
 }
 
+let modulesSeq = 0
 const loadModules = async () => {
+  const seq = ++modulesSeq
   try {
-    modules.value = (await api.get('/api/logs/modules', { params: { include_all: includeAll.value } })).data
+    const data = (await api.get('/api/logs/modules', { params: { include_all: includeAll.value } })).data
+    if (seq !== modulesSeq) return
+    const list = Array.isArray(data) ? data : []
+    modules.value = list
+    if (filter.module && !list.includes(filter.module)) {
+      filter.module = ''
+    }
   } catch { /* 模块列表加载失败不阻塞日志主表，筛选下拉降级为空 */ }
 }
 
@@ -202,8 +230,15 @@ const load = async () => {
                 page: page.value, size: size.value },
     })
     if (seq !== loadSeq) return  // 丢弃过期响应，防止快速筛选时旧页覆盖新页
-    items.value = data.items
-    total.value = data.total
+    const nextItems = data.items || []
+    const nextTotal = data.total || 0
+    if (page.value > 1 && nextItems.length === 0 && nextTotal > 0) {
+      page.value = Math.max(1, Math.ceil(nextTotal / size.value))
+      load()
+      return
+    }
+    items.value = nextItems
+    total.value = nextTotal
   } catch (e) {
     if (seq === loadSeq) ElMessage.error(errMsg(e))
   } finally {
@@ -215,16 +250,27 @@ const load = async () => {
 const loadFromFirstPage = () => { page.value = 1; load() }
 
 const exportTxt = async () => {
+  if (exporting.value) return
+  exporting.value = true
   try {
     const resp = await api.get('/api/logs/export', {
-      params: { date: selDate.value, include_all: includeAll.value }, responseType: 'blob',
+      params: {
+        date: selDate.value,
+        level: filter.level,
+        module: filter.module,
+        search: filter.search,
+        include_all: includeAll.value,
+      },
+      responseType: 'blob',
     })
     const url = URL.createObjectURL(resp.data)
     const a = document.createElement('a')
     a.href = url
     a.download = `logs_${includeAll.value ? 'all_' : ''}${selDate.value || '7days'}.txt`
+    document.body.appendChild(a)
     a.click()
-    URL.revokeObjectURL(url)
+    document.body.removeChild(a)
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
   } catch (e) {
     // blob 响应的错误信息也是 blob
     let msg = errMsg(e, '导出失败')
@@ -232,13 +278,14 @@ const exportTxt = async () => {
       try { msg = JSON.parse(await e.response.data.text()).detail || msg } catch { /* keep */ }
     }
     ElMessage.error(msg)
+  } finally {
+    exporting.value = false
   }
 }
 
 onMounted(async () => {
-  const daysOk = await loadDays()
-  await loadModules()
-  if (daysOk) load()
+  await Promise.all([loadDays(), loadModules()])
+  load()
 })
 </script>
 

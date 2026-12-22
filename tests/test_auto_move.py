@@ -126,10 +126,10 @@ def test_extract_target_folder_name():
 
 
 def test_chinese_matching_logic():
+    from backend.pan115.auto_move_utils import _has_extra_keyword
+
     chinese_re = pan._CHINESE_CHAR_RE
     media_exts = pan._MEDIA_EXTENSIONS
-    extra_kws = pan._EXTRA_KEYWORDS
-
     def is_match(name: str, kw: str) -> bool:
         if not name:
             return False
@@ -138,10 +138,8 @@ def test_chinese_matching_logic():
             return False
         if not chinese_re.search(name):
             return False
-        name_lower = name.lower()
-        for extra in extra_kws:
-            if extra not in kw.lower() and extra in name_lower:
-                return False
+        if _has_extra_keyword(name):
+            return False
         norm_kw = pan.normalize_title(kw, fuzzy_t2s=True)
         norm_name = pan.normalize_title(name, fuzzy_t2s=True)
         return bool(norm_kw and norm_kw in norm_name)
@@ -206,6 +204,7 @@ def test_mixed_cn_en_matching():
 
     with patch.object(pan, "_get_client", return_value=mock_client), \
          patch.object(pan, "mkdirs", side_effect=lambda p: 300 if "Doctor" in p else 100), \
+         patch.object(pan, "resolve_dir_cid", side_effect=lambda p: 300 if "Doctor" in p else 100), \
          patch.object(pan, "list_file_names", return_value=set()), \
          patch("time.sleep", return_value=None):
 
@@ -245,6 +244,7 @@ def test_move_matched_files_exact_mock():
 
     with patch.object(pan, "_get_client", return_value=mock_client), \
          patch.object(pan, "mkdirs", side_effect=lambda p: 200 if "庆余年" in p else 100), \
+         patch.object(pan, "resolve_dir_cid", side_effect=lambda p: 200 if "庆余年" in p else 100), \
          patch.object(pan, "list_file_names", return_value=set()), \
          patch("time.sleep", return_value=None):
 
@@ -279,6 +279,7 @@ def test_move_matched_files_library_mode():
 
     with patch.object(pan, "_get_client", return_value=mock_client), \
          patch.object(pan, "mkdirs", side_effect=lambda p: 200 if p == "/电视剧" else 100), \
+         patch.object(pan, "resolve_dir_cid", side_effect=lambda p: 200 if p == "/电视剧" else 100), \
          patch.object(pan, "list_file_names", return_value=set()), \
          patch("time.sleep", return_value=None):
 
@@ -534,6 +535,7 @@ def test_security_audit_cases():
 
     with patch("backend.pan115.client._get_client", return_value=fake_client), \
          patch("backend.pan115.client.mkdirs", side_effect=lambda p: 100 if "源" in p else 200), \
+         patch("backend.pan115.client.resolve_dir_cid", side_effect=lambda p: 100 if "源" in p else 200), \
          patch("backend.pan115.client.pace_factor", return_value=0.0), \
          patch("time.sleep", return_value=None):
 
@@ -585,6 +587,7 @@ def test_duplicate_suffix_deduplication():
 
     with patch("backend.pan115.client._get_client", return_value=fake_client_a), \
          patch("backend.pan115.client.mkdirs", side_effect=lambda p: 100 if "源" in p else 200), \
+         patch("backend.pan115.client.resolve_dir_cid", side_effect=lambda p: 100 if "源" in p else 200), \
          patch("backend.pan115.client.pace_factor", return_value=0.0), \
          patch("time.sleep", return_value=None):
 
@@ -613,6 +616,7 @@ def test_duplicate_suffix_deduplication():
 
     with patch("backend.pan115.client._get_client", return_value=fake_client_b), \
          patch("backend.pan115.client.mkdirs", side_effect=lambda p: 100 if "源" in p else 200), \
+         patch("backend.pan115.client.resolve_dir_cid", side_effect=lambda p: 100 if "源" in p else 200), \
          patch("backend.pan115.client.pace_factor", return_value=0.0), \
          patch("time.sleep", return_value=None):
 
@@ -642,6 +646,7 @@ def test_duplicate_suffix_deduplication():
 
     with patch("backend.pan115.client._get_client", return_value=fake_client_c), \
          patch("backend.pan115.client.mkdirs", side_effect=lambda p: 100 if "源" in p else 200), \
+         patch("backend.pan115.client.resolve_dir_cid", side_effect=lambda p: 100 if "源" in p else 200), \
          patch("backend.pan115.client.pace_factor", return_value=0.0), \
          patch("time.sleep", return_value=None):
 
@@ -670,6 +675,7 @@ def test_duplicate_suffix_deduplication():
 
     with patch("backend.pan115.client._get_client", return_value=fake_client_d), \
          patch("backend.pan115.client.mkdirs", side_effect=lambda p: 100 if "源" in p else 200), \
+         patch("backend.pan115.client.resolve_dir_cid", side_effect=lambda p: 100 if "源" in p else 200), \
          patch("backend.pan115.client.pace_factor", return_value=0.0), \
          patch("time.sleep", return_value=None):
 
@@ -775,6 +781,7 @@ def test_two_layer_bfs_pruning_budget_and_cache():
 
     with patch("backend.pan115.client._get_client", return_value=fake_client), \
          patch("backend.pan115.client.mkdirs", side_effect=lambda p: 100 if "最近接收" in p else 200), \
+         patch("backend.pan115.client.resolve_dir_cid", side_effect=lambda p: 100 if "最近接收" in p else 200), \
          patch("backend.pan115.client.list_entries", side_effect=fake_list_entries), \
          patch("backend.pan115.client.list_file_names", side_effect=fake_list_names), \
          patch("backend.pan115.client.pace_factor", return_value=0.0), \
@@ -835,6 +842,7 @@ def test_two_layer_bfs_pruning_budget_and_cache():
     with patch("backend.pan115.client._get_client", return_value=fake_client), \
          patch("backend.pan115.client._AUTO_MOVE_SCAN_MAX_DIRS", 3), \
          patch("backend.pan115.client.mkdirs", side_effect=lambda p: 100 if "最近接收" in p else 200), \
+         patch("backend.pan115.client.resolve_dir_cid", side_effect=lambda p: 100 if "最近接收" in p else 200), \
          patch("backend.pan115.client.list_entries", side_effect=lambda c, limit=2000: (budget_calls.append(c) or many_tree.get(c, []))), \
          patch("backend.pan115.client.list_file_names", return_value=set()), \
          patch("backend.pan115.client.pace_factor", return_value=0.0), \
@@ -905,6 +913,7 @@ def test_episode_dedup_across_different_naming():
 
     with patch("backend.pan115.client._get_client", return_value=fake_client), \
          patch("backend.pan115.client.mkdirs", side_effect=lambda p: 100 if "最近接收" in p else 200), \
+         patch("backend.pan115.client.resolve_dir_cid", side_effect=lambda p: 100 if "最近接收" in p else 200), \
          patch("backend.pan115.client.list_entries", side_effect=fake_list_entries), \
          patch("backend.pan115.client.list_file_names", side_effect=fake_list_names), \
          patch("backend.pan115.client.pace_factor", return_value=0.0), \
@@ -934,6 +943,7 @@ def test_episode_dedup_across_different_naming():
 
     with patch("backend.pan115.client._get_client", return_value=fake_client_off), \
          patch("backend.pan115.client.mkdirs", side_effect=lambda p: 100 if "最近接收" in p else 200), \
+         patch("backend.pan115.client.resolve_dir_cid", side_effect=lambda p: 100 if "最近接收" in p else 200), \
          patch("backend.pan115.client.list_entries", side_effect=fake_list_entries), \
          patch("backend.pan115.client.list_file_names", side_effect=fake_list_names), \
          patch("backend.pan115.client.pace_factor", return_value=0.0), \

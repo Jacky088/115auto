@@ -10,10 +10,15 @@ import socket
 from urllib.parse import urlparse
 
 
+_ZERO_V4_NET = ipaddress.ip_network("0.0.0.0/8")
+
+
 def _blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address, *, allow_loopback: bool = False) -> bool:
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
         ip = ip.ipv4_mapped
-    if ip.is_link_local or ip.is_unspecified:
+    if ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+        return True
+    if isinstance(ip, ipaddress.IPv4Address) and ip in _ZERO_V4_NET:
         return True
     if not allow_loopback and ip.is_loopback:
         return True

@@ -3,9 +3,6 @@
     <!-- 功能开关 -->
     <div class="section-card">
       <div class="section-title">功能开关</div>
-      <div class="tip-box is-neutral" style="width: 100%; margin-bottom: 12px">
-        以下「115 分享转存」「云下载」开关按<strong>当前工作区独立保存</strong>；下方的「分享追更」「按文件名去重」以及 Telegram、代理、防风控计划与自动备份等服务级配置为全局共享。
-      </div>
       <el-form-item label="转存与云下载总开关">
         <div class="feature-switches-grid">
           <div class="feature-switch-pill" :class="{ 'is-active': f.enable_share_transfer }">
@@ -13,7 +10,7 @@
               <span class="feature-name">115 分享转存</span>
               <span class="feature-hint">关闭后新分享链接不再转存，排队任务跳过</span>
             </div>
-            <el-switch v-model="f.enable_share_transfer" @change="onToggleShareTransfer" />
+            <el-switch v-model="f.enable_share_transfer" />
           </div>
           <div class="feature-switch-pill" :class="{ 'is-active': f.enable_offline_download }">
             <div class="feature-meta">
@@ -83,6 +80,7 @@
               :label="p.label"
               :value="p.label"
             />
+            <el-option v-if="pollPreset === CUSTOM_PRESET_LABEL" :label="customPollLabel" :value="CUSTOM_PRESET_LABEL" disabled />
           </el-select>
           <span class="tip range-tip">每轮轮询在区间内随机等待，降低被识别风险；仅作用于网页轮询频道</span>
         </div>
@@ -132,6 +130,7 @@
         <div class="tip-box is-neutral mt8" style="width: 100%">
           <div>国内部署必填：所有 TG 流量（频道抓取/补漏/按钮解析/通知/Bot 指令）都走此代理，115 直连不受影响。</div>
           <div class="warn-text">⚠️ 网页轮询与 Bot 推送即时生效；若已开启 Userbot 监听，修改代理后需重启容器方可切换至新代理（无需重新登录账号）。</div>
+          <div v-if="editingProxy && !String(f.proxy || '').trim()">说明：当前输入为空，保存后将清空已保存的代理并切换为直连。</div>
         </div>
       </el-form-item>
     </div>
@@ -152,6 +151,7 @@
               :label="p.label"
               :value="p.label"
             />
+            <el-option v-if="transferPreset === CUSTOM_PRESET_LABEL" :label="customTransferLabel" :value="CUSTOM_PRESET_LABEL" disabled />
           </el-select>
           <span class="tip range-tip">每笔转存在区间内随机等待；频繁触发风控请选「稳健」</span>
         </div>
@@ -217,6 +217,7 @@
               :label="p.label"
               :value="p.label"
             />
+            <el-option v-if="retryPreset === CUSTOM_PRESET_LABEL" :label="customRetryLabel" :value="CUSTOM_PRESET_LABEL" disabled />
           </el-select>
           <span class="tip range-tip">失败后按预设间隔逐级重试，最多 5 次尝试（含首次）</span>
         </div>
@@ -237,7 +238,9 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { InfoFilled } from '@element-plus/icons-vue'
 import { api, errMsg, saveOk, SECRET_MASK } from '../../api'
+import { alertWarning } from '../../composables/confirmDialog'
 import { useCooldown } from '../../composables/useCooldown'
+import { CUSTOM_PRESET_LABEL, POLL_PRESETS, RETRY_PRESETS, TRANSFER_PRESETS } from './settingsMeta'
 
 const props = defineProps({
   f: {
@@ -260,24 +263,12 @@ const props = defineProps({
 
 defineEmits(['update:pollPreset', 'update:transferPreset', 'update:retryPreset'])
 
-// 预设配置
-const POLL_PRESETS = [
-  { label: '快速（15~45秒）', min: 15, max: 45 },
-  { label: '标准（30秒~2分）', min: 30, max: 120 },
-  { label: '稳健（3~10分）', min: 180, max: 600 },
-]
-
-const TRANSFER_PRESETS = [
-  { label: '快速（30秒~1分）', min: 30, max: 60 },
-  { label: '标准（1~3分）', min: 60, max: 180 },
-  { label: '稳健（3~10分）', min: 180, max: 600 },
-]
-
-const RETRY_PRESETS = [
-  { label: '快速（30秒/2分/10分）', sec: [30, 120, 600] },
-  { label: '标准（1分/5分/30分）', sec: [60, 300, 1800] },
-  { label: '稳健（5分/30分/2小时）', sec: [300, 1800, 7200] },
-]
+const customPollLabel = computed(() => `自定义（${props.f.poll_interval_min ?? '?'}~${props.f.poll_interval_max ?? '?'}秒）`)
+const customTransferLabel = computed(() => `自定义（${props.f.transfer_interval_min ?? '?'}~${props.f.transfer_interval_max ?? '?'}秒）`)
+const customRetryLabel = computed(() => {
+  const arr = Array.isArray(props.f.retry_backoff) ? props.f.retry_backoff.join('/') : ''
+  return arr ? `自定义（${arr}秒）` : '自定义'
+})
 
 // Userbot 状态
 const ub = reactive({ connected: false })
@@ -301,13 +292,6 @@ const tgModeTip = computed(() => ({
   both: '当前模式：两者——按每个频道自身的接入方式分流处理，互不影响',
 }[props.f.tg_mode] || ''))
 
-// 联动：关闭分享转存总开关时，下级「分享追更」自动关闭
-const onToggleShareTransfer = (val) => {
-  if (!val) {
-    props.f.share_update_enabled = false
-  }
-}
-
 // 代理测试与更换
 const editingProxy = ref(false)
 const startEditProxy = () => {
@@ -322,6 +306,13 @@ const proxyTesting = ref(false)
 const { cooldown: proxyCooldown, startCooldown: startProxyCooldown } = useCooldown(5)
 const testProxy = async () => {
   if (proxyTesting.value || proxyCooldown.value > 0) return
+  if (editingProxy.value && !String(props.f.proxy || '').trim()) {
+    await alertWarning({
+      title: '尚未输入新代理地址',
+      message: '留空测试将使用当前已保存的代理（如需直连测试，请先保存清空后再测试，或点击「取消」恢复已保存状态）。',
+    })
+    return
+  }
   proxyTesting.value = true
   try {
     const { data } = await api.post('/api/settings/proxy/test', { proxy: props.f.proxy })

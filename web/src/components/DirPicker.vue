@@ -1,6 +1,6 @@
 <template>
   <el-dialog :model-value="modelValue" :title="title" :width="'min(600px, calc(100vw - 36px))'" align-center
-             :close-on-click-modal="false" @update:model-value="emitVisible" @open="onOpen">
+             :close-on-click-modal="false" @update:model-value="emitVisible" @open="onOpen" @closed="onClosed">
     <!-- 未登录 115 时只提示，不展示目录 -->
     <el-alert v-if="loginErr" type="warning" show-icon :closable="false">
       <template #title>{{ loginErr }}</template>
@@ -17,7 +17,7 @@
         <template v-for="(p, i) in crumbs.slice(1)" :key="p.id">
           <span class="dp-sep">/</span>
           <button class="dp-crumb" :class="{ current: i + 1 === crumbs.length - 1 }"
-                  :title="p.name" @click="goTo(i + 1)">{{ p.name }}</button>
+                  @click="goTo(i + 1)">{{ p.name }}</button>
         </template>
       </div>
 
@@ -44,12 +44,15 @@
              :class="{ active: selectedPath === rowPath(d) }" @click="select(d)">
           <span class="dp-radio" />
           <el-icon :size="16" class="dp-folder"><Folder /></el-icon>
-          <span class="dp-name" :title="d.name">{{ d.name }}</span>
+          <span class="dp-name">{{ d.name }}</span>
           <span v-if="d.mtime || d.ctime" class="dp-time">{{ fmtTime(d.mtime || d.ctime) }}</span>
-          <el-button text type="primary" @click.stop="enter(d)">进入</el-button>
+          <el-button text type="primary" :disabled="isBlocked(d.id)" @click.stop="enter(d)">进入</el-button>
         </div>
       </div>
 
+      <div v-if="folderTruncated" class="tip-box is-warn dp-trunc-tip">
+        当前目录子文件夹超过 500 个，仅展示前 500 个，可前往「网盘文件」页完整浏览。
+      </div>
       <div class="dp-picked">将选择：<b class="dp-chosen-path">{{ pendingValue }}</b></div>
     </template>
 
@@ -78,19 +81,24 @@ import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Search } from '@element-plus/icons-vue'
 import { api, errMsg } from '../api'
+import { validateEntryName } from './files/clipboardUtils'
 
-defineProps({
+const props = defineProps({
   modelValue: Boolean,
   title: { type: String, default: '选择 115 目录' },
   allowSkip: Boolean,   // 是否提供「跳过（不转存）」选项
   allowEmpty: Boolean,  // 是否提供「清空」选项（如云下载目录留空 = 跟随分享转存）
+  blockedIds: { type: Array, default: () => [] },
 })
 const emit = defineEmits(['update:modelValue', 'pick', 'pick-node'])
+
+const isBlocked = (id) => props.blockedIds.some((x) => String(x) === String(id))
 
 const router = useRouter()
 const loginErr = ref('')
 const loading = ref(false)
 const loadErr = ref('')
+const folderTruncated = ref(false)
 const crumbs = ref([{ id: 0, name: '根目录' }])
 const dirs = ref([])
 const searchKeyword = ref('')
@@ -161,9 +169,14 @@ const onOpen = () => {
   load(0)
 }
 
-const _isLoginErr = (msg) => msg.includes('未登录') || msg.includes('Cookie')
+const _isLoginErr = (msg) => /未登录|Cookie|登录已失效|登录已过期/.test(String(msg || ''))
 const listEl = ref(null)
 let loadSeq = 0
+let mkdirBusy = false
+const onClosed = () => {
+  loadSeq += 1
+  loading.value = false
+}
 const load = async (cid = 0) => {
   const seq = ++loadSeq
   loading.value = true
@@ -175,6 +188,10 @@ const load = async (cid = 0) => {
     const { data } = await api.get('/api/files/list', { params: { cid, size: 500 } })
     if (seq !== loadSeq) return  // 快速进入子目录时丢弃过期响应，防止列表与面包屑错位
     dirs.value = (data.items || []).filter((i) => i.is_dir)
+    folderTruncated.value = Boolean(
+      (data.folder_count != null && Number(data.folder_count) > dirs.value.length)
+      || dirs.value.length >= 500,
+    )
     // 加载成功即清除登录错误：瞬时故障（如 30s 负缓存窗口）不应永久禁用「新建文件夹/确定」
     loginErr.value = ''
     nextTick(() => { if (listEl.value) listEl.value.scrollTop = 0 })  // 新列表从顶部开始展示
@@ -192,10 +209,23 @@ const load = async (cid = 0) => {
 const _resetPick = () => { selectedPath.value = ''; selectedNode.value = null }
 
 const select = (d) => {
+  if (isBlocked(d.id)) {
+    ElMessage.warning('不能选择待移动的源目录或其子目录')
+    return
+  }
   selectedPath.value = rowPath(d)
-  selectedNode.value = { cid: String(d.id), name: d.name, path: selectedPath.value }
+  selectedNode.value = {
+    cid: String(d.id),
+    name: d.name,
+    path: selectedPath.value,
+    ancestorIds: [...crumbs.value.map((c) => String(c.id)), String(d.id)],
+  }
 }
 const enter = (d) => {
+  if (isBlocked(d.id)) {
+    ElMessage.warning('不能进入待移动的源目录')
+    return
+  }
   crumbs.value = [...crumbs.value, { id: d.id, name: d.name }]
   searchKeyword.value = ''
   _resetPick()
@@ -210,26 +240,46 @@ const goTo = (i) => {
 }
 
 const showMkdir = async () => {
+  if (mkdirBusy) return
   let name
   try {
     const r = await ElMessageBox.prompt(
       `将在「${currentPath.value}」下创建文件夹`, '新建文件夹',
-      { confirmButtonText: '创建', cancelButtonText: '取消', inputPattern: /\S/, inputErrorMessage: '请输入文件夹名称' })
+      {
+        confirmButtonText: '创建',
+        cancelButtonText: '取消',
+        inputValidator: (v) => {
+          const err = validateEntryName(v, '文件夹名称')
+          return err || true
+        },
+      },
+    )
     name = (r.value || '').trim()
   } catch { return } // 取消
   if (!name) return
   const targetCid = currentCid.value
+  mkdirBusy = true
   try {
     const { data } = await api.post('/api/files/mkdir', { pid: targetCid, name })
+    if (!props.modelValue) return
     ElMessage.success(`「${name}」已创建`)
     if (currentCid.value !== targetCid) return
     await load(targetCid)
     // 创建成功后自动勾选新文件夹，方便直接确定
-    if (currentCid.value === targetCid && data?.cid != null && String(data.cid) !== '0') {
+    if (props.modelValue && currentCid.value === targetCid && data?.cid != null && String(data.cid) !== '0') {
       selectedPath.value = rowPath({ name })
-      selectedNode.value = { cid: String(data.cid), name, path: selectedPath.value }
+      selectedNode.value = {
+        cid: String(data.cid),
+        name,
+        path: selectedPath.value,
+        ancestorIds: [...crumbs.value.map((c) => String(c.id)), String(data.cid)],
+      }
     }
-  } catch (e) { ElMessage.error(errMsg(e)) }
+  } catch (e) {
+    if (props.modelValue) ElMessage.error(errMsg(e))
+  } finally {
+    mkdirBusy = false
+  }
 }
 
 const pickSpecial = (val) => { emit('pick', val); emitVisible(false) }
@@ -239,6 +289,7 @@ const confirm = () => {
     cid: String(cur?.id ?? '0'),
     name: cur?.name || '根目录',
     path: currentPath.value,
+    ancestorIds: crumbs.value.map((c) => String(c.id)),
   }
   emit('pick', pendingValue.value)
   emit('pick-node', node)
@@ -256,7 +307,7 @@ const needLogin = computed(() => !!loginErr.value && !dirs.value.length)
   padding: 8px 12px; background: var(--glass-bg-strong, rgba(245, 247, 250, .85));
   border: 1px solid var(--saas-line); border-radius: 8px; font-size: var(--fs-body);
 }
-.dp-root-icon { color: #f59e0b; margin-right: 4px; }
+.dp-root-icon { color: #f0a020; margin-right: 4px; }
 .dp-crumb {
   border: none; background: none; cursor: pointer; color: var(--el-color-primary);
   padding: 2px 4px; font-size: var(--fs-body); max-width: 180px;
@@ -288,7 +339,7 @@ const needLogin = computed(() => !!loginErr.value && !dirs.value.length)
 .dp-row.active .dp-radio::after {
   content: ''; position: absolute; inset: 3px; background: var(--el-color-primary); border-radius: 50%;
 }
-.dp-folder { color: #f59e0b; flex: none; }
+.dp-folder { color: #f0a020; flex: none; }
 .dp-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dp-time {
   flex: none; font-size: var(--fs-caption, 12px); color: var(--saas-text-sub);
@@ -296,6 +347,7 @@ const needLogin = computed(() => !!loginErr.value && !dirs.value.length)
 }
 .dp-empty { padding: 40px 0; text-align: center; color: var(--saas-text-sub); font-size: var(--fs-body); }
 .dp-picked { margin-top: 10px; font-size: var(--fs-body); color: var(--saas-text-sub); }
+.dp-trunc-tip { margin-top: 8px; }
 .dp-footer { display: flex; justify-content: space-between; align-items: center; width: 100%; gap: 12px; flex-wrap: wrap; }
 .dp-footer-left,
 .dp-footer-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }

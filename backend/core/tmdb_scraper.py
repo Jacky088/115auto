@@ -332,8 +332,11 @@ def score_candidate(
     if target_yr is not None:
         compare_years = [y for y in ([main_yr] + list(season_years.values())) if y]
         if kind == "tv" and parsed.season is not None and parsed.season in season_years:
-            cand_yr = season_years[parsed.season]
-            delta = abs(cand_yr - target_yr)
+            # 剧集文件同时可能标「当季首播年」或「全剧首播年」（如 凡人修仙传 (2020) S02E10），取更接近者避免重扣
+            cand_deltas = [abs(season_years[parsed.season] - target_yr)]
+            if main_yr:
+                cand_deltas.append(abs(main_yr - target_yr))
+            delta = min(cand_deltas)
         elif compare_years:
             delta = min(abs(y - target_yr) for y in compare_years)
         else:
@@ -454,11 +457,19 @@ def recall_and_score(
     pref_kind = type_hint if type_hint in ("tv", "movie") else ("tv" if parsed.media_type == "tv" else "movie")
     other_kind = "movie" if pref_kind == "tv" else "tv"
 
-    # P0：目录/文件名/订阅已显式带 tmdb_id → 直连详查 100 分直接锁定
+    # P0：目录/文件名/订阅已显式带 tmdb_id → 直连详查
+    # 注意：TMDB 电影 ID 与剧集 ID 命名空间独立；跨类型回落时须核验最低片名相似度，避免同号错锁
     if parsed.tmdb_id:
-        for k in (pref_kind, other_kind):
+        for idx_k, k in enumerate((pref_kind, other_kind)):
             det = get_tmdb_detail(k, parsed.tmdb_id, api_key)
             if det:
+                if idx_k > 0 and (parsed.title or parsed.alt_title):
+                    sim_chk = max(
+                        _title_similarity(parsed.title, _extract_candidate_titles(det, k))[0] if parsed.title else 0.0,
+                        _title_similarity(parsed.alt_title, _extract_candidate_titles(det, k))[0] if parsed.alt_title else 0.0,
+                    )
+                    if sim_chk < 0.35:
+                        continue
                 cand = score_candidate(det, k, parsed, ep_stats)
                 cand["score"] = 100.0
                 cand["reasons"] = ["显式 [tmdbid] 标签直接命中"] + cand["reasons"]

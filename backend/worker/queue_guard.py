@@ -88,21 +88,37 @@ def validate_link(kind: str, share_code: str, share_url: str) -> str:
     return "不支持的链接协议（115 云下载仅支持 HTTP/FTP/磁力/电驴），无法云下载"
 
 
-def _num_setting(key: str, default: float) -> float:
+def _num_setting(key: str, default: float, account_id: int | None = None) -> float:
     """读取数值型设置，非法/负数时回退默认值（防止脏配置导致工作器崩溃）。"""
     try:
-        v = float(db.get_setting(key, default))
+        if account_id is not None and hasattr(db, "get_account_setting"):
+            v = float(db.get_account_setting(account_id, key, default))
+        else:
+            v = float(db.get_setting(key, default))
     except (TypeError, ValueError):
         return float(default)
     return v if v >= 0 else float(default)
 
 
-def _interval() -> float:
-    lo = _num_setting("transfer_interval_min", 30)
-    hi = _num_setting("transfer_interval_max", 90)
+def _interval(account_id: int | None = None) -> float:
+    lo = _num_setting("transfer_interval_min", 30, account_id=account_id)
+    hi = _num_setting("transfer_interval_max", 90, account_id=account_id)
     lo, hi = max(lo, 1.0), max(hi, 1.0)  # 至少 1 秒，避免忙轮询
     # 115 风控自适应：出现风控征兆错误时按档位放大间隔（1→2→3→5→8 倍）
-    return random.uniform(lo, max(hi, lo)) * pan.pace_factor()
+    return random.uniform(lo, max(hi, lo)) * pan.pace_factor(account_id=account_id)
+
+
+def clear_account_caches(account_id: int) -> None:
+    """删除工作区时清理该账户的空间探测缓存与目录名称去重缓存。"""
+    aid = int(account_id)
+    if aid == 1:
+        _SPACE_PROBE.update(ts=0.0, blocked=False, reason="", ratio=0.0, free=0)
+    else:
+        _SPACE_PROBES.pop(aid, None)
+    cache_dict = getattr(_qw(), "_dir_cache", _dir_cache)
+    with _dir_cache_lock:
+        for k in [k for k in cache_dict if (isinstance(k, tuple) and k[0] == aid) or (aid == 1 and not isinstance(k, tuple))]:
+            cache_dict.pop(k, None)
 
 
 def _is_space_error(err: str) -> bool:
@@ -218,10 +234,14 @@ def _space_preflight(total_size: int, title: str = "") -> bool:
         return True
     reserve = max(1 << 30, total_size // 50)
     if total_size + reserve > free:
-        jobs.notify_failure("share", title, "", "", "",
-                            retry_info=f"💡 115 剩余空间不足（剩余 {_fmt_gb(free)}，"
-                                       f"需要 {_fmt_gb(total_size)} + 预留 {_fmt_gb(reserve)}），"
-                                       "本条已跳过且不重试；清理空间后可重新提交")
+        jobs.notify_failure(
+            "share",
+            title,
+            "",
+            "",
+            f"115 剩余空间不足（余 {_fmt_gb(free)}，需 {_fmt_gb(total_size)} + 预留 {_fmt_gb(reserve)}）",
+            retry_info="已跳过且不重试，清理空间后可重新提交",
+        )
         return False
     return True
 

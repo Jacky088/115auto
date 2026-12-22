@@ -21,7 +21,11 @@ case "${PAN_BIND_IP:-0.0.0.0}" in
 esac
 
 if [ "$(id -u)" = "0" ]; then
-    chown -R app:app /app/data 2>/dev/null || true
+    # 仅在顶层或 HOME 属主不是 app(1000) 时才递归修复，避免大体积 media_meta 目录拖慢重启
+    if [ "$(stat -c '%u:%g' /app/data 2>/dev/null || echo '')" != "1000:1000" ] \
+       || [ "$(stat -c '%u:%g' "$HOME" 2>/dev/null || echo '')" != "1000:1000" ]; then
+        chown -R app:app /app/data 2>/dev/null || true
+    fi
     exec setpriv --reuid=app --regid=app --clear-groups \
         python -m uvicorn backend.main:app --host 0.0.0.0 --port 8000
 fi

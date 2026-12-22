@@ -33,8 +33,10 @@ _PAGE_SLEEP = 1.5     # 翻页间隔（秒），防限流
 
 _queue: asyncio.Queue | None = None
 _searched_min: dict[str, int] | None = None  # "账号|频道|剧名" → 已翻到的最早消息 ID
+_searched_ceil: dict[str, int] | None = None  # "账号|频道|剧名" → 已搜索区间的右边界（上界消息 ID）
 _PENDING_KEY = "backfill_pending"  # 待处理补全请求持久化（重启后重新入队）
-_SEARCHED_KEY = "backfill_searched_min"  # 已搜索范围持久化（按账号隔离，重启不丢失）
+_SEARCHED_KEY = "backfill_searched_min"  # 已搜索下界持久化（按账号隔离，重启不丢失）
+_SEARCHED_CEIL_KEY = "backfill_searched_ceil"  # 已搜索上界持久化（避免上界未知时误跳过新历史）
 _MAX_SEARCHED_ENTRIES = 1000
 _persist_lock = threading.Lock()
 
@@ -44,9 +46,9 @@ def _searched_key(account_id, channel: str, base: str) -> str:
     return f"{aid}|{channel}|{base}"
 
 
-def _load_searched_min() -> dict[str, int]:
+def _load_searched_dict(setting_key: str) -> dict[str, int]:
     try:
-        raw = db.get_setting(_SEARCHED_KEY, {}) or {}
+        raw = db.get_setting(setting_key, {}) or {}
         if isinstance(raw, str):
             raw = json.loads(raw)
         if not isinstance(raw, dict):
@@ -61,8 +63,12 @@ def _load_searched_min() -> dict[str, int]:
                 out[str(k)] = n
         return out
     except Exception as e:
-        logstream.warn("backfill", f"读取补全已搜索范围失败（按空记录处理）: {e}")
+        logstream.warn("backfill", f"读取补全已搜索范围失败（{setting_key}，按空记录处理）: {e}")
         return {}
+
+
+def _load_searched_min() -> dict[str, int]:
+    return _load_searched_dict(_SEARCHED_KEY)
 
 
 def _get_searched_floor(account_id, channel: str, base: str) -> int:
@@ -74,23 +80,62 @@ def _get_searched_floor(account_id, channel: str, base: str) -> int:
         return int(_searched_min.get(key, 0))
 
 
-def _remember_searched_floor(account_id, channel: str, base: str,
-                             message_id: int, floor: int) -> None:
-    """记录已搜索到的最早消息 ID（按账号隔离并持久化，重启后仍可跳过已扫描历史）。"""
-    global _searched_min
+def _get_searched_range(account_id, channel: str, base: str) -> tuple[int, int]:
+    """返回 (floor, ceil)：只有当 before 落在已扫区间 [floor, ceil] 内时才可安全跳过。"""
+    global _searched_min, _searched_ceil
     key = _searched_key(account_id, channel, base)
     with _persist_lock:
         if _searched_min is None:
             _searched_min = _load_searched_min()
-        prev = int(_searched_min.get(key, message_id))
-        new_val = min(prev, int(floor))
-        if _searched_min.get(key) == new_val:
+        if _searched_ceil is None:
+            _searched_ceil = _load_searched_dict(_SEARCHED_CEIL_KEY)
+        return int(_searched_min.get(key, 0)), int(_searched_ceil.get(key, 0))
+
+
+def _remember_searched_floor(account_id, channel: str, base: str,
+                             message_id: int, floor: int) -> None:
+    """记录已搜索到的最早消息 ID（按账号隔离并持久化，重启后仍可跳过已扫描历史）。
+
+    同时维护对应上界（_searched_ceil）：仅在区间连续重叠时合并扩展，
+    避免从更新的集数发起补全时误跳过中间尚未扫描的区间。
+    """
+    global _searched_min, _searched_ceil
+    key = _searched_key(account_id, channel, base)
+    floor_i = int(floor)
+    ceil_i = int(message_id)
+    with _persist_lock:
+        if _searched_min is None:
+            _searched_min = _load_searched_min()
+        if _searched_ceil is None:
+            _searched_ceil = _load_searched_dict(_SEARCHED_CEIL_KEY)
+        prev_min = int(_searched_min.get(key, 0))
+        prev_ceil = int(_searched_ceil.get(key, 0))
+        new_min = min(prev_min, floor_i) if prev_min > 0 else floor_i
+        # 仅当新旧区间重叠/相邻时扩展上界；否则保留能覆盖更宽区间的一段
+        if prev_min > 0 and prev_ceil > 0:
+            if floor_i <= prev_ceil and ceil_i >= prev_min:
+                new_ceil = max(prev_ceil, ceil_i)
+            elif (ceil_i - floor_i) >= (prev_ceil - prev_min):
+                new_min, new_ceil = floor_i, ceil_i
+            else:
+                new_min, new_ceil = prev_min, prev_ceil
+        else:
+            new_ceil = ceil_i
+        changed_min = _searched_min.get(key) != new_min
+        changed_ceil = _searched_ceil.get(key) != new_ceil
+        if not changed_min and not changed_ceil:
             return
-        _searched_min[key] = new_val
+        _searched_min[key] = new_min
+        _searched_ceil[key] = new_ceil
         while len(_searched_min) > _MAX_SEARCHED_ENTRIES:
-            _searched_min.pop(next(iter(_searched_min)))
+            old_k = next(iter(_searched_min))
+            _searched_min.pop(old_k, None)
+            _searched_ceil.pop(old_k, None)
         try:
-            db.set_setting(_SEARCHED_KEY, dict(_searched_min))
+            if changed_min:
+                db.set_setting(_SEARCHED_KEY, dict(_searched_min))
+            if changed_ceil:
+                db.set_setting(_SEARCHED_CEIL_KEY, dict(_searched_ceil))
         except Exception as e:
             logstream.warn("backfill", f"保存补全已搜索范围失败（重启后可能重扫历史）: {e}")
 
@@ -196,33 +241,44 @@ def should_backfill(title: str):
     return base_title(title), season, ep
 
 
+def _match_post_eps(text: str, base: str, cur_season: int | None, cur_ep: int) -> list[int]:
+    """帖子是否属于同一剧集且包含早于当前集的集数。返回匹配到的早期集数列表（兼容范围集 S01E01-E04）。"""
+    head = classifier.headline(text or "")
+    if not head:
+        return []
+    head_norm = base_title(head)
+    if not head_norm:
+        return []
+    if (
+        head_norm != base
+        and not re.search(
+            r"(?<![0-9A-Za-z\u4e00-\u9fff])" + re.escape(base) + r"(?![0-9A-Za-z\u4e00-\u9fff])",
+            head_norm,
+        )
+    ):
+        return []
+    season, ep_st, ep_ed, _kind = episode.parse_range(head)
+    if ep_st is None:
+        season, ep_st, ep_ed, _kind = episode.parse_range((text or "")[:200])
+    if ep_st is None or ep_ed is None:
+        return []
+    if (cur_season is None) != (season is None):
+        return []
+    if cur_season is not None and season != cur_season:
+        return []
+    end = min(ep_ed, cur_ep - 1)
+    if end < ep_st or ep_st >= cur_ep:
+        return []
+    return list(range(ep_st, end + 1))
+
+
 def _match_post(text: str, base: str, cur_season: int | None, cur_ep: int) -> int | None:
     """帖子是否属于同一剧集且集数早于当前集。返回其集数；不匹配返回 None。
 
-    base 为剧名关键词（已归一化）：自动解析时是完整剧名，手动发起时允许用户填写
-    简短关键词。匹配要求 base 之后不能紧跟数字/字母/汉字（边界校验），
-    防止《斗罗大陆》误配《斗罗大陆2》《斗罗大陆剧场版》——错剧分集帖会带着
-    原剧的目标目录入队转存。手动关键词为兼容模糊搜索保留后缀宽松匹配
-    （如「斗罗大陆 4K」仍可命中）。
-    季号必须双方都能识别且相等，任一方缺失即保守跳过——防跨季误补
-    （存错季不可接受，宁可漏配后在汇总中透明列出）。
+    范围集（如 S01E01-E04）返回匹配到的最大早期集数；完整集合请调用 _match_post_eps。
     """
-    head = classifier.headline(text or "")
-    if not head:
-        return None
-    head_norm = base_title(head)
-    if not head_norm:
-        return None
-    if head_norm != base and not re.search(re.escape(base) + r"(?![0-9A-Za-z\u4e00-\u9fff])", head_norm):
-        return None
-    season, ep = parse_episode(text or "")
-    if ep is None or ep >= cur_ep:
-        return None
-    if (cur_season is None) != (season is None):
-        return None
-    if cur_season is not None and season != cur_season:
-        return None
-    return ep
+    eps = _match_post_eps(text, base, cur_season, cur_ep)
+    return eps[-1] if eps else None
 
 
 async def submit_backfill(channel: str, message_id: int, title: str,
@@ -260,7 +316,7 @@ async def submit_backfill(channel: str, message_id: int, title: str,
     if not channel or message_id <= 0:
         raise ValueError("缺少来源频道或消息锚点，无法向前翻页")
     ch = await asyncio.to_thread(
-        db.query, "SELECT type FROM channels WHERE account_id=? AND name=?", (aid, channel), True,
+        db.query, "SELECT type FROM channels WHERE account_id=? AND name=? COLLATE NOCASE", (aid, channel), True,
     )
     if ch and ch["type"] != "polling":
         # 发起时就明确拒绝，避免"回执成功但永远没有结果"的假成功
@@ -272,8 +328,8 @@ async def submit_backfill(channel: str, message_id: int, title: str,
            "title": title, "base": base, "season": season, "ep": int(ep),
            "anchor_category": str(anchor_category or ""),
            "anchor_target": str(anchor_target or "")}
-    await _queue.put(req)
     await asyncio.to_thread(_persist_add, req)
+    await _queue.put(req)
     episodes = (f"S{season:02d} " if season is not None else "") + f"E01~E{ep - 1:02d}"
     return {"base": base, "ep": int(ep), "episodes": episodes, "channel": channel}
 
@@ -293,20 +349,24 @@ async def episode_backfill_loop():
         logstream.warn("backfill", f"恢复补全队列失败（本轮从空队列开始）: {e}")
     while True:
         req = await _queue.get()
+        from ..pan115 import manager as pan_mgr
+        req_aid = int(req.get("account_id") or pan_mgr.default_account_id())
         try:
-            # 门闸协同：处于整理排空或独占移动期时挂起等待，避免向排空中队列插入新任务
-            await transfer_gate.wait_intake_allowed(account_id=req.get("account_id"))
-            await _process_request(req)
+            with pan_mgr.account_scope(req_aid):
+                # 门闸协同：处于整理排空或独占移动期时挂起等待，避免向排空中队列插入新任务
+                await transfer_gate.wait_intake_allowed(account_id=req_aid)
+                await _process_request(req)
         except Exception as e:
-            logstream.error("backfill", f"追剧向前补全异常: {logstream.exc(e)}")
-            try:
-                await asyncio.to_thread(
-                    jobs.notify,
-                    "❌ 追剧向前补全失败\n\n"
-                    f"📺 《{req.get('base') or req.get('title') or ''}》\n"
-                    f"⚠️ {str(e)[:200]}")
-            except Exception:
-                pass
+            with pan_mgr.account_scope(req_aid):
+                logstream.error("backfill", f"追剧向前补全异常: {logstream.exc(e)}")
+                try:
+                    await asyncio.to_thread(
+                        jobs.notify,
+                        "❌ 追剧向前补全失败\n\n"
+                        f"📺 《{req.get('base') or req.get('title') or ''}》\n"
+                        f"⚠️ {str(e)[:200]}")
+                except Exception:
+                    pass
         finally:
             await asyncio.to_thread(_persist_done, req)
 
@@ -323,10 +383,14 @@ async def _process_request(req: dict) -> None:
 
     # Userbot 接入的频道不可翻页（t.me/s 仅公开频道）；发起时已在 submit 校验，此处兜底
     if account_id is not None:
+        acc_row = await asyncio.to_thread(db.get_account, int(account_id))
+        if not acc_row or not acc_row.get("enabled"):
+            logstream.info("backfill", f"向前补全跳过：工作区 #{account_id} 已禁用或不存在", account_id=account_id)
+            return
         ch = await asyncio.to_thread(
-            db.query, "SELECT type FROM channels WHERE account_id=? AND name=?", (int(account_id), channel), True)
+            db.query, "SELECT type FROM channels WHERE account_id=? AND name=? COLLATE NOCASE", (int(account_id), channel), True)
     else:
-        ch = await asyncio.to_thread(db.query, "SELECT type FROM channels WHERE name=?", (channel,), True)
+        ch = await asyncio.to_thread(db.query, "SELECT type FROM channels WHERE name=? COLLATE NOCASE", (channel,), True)
     if ch is None:
         logstream.info("backfill", f"向前补全跳过：频道 @{channel} 不在监控列表中（可能已删除）")
         await asyncio.to_thread(
@@ -345,7 +409,7 @@ async def _process_request(req: dict) -> None:
         return
 
     budget = _page_budget(cur_ep)
-    searched_floor = await asyncio.to_thread(_get_searched_floor, account_id, channel, base)
+    searched_floor, searched_ceil = await asyncio.to_thread(_get_searched_range, account_id, channel, base)
     logstream.info("backfill",
                    f"[{channel}] 《{base}》当前已转存第 {cur_ep} 集，向前翻找早期分集"
                    f"（E01~E{cur_ep - 1:02d}，预算 {budget} 页）")
@@ -393,15 +457,17 @@ async def _process_request(req: dict) -> None:
             for p in posts:
                 if p["id"] >= message_id:
                     continue
-                epn = _match_post(p["text"] or "", base, cur_season, cur_ep)
-                if epn is not None:
+                matched_eps = _match_post_eps(p["text"] or "", base, cur_season, cur_ep)
+                for epn in matched_eps:
                     found.setdefault(epn, []).append(p)
             # 更早的每一集都找到了候选 → 无需继续翻
             if all(epn in found for epn in range(1, cur_ep)):
                 break
             next_before = min(ids)
-            # 若此前已向下翻到过 searched_floor，跳过已扫描区间直接续扫更早历史
-            if searched_floor > 0 and next_before > searched_floor and before > searched_floor:
+            # 仅当当前位置位于已搜索区间 [searched_floor, searched_ceil] 内时才跳过已扫段，
+            # 防止从更新的消息 ID 发起补全时误跳过中间尚未扫描的新历史
+            if (searched_floor > 0 and searched_ceil > 0
+                    and before <= searched_ceil and next_before > searched_floor):
                 next_before = searched_floor
             before = next_before
             await asyncio.sleep(_PAGE_SLEEP)
@@ -439,21 +505,31 @@ async def _process_request(req: dict) -> None:
     enqueued = 0
     episodes = []
     already: set[int] = set()  # 已在网盘/已处理过、无需重复转存的集数
+    processed_posts: dict[tuple[str, int], dict] = {}  # 范围集帖只解析/入队一次，避免重复处理
     for epn in sorted(found):
         episodes.append(f"E{epn:02d}")
         for p in sorted(found[epn], key=lambda x: x["id"]):
+            post_key = (channel.lower(), int(p["id"]))
+            if post_key in processed_posts:
+                r = processed_posts[post_key]
+                if r.get("duplicate") or r.get("duplicates"):
+                    already.add(epn)
+                continue
             # 翻页耗时较长，正式入队前再次确认未进入排空/整理阶段
             await transfer_gate.wait_intake_allowed(account_id=req.get("account_id"))
             try:
                 full_text = await resolver.resolve_message(p["text"] or "", p.get("buttons") or [])
             except Exception as e:
                 logstream.warn("backfill", f"[{channel}] 补全帖 #{p['id']} 链接解析失败: {e}")
+                processed_posts[post_key] = {}
                 continue
             if not full_text:
+                processed_posts[post_key] = {}
                 continue
             r = await asyncio.to_thread(pipeline.process_message,
                                         channel, p["id"], full_text, False, True, 1, anchor,
-                                        account_id=account_id)
+                                        account_id=account_id, skip_msg_dedup=True)
+            processed_posts[post_key] = r
             enqueued += r.get("queued", 0)
             # 该集此前已处理过（消息级去重命中）或分享此前已成功（判重留痕）
             # → 说明网盘里已经有这一集，汇总里单独标注，不与新增混淆

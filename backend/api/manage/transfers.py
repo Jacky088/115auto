@@ -1,15 +1,16 @@
 """转存任务列表、重试、手动入队、批量删除与向前补全路由。"""
 import asyncio
 import re
+import sqlite3
 import time
 from urllib.parse import unquote
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 
 from ... import database as db
 from ...core import classifier, logstream, pipeline
 from ...pan115 import manager as pan_mgr
-from ..deps import require_user
+from ..deps import require_explicit_account_id, require_user
 from ._common import _clamp_page, _like_escape
 
 router = APIRouter()
@@ -109,7 +110,7 @@ def reclassify_transfer(t_id: int, _=Depends(require_user)):
     if kind == "offline":
         text = str(row["title"] or "").strip()
         if not text:
-            m_dn = re.search(r"dn=([^&]+)", unquote(str(row["share_url"] or "")))
+            m_dn = re.search(r"dn=([^&]+)", str(row["share_url"] or ""))
             text = unquote(m_dn.group(1)).strip() if m_dn else ""
         channel = None
     else:
@@ -131,8 +132,13 @@ def reclassify_transfer(t_id: int, _=Depends(require_user)):
     old_dir = str(row["target_dir"] or "")
     n = db.execute(
         "UPDATE transfers SET category=?, target_dir=?, inherit_note=''"
-        " WHERE account_id=? AND share_code=? AND kind=?",
-        (cat, new_dir, aid, code, kind))
+        " WHERE account_id=? AND share_code=? AND kind=?"
+        " AND NOT EXISTS (SELECT 1 FROM transfers t2"
+        "                 WHERE t2.account_id=? AND t2.share_code=? AND t2.kind=?"
+        "                 AND t2.status IN ('queued','running','submitted'))",
+        (cat, new_dir, aid, code, kind, aid, code, kind))
+    if not n:
+        raise HTTPException(409, "该链接刚有任务入队或状态已变化，请稍后重试")
     link_label = "同链接" if kind == "offline" else "同分享"
     logstream.info(
         "transfer",
@@ -142,18 +148,33 @@ def reclassify_transfer(t_id: int, _=Depends(require_user)):
             "old_category": old_cat, "old_target_dir": old_dir, "affected": n, "kind": kind}
 
 
+_backfill_locks: dict[int, asyncio.Lock] = {}
+
+
 @router.post("/transfers/backfill-dest-ids")
-async def backfill_transfer_dest_ids(body: dict | None = None, _=Depends(require_user)):
+async def backfill_transfer_dest_ids(body: dict | None = None, request: Request = None, _=Depends(require_user)):
     """补全历史成功记录的落盘条目（dest_ids/dest_cid），供自动归档「转存分类联动」反查。"""
-    aid = pan_mgr.resolve_account_id(None)
-    try:
-        limit = int((body or {}).get("limit") or 200)
-    except (TypeError, ValueError):
+    aid = require_explicit_account_id(request)
+    lock = _backfill_locks.setdefault(aid, asyncio.Lock())
+    if lock.locked():
+        raise HTTPException(409, "当前工作区正在执行补全落盘记录，请等待完成后再试")
+    raw_limit = (body or {}).get("limit")
+    if isinstance(raw_limit, bool):
         limit = 200
+    else:
+        try:
+            limit = int(raw_limit or 200)
+        except (TypeError, ValueError):
+            limit = 200
     limit = max(1, min(limit, 500))
+    from ...core import transfer_gate
+    from ...pan115 import client as pan
     from ...worker.jobs.dest_backfill import backfill_dest_ids
-    with pan_mgr.account_scope(aid):
-        res = await asyncio.to_thread(backfill_dest_ids, aid, limit)
+    if transfer_gate.is_exclusive_busy(account_id=aid):
+        raise HTTPException(409, f"当前有互斥任务（{transfer_gate.get_active_mode_label(account_id=aid)}）执行中，请待结束后再补全")
+    async with lock:
+        with pan_mgr.account_scope(aid):
+            res = await pan.run_pan_thread(backfill_dest_ids, aid, limit)
     if not res.get("scanned"):
         return {"ok": True, **res, "msg": "没有需要补全的成功记录（均已有落盘条目）"}
     logstream.info(
@@ -166,27 +187,34 @@ async def backfill_transfer_dest_ids(body: dict | None = None, _=Depends(require
 def retry_all_failed(_=Depends(require_user)):
     """批量重试全部失败任务。"""
     aid = pan_mgr.resolve_account_id(None)
-    n = db.execute(
-        "UPDATE transfers SET status='queued', attempts=0, error='', next_retry_at=NULL"
-        " WHERE account_id=? AND status='failed'"
-        " AND id=(SELECT MAX(id) FROM transfers t2"
-        "         WHERE t2.account_id=? AND t2.share_code=transfers.share_code AND t2.status='failed')"
-        " AND share_code NOT IN (SELECT share_code FROM transfers"
-        "                         WHERE account_id=? AND status IN ('queued','running','submitted'))",
-        (aid, aid, aid))
+    try:
+        n = db.execute(
+            "UPDATE transfers SET status='queued', attempts=0, error='', next_retry_at=NULL"
+            " WHERE account_id=? AND status='failed'"
+            " AND id=(SELECT MAX(id) FROM transfers t2"
+            "         WHERE t2.account_id=? AND t2.share_code=transfers.share_code AND t2.status='failed')"
+            " AND share_code NOT IN (SELECT share_code FROM transfers"
+            "                         WHERE account_id=? AND status IN ('queued','running','submitted'))",
+            (aid, aid, aid))
+    except sqlite3.IntegrityError as e:
+        raise HTTPException(409, "并发任务状态变更产生冲突，请稍后刷新重试") from e
     logstream.info("transfer", f"批量重试 {n} 个失败任务")
     return {"ok": True, "count": n}
 
 
 @router.post("/transfers/batch-delete")
 def batch_delete_transfers(body: dict, _=Depends(require_user)):
-    """批量删除任务记录（正在转存/已成功的不可删）。"""
+    """批量删除任务记录（正在转存/已提交云下载/已成功的不可删）。"""
     aid = pan_mgr.resolve_account_id(None)
     raw = body.get("ids") if isinstance(body, dict) else None
     if not isinstance(raw, list) or not raw:
         raise HTTPException(400, "请选择要删除的记录")
+    if len(raw) > 500:
+        raise HTTPException(400, "单次批量删除最多支持 500 条记录，请分批操作")
     ids = []
-    for x in raw[:500]:  # 单次上限，避免超大 SQL
+    for x in raw:
+        if isinstance(x, bool):
+            continue
         try:
             ids.append(int(x))
         except (TypeError, ValueError):
@@ -197,13 +225,13 @@ def batch_delete_transfers(body: dict, _=Depends(require_user)):
     rows = db.query(
         f"SELECT id, status FROM transfers WHERE account_id=? AND id IN ({','.join('?' * len(ids))})",
         (aid, *ids))
-    deletable = [r["id"] for r in rows if r["status"] not in ("running", "success")]
-    skipped = len(ids) - len(deletable)  # 含不存在/正在转存/已成功
+    deletable = [r["id"] for r in rows if r["status"] not in ("running", "success", "submitted")]
+    skipped = len(ids) - len(deletable)  # 含不存在/正在转存/云下载中/已成功
     n = 0
     if deletable:
         n = db.execute(
             f"DELETE FROM transfers WHERE account_id=? AND id IN ({','.join('?' * len(deletable))})"
-            " AND status NOT IN ('running','success')",
+            " AND status NOT IN ('running','success','submitted')",
             (aid, *deletable))
         skipped = len(ids) - n
         logstream.info("transfer", f"批量删除 {n} 条任务记录（跳过 {skipped} 条不可删除记录）")
@@ -237,20 +265,24 @@ def manual_transfer(body: dict, _=Depends(require_user)):
     text = str(body.get("text") or body.get("share_url") or "").strip()
     if not text:
         raise HTTPException(400, "请提供转存链接或包含链接的文本")
-    force_category = str(body.get("category") or "").strip()
+    if len(text) > 10000:
+        raise HTTPException(400, "输入文本过长（最多 10000 字符）")
+    force_category = str(body.get("category") or "").strip()[:40]
     raw_target = str(body.get("target_dir") or "").strip()
     force_target = ""
     if raw_target:
+        if "\x00" in raw_target or "\\" in raw_target:
+            raise HTTPException(400, "目标目录包含非法字符")
         if not raw_target.startswith("/"):
             raise HTTPException(400, "目标目录需为以 / 开头的 115 网盘路径（如 /影视库/电影）")
         if not raw_target.strip("/"):
             raise HTTPException(400, "目标目录不能为网盘根目录 /，请选择具体子目录")
-        if any(seg == ".." for seg in raw_target.split("/")):
+        if any(seg in (".", "..") for seg in raw_target.split("/")):
             raise HTTPException(400, "目标目录格式无效")
         if len(raw_target) > 200:
             raise HTTPException(400, "目标目录路径过长（最多 200 字符）")
         force_target = "/" + raw_target.strip("/")
-    mid = (int(time.time() * 1000) % 1000000000) * 1000 + (time.monotonic_ns() % 1000)
+    mid = int(time.time_ns() // 1000)
     try:
         res = pipeline.process_message(channel="web", message_id=mid,
                                        text=text, bypass=True,
@@ -269,12 +301,15 @@ def cancel_transfer(t_id: int, _=Depends(require_user)):
     row = db.query("SELECT status FROM transfers WHERE id=? AND account_id=?", (t_id, aid), one=True)
     if not row:
         raise HTTPException(404, "记录不存在")
-    if row["status"] in ("running", "success"):
-        label = {"running": "正在转存", "success": "已成功"}[row["status"]]
+    if row["status"] in ("running", "success", "submitted"):
+        label = {"running": "正在转存", "success": "已成功", "submitted": "云下载进行中"}[row["status"]]
         raise HTTPException(400, f"{label}的任务不能删除")
-    changed = db.execute("DELETE FROM transfers WHERE id=? AND account_id=? AND status NOT IN ('running','success')", (t_id, aid))
+    changed = db.execute(
+        "DELETE FROM transfers WHERE id=? AND account_id=? AND status NOT IN ('running','success','submitted')",
+        (t_id, aid),
+    )
     if not changed:
-        raise HTTPException(409, "任务正在转存或已成功，无法删除")
+        raise HTTPException(409, "任务正在转存、云下载中或已成功，无法删除")
     logstream.info("transfer", f"已删除任务记录 #{t_id}（原状态：{row['status']}）")
     return {"ok": True}
 
@@ -295,10 +330,14 @@ async def backfill_episodes(body: dict, _=Depends(require_user)):
     keyword = str(body.get("keyword") or "").strip()
     if len(keyword) > 100:
         raise HTTPException(400, "剧名关键词过长（最多 100 字符）")
-    try:
-        tid = int(body.get("transfer_id"))
-    except (TypeError, ValueError):
+    raw_tid = body.get("transfer_id")
+    if isinstance(raw_tid, bool):
         tid = 0
+    else:
+        try:
+            tid = int(raw_tid)
+        except (TypeError, ValueError):
+            tid = 0
     aid = pan_mgr.resolve_account_id(None)
     row = None
     if tid:

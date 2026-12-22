@@ -160,6 +160,11 @@ html.dark .seg-btn:not(.active):hover {
   border-radius: var(--r-md);
   padding: 0 var(--sp-3);
   overflow: hidden;
+  white-space: nowrap;
+}
+.dir-btn > span {
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -416,6 +421,32 @@ html.dark .feature-switch-pill.is-active {
   border-radius: 6px;
   pointer-events: none;
   box-shadow: var(--el-box-shadow-light);
+}
+
+/* ================== 模块/作用域筛选胶囊（仪表盘实时日志 & 系统日志共用） ================== */
+.m-chip {
+  padding: 3px 12px;
+  border-radius: 6px;
+  font-size: var(--fs-caption);
+  cursor: pointer;
+  user-select: none;
+  border: 1px solid var(--saas-line);
+  color: var(--saas-text-sub);
+  white-space: nowrap;
+  background: var(--glass-bg-strong);
+  transition: all .15s ease;
+}
+.m-chip:hover {
+  border-color: var(--el-color-primary);
+  background: var(--saas-hover);
+  color: var(--el-color-primary);
+}
+.m-chip.active {
+  background: var(--el-color-primary, #256bf5);
+  border-color: transparent;
+  color: #fff;
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
 }
 
 /* ================== 移动端卡片列表替代宽表格（<=768px） ================== */

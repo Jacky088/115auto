@@ -6,7 +6,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 COPY backend/requirements.lock .
 RUN pip install --no-cache-dir --no-compile --prefix=/install -r requirements.lock \
-    && find /install -type d \( -name "__pycache__" -o -name "tests" -o -name "test" \) -exec rm -rf {} + 2>/dev/null || true \
+    && ( find /install -type d \( -name "__pycache__" -o -name "tests" -o -name "test" \) -exec rm -rf {} + 2>/dev/null || true ) \
     && find /install -type f \( -name "*.pyc" -o -name "*.pyo" -o -name "*.pyi" -o -name "*.c" -o -name "*.cpp" -o -name "*.h" \) -delete \
     && rm -rf /install/share /root/.cache
 

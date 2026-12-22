@@ -2,6 +2,11 @@
   <div class="section-card">
     <div class="section-title">WebDAV 云端备份存储</div>
 
+    <div v-if="loadError" class="tip-box is-warn" style="margin-bottom: 12px; display: flex; align-items: center; justify-content: space-between; gap: 10px">
+      <span>WebDAV 配置读取失败：{{ loadError }}</span>
+      <el-button size="small" type="danger" plain @click="loadConfig">重试</el-button>
+    </div>
+
     <!-- 已配置状态（隐藏敏感输入框，展示连接状态与更换按钮） -->
     <template v-if="configured && !editing">
       <el-form-item label="配置状态">
@@ -164,6 +169,7 @@
       :initial-filter="restoreFilter"
       :restore-credentials="restoreCredentials"
       :restore-meta="restoreMeta"
+      @clear-dirty="emit('clear-dirty')"
     />
   </div>
 </template>
@@ -181,7 +187,7 @@ defineProps({
   restoreMeta: { type: Boolean, default: true },
 })
 
-const emit = defineEmits(['backup-done', 'status-changed', 'keep-count-changed'])
+const emit = defineEmits(['backup-done', 'status-changed', 'keep-count-changed', 'clear-dirty'])
 
 const form = reactive({
   url: '',
@@ -209,6 +215,9 @@ const savedKeepCount = ref(10)
 const exporting = ref(false)
 const restoreVisible = ref(false)
 const restoreFilter = ref('all')
+const loadError = ref('')
+let testSeq = 0
+let savedCredKey = ''
 
 const configured = computed(() => !!(form.url && form.username && (form.password || form.password_set)))
 const davReady = computed(() => configured.value && (testedOk.value || form.last_test_ok) && !editing.value)
@@ -232,7 +241,8 @@ const onFieldChange = () => {
   testedOk.value = false
 }
 
-const loadConfig = async () => {
+const loadConfig = async (isInitial = false) => {
+  loadError.value = ''
   try {
     const { data } = await api.get('/api/backup/webdav/config')
     if (data) {
@@ -240,6 +250,7 @@ const loadConfig = async () => {
       form.username = data.username || ''
       form.password = ''
       form.password_set = !!data.password_set
+      savedCredKey = `${form.url}|${form.username}`
       form.root_dir = data.root_dir || '/115AutoSave_Backup'
       form.keep_count = data.keep_count || 10
       keepCountInput.value = form.keep_count
@@ -257,10 +268,12 @@ const loadConfig = async () => {
       } else {
         editing.value = true
       }
-      emit('status-changed', davReady.value)
+      emit('status-changed', davReady.value, isInitial)
       emit('keep-count-changed', savedKeepCount.value)
     }
-  } catch { /* ignore */ }
+  } catch (e) {
+    loadError.value = errMsg(e, '读取失败')
+  }
 }
 
 const startEdit = () => {
@@ -297,15 +310,15 @@ const testWebDAV = async () => {
     return
   }
   if (!isValidHttpUrl(form.url)) {
-    form.url = ''
     alertWarning({ title: 'WebDAV 地址不合规', message: '请输入以 http:// 或 https:// 开头的有效 WebDAV 服务地址' })
     return
   }
   if (hasBadRootDir(form.root_dir)) {
-    form.root_dir = ''
     alertWarning({ title: '远端目录不合规', message: '远端备份目录不能包含反斜杠、. 或 .. 路径段' })
     return
   }
+  const seq = ++testSeq
+  const isSameSaved = `${form.url}|${form.username}` === savedCredKey && !form.password
   testing.value = true
   try {
     const { data } = await api.post('/api/backup/webdav/test', {
@@ -314,31 +327,36 @@ const testWebDAV = async () => {
       password: form.password,
       root_dir: form.root_dir,
     })
+    if (seq !== testSeq) return
     if (data?.ok) {
       testedOk.value = true
-      form.last_test_ok = true
+      if (isSameSaved) form.last_test_ok = true
       const lat = data.latency_ms || data.elapsed_ms || 0
       testLatency.value = lat
-      form.last_test_ms = lat
-      form.last_test_at = data.tested_at || (Date.now() / 1000)
+      if (isSameSaved) {
+        form.last_test_ms = lat
+        form.last_test_at = data.tested_at || (Date.now() / 1000)
+      }
       startTestCooldown(5)
       saveOk(`WebDAV 测试成功（耗时 ${lat}ms）`, data.message || '读写删权限已全部验证通过')
     } else {
       testedOk.value = false
-      form.last_test_ok = false
+      if (isSameSaved) form.last_test_ok = false
       ElMessage.error(data?.message || '测试失败')
     }
   } catch (e) {
+    if (seq !== testSeq) return
     testedOk.value = false
-    form.last_test_ok = false
+    if (isSameSaved) form.last_test_ok = false
     ElMessage.error(errMsg(e, 'WebDAV 连接测试失败'))
   } finally {
-    testing.value = false
+    if (seq === testSeq) testing.value = false
   }
 }
 
 const testSavedWebDAV = async () => {
   if (testing.value || testCooldown.value > 0) return
+  const seq = ++testSeq
   testing.value = true
   try {
     const { data } = await api.post('/api/backup/webdav/test', {
@@ -347,23 +365,31 @@ const testSavedWebDAV = async () => {
       password: '',
       root_dir: form.root_dir,
     })
+    if (seq !== testSeq) return
     if (data?.ok) {
+      testedOk.value = true
       form.last_test_ok = true
       const lat = data.latency_ms || data.elapsed_ms || 0
       testLatency.value = lat
       form.last_test_ms = lat
       form.last_test_at = data.tested_at || (Date.now() / 1000)
       startTestCooldown(5)
+      emit('status-changed', davReady.value, false)
       saveOk(`WebDAV 连接正常（耗时 ${lat}ms）`, data.message || '读写删权限已全部验证通过')
     } else {
+      testedOk.value = false
       form.last_test_ok = false
+      emit('status-changed', davReady.value, false)
       ElMessage.error(data?.message || 'WebDAV 连接测试未通过')
     }
   } catch (e) {
+    if (seq !== testSeq) return
+    testedOk.value = false
     form.last_test_ok = false
+    emit('status-changed', davReady.value, false)
     ElMessage.error(errMsg(e, 'WebDAV 连接测试失败'))
   } finally {
-    testing.value = false
+    if (seq === testSeq) testing.value = false
   }
 }
 
@@ -429,10 +455,19 @@ const handleClear = async () => {
     form.url = ''
     form.username = ''
     form.password = ''
+    form.root_dir = '/115autosave'
+    form.keep_count = 10
+    keepCountInput.value = 10
+    savedKeepCount.value = 10
     form.password_set = false
     form.last_test_ok = false
+    form.last_test_at = 0
+    form.last_test_ms = 0
+    form.last_backup_at = 0
+    form.last_backup_status = ''
     testedOk.value = false
     editing.value = true
+    emit('keep-count-changed', 10)
     emit('status-changed', false)
   } catch (e) {
     ElMessage.error(errMsg(e, '清除配置失败'))
@@ -440,6 +475,7 @@ const handleClear = async () => {
 }
 
 const exportToWebDAV = async (bundleOpt) => {
+  if (exporting.value) return
   if (!davReady.value) {
     alertWarning({ title: 'WebDAV 未就绪', message: '请先在下方配置 WebDAV 并测试连接成功后再执行备份' })
     return
@@ -475,7 +511,7 @@ const exportToWebDAV = async (bundleOpt) => {
     emit('backup-done')
     await loadConfig()
   } catch (e) {
-    if (e !== 'cancel' && e?.message !== 'cancel') {
+    if (e !== 'cancel' && e !== 'close' && e?.message !== 'cancel' && e?.message !== 'close') {
       ElMessage.error(errMsg(e, '上传至 WebDAV 失败'))
     }
   } finally {
@@ -489,7 +525,7 @@ const openRestoreDialog = (filter = 'all') => {
 }
 
 onMounted(() => {
-  loadConfig()
+  loadConfig(true)
 })
 
 defineExpose({

@@ -9,7 +9,9 @@
         <el-tag v-if="groupedItems(t).length > 1" size="small" type="warning" effect="plain">
           📦 合并 {{ groupedItems(t).length }} 集
         </el-tag>
-        <el-tag v-if="t.select_source" size="small" type="info" effect="plain">🌐 已点选候选</el-tag>
+        <el-tag v-if="t.select_source && t.status !== 'ignored'" size="small" type="info" effect="plain">
+          {{ t.select_source === 'tg' ? '📱 已在 TG 选片' : '🌐 已点选候选' }}
+        </el-tag>
         <span class="tc-orig" :title="t.orig_path">
           {{ t.orig_name }}<template v-if="groupedItems(t).length > 1"> 等共 {{ groupedItems(t).length }} 集</template>
         </span>
@@ -69,7 +71,7 @@
       <span v-if="t.parsed && t.parsed.title">
         · 解析词：<b>{{ t.parsed.title }}</b>
         <template v-if="t.parsed.year">({{ t.parsed.year }})</template>
-        <template v-if="t.parsed.episode"> · S{{ String(t.parsed.season ?? 1).padStart(2,'0') }}E{{ String(t.parsed.episode).padStart(2,'0') }}</template>
+        <template v-if="t.parsed.episode != null"> · S{{ String(t.parsed.season ?? 1).padStart(2,'0') }}E{{ String(t.parsed.episode).padStart(2,'0') }}</template>
         <template v-if="t.parsed.resolution"> · {{ t.parsed.resolution }}</template>
       </span>
       <span v-if="t.target_name && t.status === 'done'">
@@ -135,7 +137,11 @@
         :key="c.tmdb_id + '-' + idx"
         class="cand-item"
         :class="{ selected: t.selected_tmdb_id === c.tmdb_id && t.status === 'staged' }"
+        role="button"
+        tabindex="0"
         @click="$emit('select-candidate', t, idx)"
+        @keydown.enter.prevent="$emit('select-candidate', t, idx)"
+        @keydown.space.prevent="$emit('select-candidate', t, idx)"
       >
         <img
           v-if="c.poster_path"
@@ -178,8 +184,8 @@
         </div>
       </div>
     </div>
-    <div v-else-if="t.status === 'need_confirm' && (!t.candidates || !t.candidates.length)" class="no-cand-tip">
-      未从 TMDB 召回高相似候选，请点击右侧「🔎 手动搜 TMDB」指定正确条目。
+    <div v-else-if="t.status === 'need_confirm' && (!t.candidates || !t.candidates.length)" class="tip-box is-warn no-cand-tip">
+      ⚠️ 未从 TMDB 匹配到高相似候选，请点击右侧「🔎 手动搜 TMDB」指定正确条目。
     </div>
   </div>
 </template>

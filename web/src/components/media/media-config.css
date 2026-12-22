@@ -1,29 +1,5 @@
-/* 媒体中心：定时调度卡片与「策略与设置」双列瀑布流样式（从 media.css 拆分） */
+/* 媒体中心：定时调度卡片与「策略与设置」双列瀑布流样式 */
 
-/* 定时计划调度卡片（参考 Dirs.vue 统一规范） */
-.media-page .schedule-schedule-card {
-  background: var(--el-bg-color, #ffffff);
-  border: 1px solid var(--el-border-color-lighter, #ebeef5);
-  border-radius: 8px;
-  padding: 14px 16px;
-  margin-top: 10px;
-}
-.media-page .schedule-card-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 8px;
-}
-.media-page .schedule-card-title {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--fs-body);
-  font-weight: 600;
-  color: var(--el-text-color-primary);
-}
 .media-page .schedule-risk-badge {
   display: inline-flex;
   align-items: center;
@@ -35,31 +11,6 @@
   padding: 2px 8px;
   border-radius: var(--r-md);
   border: 1px solid rgba(217, 119, 6, 0.2);
-}
-.media-page .schedule-risk-note {
-  font-size: var(--fs-caption);
-  color: var(--text-warn, #d97706);
-  background: rgba(217, 119, 6, 0.08);
-  border: 1px dashed rgba(217, 119, 6, 0.28);
-  border-radius: var(--r-sm);
-  padding: 6px 10px;
-  margin-top: 4px;
-  margin-bottom: 12px;
-  line-height: 1.5;
-}
-.media-page .schedule-mutex-note {
-  font-size: var(--fs-caption);
-  color: var(--saas-text-sub);
-  background: rgba(37, 107, 245, 0.05);
-  border: 1px dashed rgba(37, 107, 245, 0.22);
-  border-radius: var(--r-sm);
-  padding: 6px 10px;
-  line-height: 1.5;
-}
-html.dark .media-page .schedule-mutex-note {
-  color: #8cb3fa;
-  background: rgba(37, 107, 245, 0.08);
-  border-color: rgba(37, 107, 245, 0.28);
 }
 .media-page .config-form-item {
   display: flex;
@@ -151,10 +102,6 @@ html.dark .media-page .schedule-mutex-note {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-}
-.media-page .tip-text {
-  color: #e6a23c;
-  font-size: var(--fs-caption);
 }
 
 /* 「策略与设置」桌面端双列瀑布流自适应（与系统设置卡片风格一致，消除行高空白） */

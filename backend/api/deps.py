@@ -87,6 +87,26 @@ def resolve_request_account_id(request: Request | None = None) -> int:
     return _pan_mgr.resolve_account_id(None)
 
 
+def require_explicit_account_id(request: Request = None) -> int:
+    """严格解析请求绑定的工作区 ID：若显式携带了 X-Account-Id / account_id 但已不存在则抛 404，防止静默误写默认工作区。"""
+    raw = ""
+    if request is not None:
+        raw = str(
+            request.headers.get("X-Account-Id")
+            or request.query_params.get("account_id")
+            or ""
+        ).strip()
+    if raw:
+        try:
+            aid = int(raw)
+        except (TypeError, ValueError):
+            raise HTTPException(400, "无效的工作区标识（X-Account-Id）")
+        if aid <= 0 or getattr(db, "_conn", None) is None or not db.get_account(aid):
+            raise HTTPException(404, "目标工作区不存在或已被删除，请刷新页面后重试")
+        return aid
+    return _pan_mgr.resolve_account_id(None)
+
+
 def require_account_id(request: Request) -> int:
     """FastAPI 依赖：返回当前请求绑定的 115 工作区账户 ID。"""
     return resolve_request_account_id(request)

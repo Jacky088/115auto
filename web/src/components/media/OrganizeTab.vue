@@ -196,16 +196,16 @@
   </div>
 
   <!-- 预览抽屉 -->
-  <el-drawer v-model="previewDrawer.open" title="目录整理预览（只读，不修改网盘）" :size="isMobile ? '94%' : '72%'">
+  <el-drawer v-model="previewDrawer.open" class="media-dialog" title="目录整理预览（只读，不修改网盘）" :size="isMobile ? '94%' : '72%'">
     <div class="mb12">
       共扫描到 <b>{{ previewDrawer.total }}</b> 个视频/原盘项目，其中
       <el-tag type="warning" size="small">{{ previewDrawer.pending_count }} 项需要调整命名/位置</el-tag>
       ，其余已符合规范结构。
       <div v-if="previewDrawer.scan_stats" class="stat-line" style="margin-top: var(--sp-1)">
-        已过滤：非视频 {{ previewDrawer.scan_stats.non_video }} ·
-        类型互斥 {{ previewDrawer.scan_stats.media_type_skip }} ·
-        花絮广告 {{ previewDrawer.scan_stats.extra_skip }} ·
-        已被其他规则处理 {{ previewDrawer.scan_stats.dedup_seen }}
+        已过滤：非视频 {{ previewDrawer.scan_stats.non_video || 0 }} ·
+        类型互斥 {{ previewDrawer.scan_stats.media_type_skip || 0 }} ·
+        花絮广告 {{ previewDrawer.scan_stats.extra_skip || 0 }} ·
+        已被其他规则处理 {{ previewDrawer.scan_stats.dedup_seen || 0 }}
       </div>
     </div>
     <div v-if="previewDrawer.items.length" class="mb12" style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center">
@@ -270,7 +270,7 @@
 </template>
 
 <script setup>
-import { computed, inject, onUnmounted, ref } from 'vue'
+import { computed, inject, onUnmounted, ref, watch } from 'vue'
 import { api, errMsg, fmtTime, toast } from '../../api'
 import { runPreviewJob } from '../../composables/previewJob'
 import { alertWarning, confirmAction } from '../../composables/confirmDialog'
@@ -295,6 +295,7 @@ const {
 } = inject('mediaCtx')
 
 const latestReport = ref({ empty: true })
+const recordsLoaded = ref(false)
 const startingOrganize = ref(false)
 const previewing = ref(false)
 const undoingBatch = ref(false)
@@ -314,7 +315,10 @@ async function loadRecords() {
   const seq = ++recordLoadSeq
   try {
     const { data } = await api.get('/api/media/organize/latest-report')
-    if (seq === recordLoadSeq) latestReport.value = data || { empty: true }
+    if (seq === recordLoadSeq) {
+      latestReport.value = data || { empty: true }
+      recordsLoaded.value = true
+    }
   } catch (e) {
     if (seq === recordLoadSeq) toast.error(errMsg(e))
   }
@@ -346,10 +350,11 @@ const startOrgCountdown = () => {
     const remainMs = orgPreviewCache.value.ts + ORG_PREVIEW_CACHE_TTL - Date.now()
     orgCountdown.value = Math.max(0, Math.ceil(remainMs / 1000))
     if (remainMs <= 0) {
-      // 10 分钟未响应：自动暂存关闭（结果已在缓存，期内再次点击可直接调出）
+      // 10 分钟到期：清理缓存；若弹窗已关闭则安静退出，打开中仅提示不强关以免丢失勾选
       stopOrgCountdown()
-      orgPreview.value.visible = false
-      toast.info('预览已暂存：缓存有效期内再次点击「运行目录整理」可直接调出，无需重新扫描')
+      orgPreviewCache.value = null
+      orgFromCache.value = false
+      toast.info('预览缓存已过期，确认执行前建议点击「重新扫描」获取最新目录')
     }
   }
   tick()
@@ -358,6 +363,7 @@ const startOrgCountdown = () => {
 const stopOrgCountdown = () => {
   if (orgPreviewTimer) { clearInterval(orgPreviewTimer); orgPreviewTimer = null }
 }
+const previewAbort = new AbortController()
 
 async function runOrganize() {
   if (startingOrganize.value) return
@@ -372,7 +378,7 @@ async function runOrganize() {
   let data
   try {
     data = await runPreviewJob('/api/media/organize/preview', {},
-      { text: '正在扫描待整理媒体，请勿进行其他操作……（按 Esc 可取消扫描）' })
+      { text: '正在扫描待整理媒体，请勿进行其他操作……（按 Esc 可取消扫描）', signal: previewAbort.signal })
   } catch (e) {
     if (e?.silent) return  // 等待超时：已由预览任务给出提示，扫描仍在后台继续
     if (e?.cancelled) toast.info('已取消扫描')
@@ -387,11 +393,14 @@ async function runOrganize() {
   }
   const blocked = data.scan_stats?.blocked_rules || []
   if (blocked.length) {
-    await alertWarning({
-      title: '扫描目录被拦截',
-      message: blocked.map((b) => `${b.dir || b.source_dir}: ${b.reason || b.msg}`).join('\n'),
-    })
-    return
+    if (!data.total) {
+      await alertWarning({
+        title: '扫描目录被拦截',
+        message: blocked.map((b) => `${b.dir || b.source_dir}: ${b.reason || b.msg}`).join('\n'),
+      })
+      return
+    }
+    toast.warning(`有 ${blocked.length} 条规则源目录不合规已跳过，其余规则已正常预览`)
   }
   if (data.truncated) toast.warning(data.msg || '本轮扫描达到预算上限，已返回部分结果')
   orgPreviewCache.value = { ts: Date.now(), data }
@@ -410,6 +419,15 @@ const orgPreview = ref({ visible: false, items: [], pending: 0, total: 0 })
 const orgConfirming = ref(false)
 
 const confirmRunOrganize = async (selectedIds) => {
+  if (!status.value.running || !organizeEnabled.value || isBusy.value) {
+    await alertWarning({
+      title: '当前无法执行目录整理',
+      message: !status.value.running
+        ? '顶栏系统处于停止状态，请先启动系统。'
+        : (!organizeEnabled.value ? '「目录整理」总开关已关闭，请先在「策略与设置」中开启。' : '已有互斥任务正在执行，请等待结束后再试。'),
+    })
+    return
+  }
   const ids = Array.isArray(selectedIds) ? selectedIds : []
   if (!ids.length) {
     alertWarning({ title: '未选择文件', message: '请至少勾选一个需要执行目录整理的文件' })
@@ -458,16 +476,22 @@ async function openPreview() {
   previewing.value = true
   try {
     const data = await runPreviewJob('/api/media/organize/preview', {},
-      { text: '正在扫描待整理媒体，请勿进行其他操作……（按 Esc 可取消扫描）' })
+      { text: '正在扫描待整理媒体，请勿进行其他操作……（按 Esc 可取消扫描）', signal: previewAbort.signal })
     if (!data.ok) {
       toast.error(data.msg || '预览失败')
       return
     }
     if (data.truncated) toast.warning(data.msg || '本轮扫描达到预算上限，已返回部分结果')
     const blockedRules = data.scan_stats?.blocked_rules || []
-    if (blockedRules.length && !data.total) {
-      alertWarning({ title: '源目录设置不合法', message: blockedRules[0].msg || '源目录设置不合法，已跳过扫描' })
-      return
+    if (blockedRules.length) {
+      if (!data.total) {
+        alertWarning({
+          title: '源目录设置不合法',
+          message: blockedRules.map((b) => `${b.source_dir || ''}: ${b.msg || '源目录不合法'}`).join('\n'),
+        })
+        return
+      }
+      toast.warning(`有 ${blockedRules.length} 条规则源目录不合规已跳过，其余规则已正常预览`)
     }
     drawerSearch.value = ''
     drawerStatus.value = 'all'
@@ -514,11 +538,18 @@ function clearPreviewCache() {
   stopOrgCountdown()
 }
 
-onUnmounted(stopOrgCountdown)
+watch(() => orgPreview.value.visible, (vis) => {
+  if (!vis) stopOrgCountdown()
+})
+
+onUnmounted(() => {
+  stopOrgCountdown()
+  previewAbort.abort()
+})
 
 defineExpose({
   loadRecords,
   clearPreviewCache,
-  hasRecords: () => !latestReport.value.empty,
+  hasLoadedRecords: () => recordsLoaded.value,
 })
 </script>

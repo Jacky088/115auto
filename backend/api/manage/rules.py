@@ -2,13 +2,12 @@
 import json
 import time
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 
 from ... import database as db
 from ...core import classifier, filters, logstream, patguard, pipeline
-from ...pan115 import manager as pan_mgr
-from ..deps import require_user
-from ._common import _clean_dir_action
+from ..deps import require_explicit_account_id, require_user
+from ._common import _clean_dir_action, _parse_bool
 
 router = APIRouter()
 
@@ -98,8 +97,8 @@ def _rule_warnings(cleaned_rules: list[tuple], route_cats: set[str],
 
 # ---------- rules & routes ----------
 @router.get("/rules")
-def get_rules(_=Depends(require_user)):
-    aid = pan_mgr.resolve_account_id(None)
+def get_rules(request: Request = None, _=Depends(require_user)):
+    aid = require_explicit_account_id(request)
     rules_out = []
     for r in db.query("SELECT * FROM rules WHERE account_id=? ORDER BY priority, id", (aid,)):
         item = dict(r)
@@ -133,16 +132,17 @@ def get_rules(_=Depends(require_user)):
 
 
 @router.put("/rules")
-def save_rules(body: dict, _=Depends(require_user)):
+def save_rules(body: dict, request: Request = None, _=Depends(require_user)):
     """保存规则与目录映射。
 
     - 只有请求里带 `rules` 时才替换规则（前端「目录映射」保存只传 routes，不能清空规则）
     - 带 `routes` 时按提交的完整列表同步：未提交的分类会被删除（支持删除分类映射）
     """
-    aid = pan_mgr.resolve_account_id(None)
+    aid = require_explicit_account_id(request)
     saved_rules = saved_routes = None
     cleaned_rules = None
     cleaned_routes = None
+    cleaned_unclassified: str | None = None
     rule_warnings: list[str] = []
     type_updates: dict = {}
 
@@ -174,7 +174,7 @@ def save_rules(body: dict, _=Depends(require_user)):
             if scope not in ("full", "headline"):
                 raise HTTPException(400, f"第 {i + 1} 条规则的匹配范围无效（仅支持 full / headline）")
             channels = _norm_rule_channels(r.get("channels"))
-            cleaned_rules.append((aid, pattern, category, priority, 1 if r.get("enabled", 1) else 0,
+            cleaned_rules.append((aid, pattern, category, priority, 1 if _parse_bool(r.get("enabled", 1)) else 0,
                                   note, scope, channels))
 
     if "routes" in body:
@@ -187,18 +187,26 @@ def save_rules(body: dict, _=Depends(require_user)):
             if not isinstance(r, dict):
                 raise HTTPException(400, f"第 {i + 1} 个分类映射格式不正确")
             category = str(r.get("category") or "").strip()
-            target = _clean_dir_action(r.get("target_dir") or "")
-            raw_off = str(r.get("offline_dir") or "").strip()
-            offline = _clean_dir_action(raw_off) if raw_off else ""
             if not category:
                 raise HTTPException(400, f"第 {i + 1} 个分类映射的分类名不能为空")
+            if len(category) > 40:
+                raise HTTPException(400, f"分类名「{category[:20]}…」过长（最多 40 个字符）")
+            if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in category):
+                raise HTTPException(400, f"分类名「{category}」不能包含空白或控制字符")
             if category in categories:
                 raise HTTPException(400, f"分类映射中存在重复分类「{category}」")
-            if not target:
+            raw_target = str(r.get("target_dir") or "").strip()
+            if not raw_target:
                 raise HTTPException(400, f"分类「{category}」的分享转存目录不能为空（可填 skip）")
+            target = _clean_dir_action(raw_target)
+            raw_off = str(r.get("offline_dir") or "").strip()
+            offline = _clean_dir_action(raw_off) if raw_off else ""
             categories.add(category)
             cleaned_routes.append((aid, category, target, offline))
         saved_routes = len(categories)
+
+    if "unclassified_action" in body:
+        cleaned_unclassified = _clean_dir_action(body["unclassified_action"])
 
     if cleaned_rules is not None:
         if cleaned_routes is not None:
@@ -210,6 +218,17 @@ def save_rules(body: dict, _=Depends(require_user)):
                           for r in db.query("SELECT name FROM channels WHERE account_id=?", (aid,))}
         known_channels.discard("")
         rule_warnings = _rule_warnings(cleaned_rules, route_cats, known_channels)
+    elif cleaned_routes is not None:
+        route_cats = {c for (_aid, c, _t, _o) in cleaned_routes}
+        orphan_cats = sorted({
+            str(r["category"]) for r in db.query(
+                "SELECT DISTINCT category FROM rules WHERE account_id=? AND enabled=1", (aid,))
+            if str(r["category"]) not in route_cats
+        })
+        if orphan_cats:
+            rule_warnings.append(
+                f"以下分类仍在启用中的匹配规则里使用，但已不在目录映射中（命中后将跳过）：{'、'.join(orphan_cats)}"
+            )
 
     if "type_field_enabled" in body:
         type_updates["type_field_classify_enabled"] = bool(body["type_field_enabled"])
@@ -276,8 +295,8 @@ def save_rules(body: dict, _=Depends(require_user)):
     else:
         sync_renamed, sync_cleared = [], []
 
-    if "unclassified_action" in body:
-        db.set_account_setting(aid, "unclassified_action", _clean_dir_action(body["unclassified_action"]))
+    if cleaned_unclassified is not None:
+        db.set_account_setting(aid, "unclassified_action", cleaned_unclassified)
     for k, v in type_updates.items():
         db.set_setting(k, v)
 
@@ -315,24 +334,26 @@ def validate_rules(body: dict, _=Depends(require_user)):
 
 
 @router.post("/rules/reset")
-def reset_rules(_=Depends(require_user)):
+def reset_rules(request: Request = None, _=Depends(require_user)):
     """重置为最新内置规则集；缺失的默认分类目录映射自动补齐（不覆盖已有映射）。"""
-    aid = pan_mgr.resolve_account_id(None)
+    aid = require_explicit_account_id(request)
     from ...database import DEFAULT_RULES, DEFAULT_ROUTES
     with db.transaction() as con:
         con.execute("DELETE FROM rules WHERE account_id=?", (aid,))
         con.executemany("INSERT INTO rules(account_id,pattern,category,priority) VALUES(?,?,?,?)",
                         [(aid, pat, cat, pri) for pat, cat, pri in DEFAULT_RULES])
-    for cat, d in DEFAULT_ROUTES:
-        db.execute("INSERT OR IGNORE INTO routes(account_id,category,target_dir,offline_dir) VALUES(?,?,?,'')", (aid, cat, d))
+        con.executemany(
+            "INSERT OR IGNORE INTO routes(account_id,category,target_dir,offline_dir) VALUES(?,?,?,'')",
+            [(aid, cat, d) for cat, d in DEFAULT_ROUTES],
+        )
     classifier.invalidate(aid)
     logstream.info("rules", f"已恢复默认规则（{len(DEFAULT_RULES)} 条），缺失的默认分类目录已补齐")
     return {"ok": True, "count": len(DEFAULT_RULES)}
 
 
 @router.post("/rules/test")
-def test_rule(body: dict, _=Depends(require_user)):
-    aid = pan_mgr.resolve_account_id(None)
+def test_rule(body: dict, request: Request = None, _=Depends(require_user)):
+    aid = require_explicit_account_id(request)
     # 与真实管道一致截断为 4000 字符
     text = str(body.get("text", ""))[:4000]
     channel = str(body.get("channel") or "").strip()[:120]
@@ -342,30 +363,37 @@ def test_rule(body: dict, _=Depends(require_user)):
 # ---------- blacklist ----------
 # 注意：固定路径（hits/restore-defaults）必须注册在 /{btype} 之前，否则会被通配匹配
 @router.get("/blacklist/hits")
-def hits(_=Depends(require_user)):
-    aid = pan_mgr.resolve_account_id(None)
+def hits(request: Request = None, _=Depends(require_user)):
+    aid = require_explicit_account_id(request)
     return [dict(r) for r in db.query("SELECT * FROM blacklist_hits WHERE account_id=? ORDER BY id DESC LIMIT 200", (aid,))]
 
 
 @router.post("/blacklist/hits/{hit_id}/release")
-async def release_hit(hit_id: int, remove_rule: bool = False, _=Depends(require_user)):
+async def release_hit(hit_id: int, remove_rule: bool = False, request: Request = None, _=Depends(require_user)):
     """误杀放行：忽略黑名单重新处理；可选同步从黑名单移除触发拦截的词条。"""
-    aid = pan_mgr.resolve_account_id(None)
+    aid = require_explicit_account_id(request)
     hit = db.query("SELECT * FROM blacklist_hits WHERE id=? AND account_id=?", (hit_id, aid), one=True)
     if not hit:
         raise HTTPException(404, "记录不存在")
-    if remove_rule and hit["rule_type"] in ("keyword", "channel", "file_pattern") and hit["rule_value"]:
-        db.execute("DELETE FROM blacklist WHERE account_id=? AND type=? AND value=?",
-                   (aid, hit["rule_type"], hit["rule_value"]))
-        filters.invalidate(aid)
     if hit["stage"] == "share_info" and hit["share_code"]:
-        changed = db.execute(
-            "UPDATE transfers SET bypass_filters=1, status='queued', attempts=0, error='',"
-            " next_retry_at=NULL WHERE account_id=? AND share_code=? AND status='blocked'"
-            " AND share_code NOT IN (SELECT share_code FROM transfers"
-            "                         WHERE account_id=? AND status IN ('queued','running','submitted'))",
-            (aid, hit["share_code"], aid))
+        import sqlite3
+        try:
+            changed = db.execute(
+                "UPDATE transfers SET bypass_filters=1, status='queued', attempts=0, error='',"
+                " next_retry_at=NULL WHERE account_id=? AND share_code=? AND status='blocked'"
+                " AND id=(SELECT MAX(id) FROM transfers t2"
+                "         WHERE t2.account_id=? AND t2.share_code=? AND t2.status='blocked')"
+                " AND NOT EXISTS (SELECT 1 FROM transfers t3"
+                "                 WHERE t3.account_id=? AND t3.share_code=?"
+                "                 AND t3.status IN ('queued','running','submitted'))",
+                (aid, hit["share_code"], aid, hit["share_code"], aid, hit["share_code"]))
+        except sqlite3.IntegrityError as e:
+            raise HTTPException(409, "该分享链接已有进行中的任务，请稍后刷新重试") from e
         if changed:
+            if remove_rule and hit["rule_type"] in ("keyword", "channel", "file_pattern") and hit["rule_value"]:
+                db.execute("DELETE FROM blacklist WHERE account_id=? AND type=? AND value=?",
+                           (aid, hit["rule_type"], hit["rule_value"]))
+                filters.invalidate(aid)
             db.execute("DELETE FROM blacklist_hits WHERE id=? AND account_id=?", (hit_id, aid))
             logstream.info("blacklist", f"误拦放行：分享 {hit['share_code']}（{hit['rule_type']}:{hit['rule_value']}）已重新入队")
             return {"ok": True, "result": {"requeued": True}}
@@ -375,25 +403,34 @@ async def release_hit(hit_id: int, remove_rule: bool = False, _=Depends(require_
         )
         if active:
             return {"ok": True, "result": {"requeued": False, "already_active": True}}
+        if remove_rule and hit["rule_type"] in ("keyword", "channel", "file_pattern") and hit["rule_value"]:
+            db.execute("DELETE FROM blacklist WHERE account_id=? AND type=? AND value=?",
+                       (aid, hit["rule_type"], hit["rule_value"]))
+            filters.invalidate(aid)
         db.execute("DELETE FROM blacklist_hits WHERE id=? AND account_id=?", (hit_id, aid))
         return {"ok": True, "result": {"requeued": False}}
+    if not hit["channel"] or hit["message_id"] is None:
+        raise HTTPException(400, "该命中记录缺少来源频道或消息 ID，无法自动重新处理")
     msg_row = db.query(
         "SELECT text FROM messages WHERE account_id=? AND channel=? AND message_id=?",
         (aid, hit["channel"], hit["message_id"]), one=True,
     )
     raw_text = (msg_row["text"] if msg_row and msg_row["text"] else hit["text"])
-    db.execute("DELETE FROM messages WHERE account_id=? AND channel=? AND message_id=?", (aid, hit["channel"], hit["message_id"]))
-    db.execute("DELETE FROM blacklist_hits WHERE id=? AND account_id=?", (hit_id, aid))
     result = pipeline.process_message(hit["channel"], hit["message_id"], raw_text, bypass=True, account_id=aid)
+    if remove_rule and hit["rule_type"] in ("keyword", "channel", "file_pattern") and hit["rule_value"]:
+        db.execute("DELETE FROM blacklist WHERE account_id=? AND type=? AND value=?",
+                   (aid, hit["rule_type"], hit["rule_value"]))
+        filters.invalidate(aid)
+    db.execute("DELETE FROM blacklist_hits WHERE id=? AND account_id=?", (hit_id, aid))
     logstream.info("blacklist",
                    f"误拦放行：消息 #{hit['message_id']}（{hit['rule_type']}:{hit['rule_value']}）已忽略黑名单重新处理")
     return {"ok": True, "result": result}
 
 
 @router.post("/blacklist/restore-defaults")
-def restore_blacklist_defaults(_=Depends(require_user)):
+def restore_blacklist_defaults(request: Request = None, _=Depends(require_user)):
     """补齐缺失的默认关键词（不删除、不覆盖用户自定义条目）。"""
-    aid = pan_mgr.resolve_account_id(None)
+    aid = require_explicit_account_id(request)
     from ...database import DEFAULT_BLACKLIST_KEYWORDS
     added = 0
     for kw in DEFAULT_BLACKLIST_KEYWORDS:
@@ -406,8 +443,8 @@ def restore_blacklist_defaults(_=Depends(require_user)):
 
 
 @router.get("/blacklist/{btype}")
-def get_blacklist(btype: str, _=Depends(require_user)):
-    aid = pan_mgr.resolve_account_id(None)
+def get_blacklist(btype: str, request: Request = None, _=Depends(require_user)):
+    aid = require_explicit_account_id(request)
     if btype not in _BLACKLIST_TYPES:
         raise HTTPException(404, "未知黑名单类型")
     return [dict(r) for r in db.query(
@@ -415,8 +452,8 @@ def get_blacklist(btype: str, _=Depends(require_user)):
 
 
 @router.post("/blacklist/{btype}")
-def add_blacklist(btype: str, body: dict, _=Depends(require_user)):
-    aid = pan_mgr.resolve_account_id(None)
+def add_blacklist(btype: str, body: dict, request: Request = None, _=Depends(require_user)):
+    aid = require_explicit_account_id(request)
     if btype not in _BLACKLIST_TYPES:
         raise HTTPException(404, "未知黑名单类型")
     value = (body.get("value") or "").strip()
@@ -441,8 +478,8 @@ def add_blacklist(btype: str, body: dict, _=Depends(require_user)):
 
 
 @router.delete("/blacklist/{btype}/{item_id}")
-def del_blacklist(btype: str, item_id: int, _=Depends(require_user)):
-    aid = pan_mgr.resolve_account_id(None)
+def del_blacklist(btype: str, item_id: int, request: Request = None, _=Depends(require_user)):
+    aid = require_explicit_account_id(request)
     if btype not in _BLACKLIST_TYPES:
         raise HTTPException(404, "未知黑名单类型")
     row = db.query("SELECT value FROM blacklist WHERE id=? AND account_id=? AND type=?", (item_id, aid, btype), one=True)

@@ -17,10 +17,10 @@ db.init()
 _background: list[asyncio.Task] = []
 
 # 请求体上限：未认证端点（如登录）也可被超大 JSON 在小内存 NAS 上直接 OOM；
-# 轻量备份放宽到 20MB；流式全量迁移包端点按磁盘流写控制，放宽到 2GB。
+# 轻量备份放宽到 64MB（与 backup.py _MAX_BACKUP_UPLOAD_BYTES 对齐）；流式全量迁移包端点按磁盘流写控制，放宽到 2GB。
 _MAX_BODY_BYTES = 1 * 1024 * 1024
-_MAX_BODY_EXEMPT_PREFIXES = ("/api/backup/", "/api/settings/backup/")
-_MAX_BODY_EXEMPT = 20 * 1024 * 1024
+_MAX_BODY_EXEMPT_PREFIXES = ("/api/backup/", "/api/settings/backup/", "/api/media/dedupe/run")
+_MAX_BODY_EXEMPT = 64 * 1024 * 1024
 _MAX_BUNDLE_PREFIXES = ("/api/backup/bundle/", "/api/settings/backup/bundle/")
 _MAX_BUNDLE_BODY_BYTES = 2 * 1024 * 1024 * 1024
 
@@ -42,7 +42,9 @@ def _harden_credential_files():
                   config.DB_PATH.with_name(config.DB_PATH.name + "-wal"),
                   config.DB_PATH.with_name(config.DB_PATH.name + "-shm"),
                   config.TG_SESSION_FILE.with_name(config.TG_SESSION_FILE.name + ".session"),
-                  config.TG_SESSION_FILE.with_name(config.TG_SESSION_FILE.name + ".session-journal")]
+                  config.TG_SESSION_FILE.with_name(config.TG_SESSION_FILE.name + ".session-journal"),
+                  config.TG_SESSION_FILE.parent / "tg_login.session",
+                  config.TG_SESSION_FILE.parent / "tg_login.session-journal"]
     cookies_dir = config.DATA_DIR / "cookies"
     if cookies_dir.is_dir():
         candidates.extend(cookies_dir.glob("*.txt"))
@@ -88,6 +90,8 @@ async def lifespan(app: FastAPI):
         _background.append(asyncio.create_task(polling.polling_loop()))
     if mode in ("userbot", "both"):
         await userbot.start_if_configured()
+    else:
+        await asyncio.to_thread(db.set_setting, "userbot_ok", False)
     _background.append(queue_worker.restart_worker_task())
     _background.append(asyncio.create_task(jobs.health_check_loop()))
     _background.append(asyncio.create_task(jobs.log_cleanup_loop()))
@@ -102,22 +106,26 @@ async def lifespan(app: FastAPI):
     from .worker import media_worker
     _background.append(asyncio.create_task(media_worker.media_organize_loop()))
     if recovered_scrape:
-        q_aids = db.query(
-            "SELECT DISTINCT account_id FROM media_tasks WHERE task_kind='scrape' AND status='queued' ORDER BY account_id ASC"
+        q_aids = await asyncio.to_thread(
+            db.query,
+            "SELECT DISTINCT account_id FROM media_tasks WHERE task_kind='scrape' AND status='queued' ORDER BY account_id ASC",
         )
         for r in (q_aids or [{"account_id": 1}]):
             media_worker.schedule_commit_runner_if_idle(account_id=int(r["account_id"] or 1))
     yield
     # 优雅停机：先取消后台任务并等待退出，再断开 Userbot —— 保证 Telethon session
     # 与 SQLite（WAL）完整落盘，避免强杀后 session 文件损坏需要重新登录
-    for t in _background:
+    to_wait = list(_background)
+    for t in to_wait:
         t.cancel()
     wt = queue_worker.get_worker_task()
     if wt and not wt.done():
         wt.cancel()
-    if _background:
-        await asyncio.gather(*_background, return_exceptions=True)
-        _background.clear()
+        if wt not in to_wait:
+            to_wait.append(wt)
+    if to_wait:
+        await asyncio.gather(*to_wait, return_exceptions=True)
+    _background.clear()
     await userbot.disconnect_for_restore()
 
 

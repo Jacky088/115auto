@@ -20,7 +20,6 @@ def _tb(b: float) -> str:
 def _check_sender(msg: dict) -> tuple[bool, str]:
     """发送者鉴权：chat_id 匹配之外，还要求发送者是绑定的管理员用户。"""
     chat_id = str(msg.get("chat", {}).get("id", ""))
-    chat_type = str(msg.get("chat", {}).get("type") or "")
     sender = str((msg.get("from") or {}).get("id") or "")
     if not sender:
         logstream.warn("system", f"TG Bot 收到对话 {chat_id} 中无发送者信息的消息，已拒绝执行指令")
@@ -28,15 +27,10 @@ def _check_sender(msg: dict) -> tuple[bool, str]:
     stored = str(db.get_setting("tg_admin_id", "") or "")
     stored_uid = stored.split(":")[-1] if stored else ""
     if not stored_uid:
-        if chat_type != "private":
-            logstream.warn("system", f"TG Bot 收到群聊 {chat_id} 中用户 {sender} 的首次指令，"
-                                     "已拒绝（管理员绑定仅限私聊完成）")
-            return False, ("该 Bot 尚未绑定管理员。出于安全考虑，请在与 Bot 的私聊中发送任意指令"
-                           "完成绑定，之后即可在群内使用。")
-        db.set_setting("tg_admin_id", f"{chat_id}:{sender}")
-        logstream.warn("system", f"TG Bot 已绑定管理员用户 {sender}（私聊自动绑定；"
-                                 "如非本人操作，请立即到网页改绑或停止使用该 Bot）")
-        return True, ""
+        logstream.warn("system", f"TG Bot 收到用户 {sender}（会话 {chat_id}）的指令，"
+                                 "但尚未绑定管理员，已拒绝（请先在网页「系统设置 → 通知与 Bot」生成绑定码后发送 /bind <绑定码>）")
+        return False, ("该 Bot 尚未绑定管理员。为确保安全，请先在网页「系统设置 → 通知与 Bot」"
+                       "生成一次性绑定码，然后在私聊中发送 /bind <绑定码> 完成绑定。")
     if stored_uid != sender:
         logstream.warn("system", f"TG Bot 收到非管理员用户 {sender} 的指令，已拒绝")
         return False, "仅绑定的管理员用户可使用 Bot 指令"
@@ -66,8 +60,8 @@ async def register_bot_menu(client: httpx.AsyncClient, token: str) -> None:
         logstream.warn("system", f"TG Bot 菜单注册异常: {logstream.exc(e)}")
 
 
-def _archive_status() -> str:
-    """/archive：定时自动归档分流状态一览（默认工作区）。"""
+def _archive_view() -> tuple[str, dict]:
+    """/archive 交互视图：返回状态文本 + 动态按钮（立即归档 / 安全中断当前任务 / 返回菜单）。"""
     from ...core import transfer_gate
     from ...pan115 import manager as pan_mgr
     aid = pan_mgr.default_account_id()
@@ -76,30 +70,41 @@ def _archive_status() -> str:
     acc_tag = f"（{acc['name']}）" if (acc and len(accs) > 1) else ""
     on = bool(db.get_account_setting(aid, "auto_move_enabled", False))
     gate = transfer_gate.get_exclusive_status(account_id=aid)
-    gate_line = "空闲" if not gate.get("busy") else f"{gate.get('mode_label', '任务')}执行中"
-    lines = [f"📦 定时自动归档分流{acc_tag}", "",
-             f"• 功能：{'已开启' if on else '未开启'}｜门闸：{gate_line}"]
+    busy = bool(gate.get("busy"))
+    gate_line = f"{gate.get('mode_label', '任务')}执行中" if busy else "空闲"
+    lines = [
+        f"📦 自动归档{acc_tag}",
+        f"功能：{'已开启' if on else '未开启'} · 门闸：{gate_line}",
+    ]
     if on:
         lr = db.query("SELECT source_dir, last_run_at, last_moved_count FROM auto_move_rules"
                       " WHERE account_id=? AND last_run_at IS NOT NULL ORDER BY last_run_at DESC LIMIT 1",
                       (aid,), one=True)
         if lr:
             t = time.strftime("%m-%d %H:%M", time.localtime(lr["last_run_at"]))
-            lines.append(f"• 上次执行：{t} · 移动 {lr['last_moved_count']} 个文件（{lr['source_dir']}）")
+            lines.append(f"上次：{t} · 移动 {lr['last_moved_count']} 个（{lr['source_dir']}）")
         else:
-            lines.append("• 上次执行：尚未执行")
+            lines.append("上次：尚未执行")
         nxt = jobs.compute_next_runs()
         if nxt:
-                lines.append(f"• 下次定时触发：{nxt[0]}（全局调度预计）")
-        in_win = transfer_gate.is_in_schedule_window()
-        if not in_win:
-            lines.append("• 当前不在允许执行时段（防风控静默时段内），触发将自动顺延")
-    lines.append("")
-    if on:
-        lines.append("发送 /archive run 立即排队归档（按钮确认）")
-    else:
-        lines.append("当前工作区未开启自动归档分流，请先在网页「转存整理」开启后再使用 /archive run")
-    return "\n".join(lines)
+            lines.append(f"下次：{nxt[0]}")
+        if not transfer_gate.is_in_schedule_window():
+            lines.append("当前处于防风控静默时段，触发将顺延")
+    rows: list[list[dict]] = []
+    if busy:
+        rows.append([{"text": "⏹ 安全中断当前任务", "callback_data": "a:abort"}])
+    elif on:
+        rows.append([{"text": "▶️ 立即执行归档", "callback_data": "a:run"}])
+    rows.append([{"text": "↩️ 返回菜单", "callback_data": "c:menu"}])
+    if not on and not busy:
+        lines.append("请先在网页「转存整理」开启后再执行")
+    return "\n".join(lines), {"inline_keyboard": rows}
+
+
+def _archive_status() -> str:
+    """/archive：定时自动归档分流状态一览（默认工作区）。"""
+    text, _ = _archive_view()
+    return text
 
 
 def _system_start() -> str:
@@ -125,23 +130,116 @@ def _system_stop() -> str:
     from ...api.manage import system_stop
     system_stop()
     logstream.warn("system", "⏹ 已通过 TG 指令停止系统（/stop）")
-    return "⏹ 系统已停止（配置与功能开关已保留，定时调度暂停，在途整理/刮削批次已请求中止）。发送 /start 可重新启动"
+    return "⏹ 系统已停止（开关配置保留，在途任务已请求中止）。发送 /start 恢复"
 
 
 def _menu_keyboard() -> dict:
-    """快捷操作菜单：按钮随当前状态变化（暂停/恢复）。订阅模式按频道独立设置。"""
+    """快捷操作菜单：按钮随当前状态变化。"""
     return {"inline_keyboard": [
         [{"text": "📊 运行状态", "callback_data": "c:status"},
-         {"text": "🕘 最近转存", "callback_data": "c:ls"}],
-        [{"text": "🔄 重试失败任务", "callback_data": "c:retry"}],
-        [{"text": "▶ 启动系统" if str(db.get_setting("running", False)).lower() != "true"
+         {"text": "📦 自动归档", "callback_data": "c:archive"}],
+        [{"text": "🕘 最近转存", "callback_data": "c:ls"},
+         {"text": "❌ 失败记录", "callback_data": "c:ls fail"}],
+        [{"text": "🔄 重试失败", "callback_data": "c:retry"},
+         {"text": "▶ 启动系统" if str(db.get_setting("running", False)).lower() != "true"
                   else "⏹ 停止系统", "callback_data": "c:toggle_running"}],
         [{"text": "🎬 订阅列表", "callback_data": "c:sub"},
-         {"text": "📺 频道订阅模式", "callback_data": "c:submode"}],
-        [{"text": "🗄 立即导出备份", "callback_data": "c:backup"},
-         {"text": "♻️ 从备份恢复", "callback_data": "c:restore"}],
-        [{"text": "❓ 全部指令帮助", "callback_data": "c:help"}],
+         {"text": "📺 频道模式", "callback_data": "c:submode"}],
+        [{"text": "🗄 导出备份", "callback_data": "c:backup"},
+         {"text": "♻️ 恢复备份", "callback_data": "c:restore"}],
+        [{"text": "❓ 指令帮助", "callback_data": "c:help"}],
     ]}
+
+
+def _format_status() -> str:
+    from ...pan115 import manager as pan_mgr
+    enabled_accs = db.list_accounts(enabled_only=True) or [{"id": pan_mgr.default_account_id(), "name": "默认账户"}]
+    running = db.get_setting("running", False)
+    paused = db.get_setting("paused", False)
+    state_line = (
+        "▶ 运行中" if running and not paused
+        else "⏸ 已暂停" if paused
+        else "⏹ 未启动（发送 /start 启动）"
+    )
+    if len(enabled_accs) <= 1:
+        aid = int(enabled_accs[0]["id"])
+        queued = db.query("SELECT count(*) c FROM transfers WHERE account_id=? AND status='queued'", (aid,), one=True)["c"]
+        today_s = db.query("SELECT count(*) c FROM transfers WHERE account_id=? AND status='success' AND created_at>?",
+                           (aid, time.time() - 86400), one=True)["c"]
+        today_f = db.query("SELECT count(*) c FROM transfers WHERE account_id=? AND status IN ('failed','blocked')"
+                           " AND created_at>?", (aid, time.time() - 86400), one=True)["c"]
+        quota = db.quota_today(aid)
+        limit = db.get_account_setting(aid, "daily_limit", 50)
+        space_line = ""
+        if db.get_account_setting(aid, "cookie_ok", None):
+            try:
+                from ...pan115 import client as pan
+                with pan_mgr.account_scope(aid):
+                    sp = pan.space_info()
+                space_line = f"\n💾 空间：{_tb(sp['use'])}/{_tb(sp['total'])}（{sp['ratio']}%）· 余 {_tb(sp.get('free', 0))}"
+            except Exception:
+                pass
+        return (
+            f"📊 运行状态\n{state_line}\n"
+            f"📥 队列：{queued} · 限额：{quota}/{limit}\n"
+            f"近 24h：成功 {today_s}｜失败/拦截 {today_f}{space_line}"
+        )
+
+    lines = [f"📊 运行状态（{len(enabled_accs)} 个工作区）", state_line]
+    for a in enabled_accs:
+        aid = int(a["id"])
+        queued = db.query("SELECT count(*) c FROM transfers WHERE account_id=? AND status='queued'", (aid,), one=True)["c"]
+        quota = db.quota_today(aid)
+        limit = db.get_account_setting(aid, "daily_limit", 50)
+        sp_txt = ""
+        if db.get_account_setting(aid, "cookie_ok", None):
+            try:
+                from ...pan115 import client as pan
+                with pan_mgr.account_scope(aid):
+                    sp = pan.space_info()
+                sp_txt = f" · 余 {_tb(sp.get('free', 0))}({sp['ratio']}%)"
+            except Exception:
+                pass
+        lines.append(f"• {a['name']}：队列 {queued} · 限额 {quota}/{limit}{sp_txt}")
+    return "\n".join(lines)
+
+
+def _format_ls(args: list[str]) -> str:
+    from ...pan115 import manager as pan_mgr
+    aid = pan_mgr.default_account_id()
+    acc = db.get_account(aid)
+    accs = db.list_accounts(enabled_only=False)
+    acc_tag = f"（{acc['name']}）" if (acc and len(accs) > 1) else ""
+    only_fail = bool(args and args[0].lower() in ("fail", "failed", "err"))
+    if only_fail:
+        rows = db.query(
+            "SELECT title, status, error, created_at FROM transfers"
+            " WHERE account_id=? AND status IN ('failed','blocked') ORDER BY id DESC LIMIT 5",
+            (aid,),
+        )
+        if not rows:
+            return f"暂无失败/拦截记录{acc_tag}"
+        lines = [f"❌ 最近失败/拦截{acc_tag}"]
+        for r in rows:
+            title = (r["title"] or "-")[:34]
+            reason = str(r["error"] or "未知原因").strip()[:60]
+            mark = "⛔" if r["status"] == "blocked" else "❌"
+            lines.append(f"{mark} {title}\n   ↳ {reason}")
+        return "\n".join(lines)
+
+    rows = db.query("SELECT title, status, kind, increment FROM transfers"
+                    " WHERE account_id=? ORDER BY id DESC LIMIT 5", (aid,))
+    if not rows:
+        return f"暂无转存记录{acc_tag}"
+    label = {"success": "✅", "failed": "❌", "blocked": "⛔", "queued": "⏳",
+             "running": "🔄", "skipped": "⏭", "duplicate": "🔁", "submitted": "☁️"}
+    lines = [f"🕘 最近转存{acc_tag}"]
+    for r in rows:
+        title = (r["title"] or "-")[:38]
+        mark = label.get(r["status"], "·")
+        kind_mark = "☁️" if r["kind"] == "offline" else ("🔁" if r["increment"] else "")
+        lines.append(f"{mark} {kind_mark}{title}")
+    return "\n".join(lines)
 
 
 def _handle_command(text: str, chat_id: str) -> str:
@@ -150,61 +248,13 @@ def _handle_command(text: str, chat_id: str) -> str:
     cmd = parts[0].lower().split("@")[0]
     args = parts[1:]
     if cmd == "/status":
-        from ...pan115 import manager as pan_mgr
-        aid = pan_mgr.default_account_id()
-        acc = db.get_account(aid)
-        accs = db.list_accounts(enabled_only=False)
-        acc_tag = f"（{acc['name']}）" if (acc and len(accs) > 1) else ""
-        queued = db.query("SELECT count(*) c FROM transfers WHERE account_id=? AND status='queued'", (aid,), one=True)["c"]
-        today_s = db.query("SELECT count(*) c FROM transfers WHERE account_id=? AND status='success' AND created_at>?",
-                           (aid, time.time() - 86400), one=True)["c"]
-        today_f = db.query("SELECT count(*) c FROM transfers WHERE account_id=? AND status IN ('failed','blocked')"
-                           " AND created_at>?", (aid, time.time() - 86400), one=True)["c"]
-        quota = db.quota_today(aid)
-        limit = db.get_account_setting(aid, "daily_limit", 50)
-        paused = db.get_setting("paused", False)
-        space_line = ""
-        if db.get_account_setting(aid, "cookie_ok", None):
-            try:
-                from ...pan115 import client as pan
-                with pan_mgr.account_scope(aid):
-                    sp = pan.space_info()
-                space_line = (f"\n💾 115 空间：已用 {_tb(sp['use'])}/{_tb(sp['total'])}"
-                              f"（{sp['ratio']}%）· 剩余 {_tb(sp.get('free', 0))}")
-            except Exception:
-                pass
-        running = db.get_setting("running", False)
-        state_line = ("▶ 运行中" if running and not paused
-                      else "⏸ 已暂停" if paused
-                      else "⏹ 未启动（发送 /start 或到网页顶栏「开始运行」启动；需先完成 115 登录并添加启用频道）")
-        return (f"📊 运行状态{acc_tag}\n\n{state_line}\n"
-                f"📥 队列：{queued} 个待转存\n"
-                f"✅ 近 24 小时新增任务：成功 {today_s}｜❌ 失败/拦截 {today_f}（按创建时间）\n"
-                f"📈 每日限额：{quota}/{limit}{space_line}")
+        return _format_status()
     if cmd == "/add":
         return _usage_add()
     if cmd == "/ls":
-        from ...pan115 import manager as pan_mgr
-        aid = pan_mgr.default_account_id()
-        acc = db.get_account(aid)
-        accs = db.list_accounts(enabled_only=False)
-        acc_tag = f"（{acc['name']}）" if (acc and len(accs) > 1) else ""
-        rows = db.query("SELECT title, status, kind, increment, target_dir, created_at FROM transfers"
-                        " WHERE account_id=? ORDER BY id DESC LIMIT 5", (aid,))
-        if not rows:
-            return f"暂无转存记录{acc_tag}"
-        label = {"success": "✅", "failed": "❌", "blocked": "⛔", "queued": "⏳",
-                 "running": "🔄", "skipped": "⏭", "duplicate": "🔁", "submitted": "☁️"}
-        lines = [f"🕘 最近转存{acc_tag}", ""]
-        for r in rows:
-            title = (r["title"] or "-")[:40]
-            mark = label.get(r["status"], "·")
-            kind_mark = ("☁️" if r["kind"] == "offline"
-                         else "🔁" if r["increment"] else "")
-            lines.append(f"{mark} {kind_mark}{title}")
-        return "\n".join(lines)
+        return _format_ls(args)
     if cmd == "/quota":
-        return "Bot 暂不支持修改每日限额，请在网页「系统设置」中调整（默认 50）"
+        return "每日限额请在网页「系统设置」中调整（默认 50）"
     if cmd == "/sub":
         return _handle_sub(args)
     if cmd == "/archive":
@@ -212,20 +262,21 @@ def _handle_command(text: str, chat_id: str) -> str:
     if cmd == "/start":
         return _system_start()
     if cmd == "/stop":
-        return ("⚠️ 是否停止系统运行？点击下方「确认停止运行」才会执行，直接忽略则不做任何更改。\n"
-                "停止后将暂停监听、转存与定时调度，并请求中止当前正在运行的整理/刮削批次（各功能开关配置保留）。")
+        return "⚠️ 确认停止系统？点击下方按钮才会执行（配置保留，在途任务将请求中止）"
     if cmd == "/retry":
+        from ...pan115 import manager as pan_mgr
+        aid = pan_mgr.default_account_id()
         n = db.execute(
             "UPDATE transfers SET status='queued', attempts=0, error='', next_retry_at=NULL"
-            " WHERE status='failed'"
+            " WHERE account_id=? AND status='failed'"
             " AND id=(SELECT MAX(id) FROM transfers t2"
-            "         WHERE t2.account_id=transfers.account_id AND t2.share_code=transfers.share_code AND t2.status='failed')"
+            "         WHERE t2.account_id=? AND t2.share_code=transfers.share_code AND t2.status='failed')"
             " AND NOT EXISTS (SELECT 1 FROM transfers t3"
-            "                 WHERE t3.account_id=transfers.account_id AND t3.share_code=transfers.share_code"
-            "                 AND t3.status IN ('queued','running','submitted'))")
-        logstream.info("transfer", f"已通过 TG 指令重新排队 {n} 个可重试的失败任务（/retry）")
-        return (f"🔄 已重新排队 {n} 个可重试的失败任务（同链接已有进行中任务或非最新失败记录不重试）"
-                if n else "当前没有可重试的失败任务（同链接已有排队/执行中/已提交任务，或无可重试项）")
+            "                 WHERE t3.account_id=? AND t3.share_code=transfers.share_code"
+            "                 AND t3.status IN ('queued','running','submitted'))",
+            (aid, aid, aid))
+        logstream.info("transfer", f"已通过 TG 指令重新排队 {n} 个可重试的失败任务（/retry）", account_id=aid)
+        return f"🔄 已重新排队 {n} 个失败任务" if n else "当前没有可重试的失败任务"
     if cmd == "/help":
         return HELP
     if cmd == "/menu":
@@ -236,11 +287,20 @@ def _handle_command(text: str, chat_id: str) -> str:
 def _handle_callback(data: str) -> tuple[str, dict]:
     """处理菜单按钮点击，返回 (回复文本, 键盘)。动作执行后菜单会原位刷新。"""
     data = (data or "").strip()
+    if data == "c:menu":
+        return "🛠 快捷操作", _menu_keyboard()
+    if data == "c:archive":
+        return _archive_view()
+    if data == "a:abort":
+        from ...core import transfer_gate
+        transfer_gate.request_cancel()
+        logstream.warn("system", "⏹ 已通过 TG Bot 请求安全中断当前独占任务")
+        return "⏹ 已发送安全中断信号，当前任务将在本步骤完成后停止并恢复转存", _menu_keyboard()
     if data == "c:toggle_running":
         running = str(db.get_setting("running", False)).lower() == "true"
         if not running:
             return _system_start(), _menu_keyboard()
-        return ("⚠️ 确认停止系统？将暂停监听、转存与定时调度，并请求中止当前正在运行的整理/刮削批次（功能开关配置保留）", {
+        return ("⚠️ 确认停止系统？将暂停监听与转存，并请求中止在途任务（配置保留）", {
             "inline_keyboard": [
                 [{"text": "⏹ 确认停止", "callback_data": "s:stopgo"}],
                 [{"text": "❌ 取消", "callback_data": "c:status"}],

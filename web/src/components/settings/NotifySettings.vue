@@ -11,20 +11,30 @@
       </el-form-item>
       <el-form-item label="TG 推送">
         <SecretConfig
-          v-slot="{ save, saving, cancel, configured: isConfigured }"
           :configured="!!(f.notify_token && f.notify_chat_id)"
           :save="saveNotify"
           inline-actions
           @open="openNotify"
           @cancel="resetNotify"
         >
+          <template #ok-extra>
+            <el-button
+              size="small"
+              :loading="testing"
+              :disabled="tgNotifyCooldown > 0"
+              @click="testNotify(SECRET_MASK, f.notify_chat_id)"
+            >
+              {{ tgNotifyCooldown > 0 ? `已测试 (${tgNotifyCooldown}s)` : '测试' }}
+            </el-button>
+          </template>
+          <template #default="{ save, saving, cancel, configured: isConfigured }">
           <div class="range-row" style="width: 100%">
             <el-input
               v-model="nf.token"
               type="password"
               autocomplete="new-password"
               show-password
-              placeholder="TG Bot Token（@BotFather 获取）"
+              :placeholder="isConfigured ? '留空保持已保存的 Bot Token 不变' : 'TG Bot Token（@BotFather 获取）'"
             />
           </div>
           <div class="range-row" style="width: 100%">
@@ -44,11 +54,12 @@
             <el-button type="primary" size="small" :loading="saving" @click="save">保存</el-button>
             <el-button v-if="isConfigured" size="small" @click="cancel">取消</el-button>
           </div>
-          <div class="tip" style="width: 100%">
+          <div class="tip-box" style="width: 100%">
             填写后无需保存即可直接测试；测试失败会提示具体原因。收不到时检查：① Token 是否完整复制
             ② 是否已先向 Bot 发送过任意指令（如 /status，Bot 无法主动向未对话过的用户发起私聊；注意 /start 在本项目中是启动系统指令）
             ③ 国内服务器需先在「系统设置 → 转存控制 → TG 代理」填写代理地址
           </div>
+          </template>
         </SecretConfig>
       </el-form-item>
       <el-form-item label="管理员绑定">
@@ -69,7 +80,7 @@
           请在 <b>私聊</b> 中向 Bot 发送 <code>/bind {{ bindCode }}</code>
           （10 分钟内有效，仅可使用一次）。绑定后普通指令仍在已配置的目标会话使用，备份与恢复在该私聊完成。
         </div>
-        <div v-else class="tip" style="width: 100%">
+        <div v-else class="tip-box" style="width: 100%">
           可生成一次性绑定码，私聊 Bot 发送 <code>/bind 绑定码</code> 显式绑定管理员（适用于通知目标为群聊或更换管理员账号）；
           尚未绑定时首个私聊发送任意指令的用户也会自动绑定。
         </div>
@@ -101,7 +112,7 @@
             </span>
           </el-tooltip>
         </div>
-        <div class="tip" style="width: 100%">
+        <div class="tip-box" style="width: 100%">
           开启后每天定时把当日转存汇总推送到已配置的通知渠道（TG / Bark / PushPlus / ntfy / Webhook）；
           「立即推送一次」用与定时推送完全相同的内容验证渠道是否可达
         </div>
@@ -123,13 +134,23 @@
       <div class="section-title">通知渠道扩展</div>
       <el-form-item label="Bark（iOS）">
         <SecretConfig
-          v-slot="{ save, saving, cancel, configured: isConfigured }"
           :configured="!!f.bark_url"
           :save="saveBark"
           inline-actions
           @open="openBark"
           @cancel="resetBark"
         >
+          <template #ok-extra>
+            <el-button
+              size="small"
+              :loading="chTesting === 'bark'"
+              :disabled="chCooldown.bark > 0"
+              @click="testChannel('bark')"
+            >
+              {{ chCooldown.bark > 0 ? `已测试 (${chCooldown.bark}s)` : '测试' }}
+            </el-button>
+          </template>
+          <template #default="{ save, saving, cancel, configured: isConfigured }">
           <div class="range-row" style="width: 100%">
             <el-input
               v-model="bf.url"
@@ -151,28 +172,39 @@
             <el-button type="primary" size="small" :loading="saving" @click="save">保存</el-button>
             <el-button v-if="isConfigured" size="small" @click="cancel">取消</el-button>
           </div>
-          <div class="tip" style="width: 100%">
+          <div class="tip-box" style="width: 100%">
             iOS Bark 推送：App Store 安装 Bark 后，复制 App 内显示的完整推送 URL
             （形如 <code>https://api.day.app/你的key</code>，自建服务器换域名即可）；「发送测试」使用已保存的配置，请先保存后再测试
           </div>
+          </template>
         </SecretConfig>
       </el-form-item>
       <el-form-item label="PushPlus">
         <SecretConfig
-          v-slot="{ save, saving, cancel, configured: isConfigured }"
           :configured="!!f.pushplus_token"
           :save="savePushPlus"
           inline-actions
           @open="openPushPlus"
           @cancel="resetPushPlus"
         >
+          <template #ok-extra>
+            <el-button
+              size="small"
+              :loading="chTesting === 'pushplus'"
+              :disabled="chCooldown.pushplus > 0"
+              @click="testChannel('pushplus')"
+            >
+              {{ chCooldown.pushplus > 0 ? `已测试 (${chCooldown.pushplus}s)` : '测试' }}
+            </el-button>
+          </template>
+          <template #default="{ save, saving, cancel, configured: isConfigured }">
           <div class="range-row" style="width: 100%">
             <el-input
               v-model="pf.token"
               type="password"
               autocomplete="new-password"
               show-password
-              placeholder="pushplus.plus 的 Token"
+              :placeholder="isConfigured ? '留空保持已保存的 Token 不变' : 'pushplus.plus 的 Token'"
             />
           </div>
           <div class="range-row" style="width: 100%">
@@ -190,23 +222,40 @@
             <el-button type="primary" size="small" :loading="saving" @click="save">保存</el-button>
             <el-button v-if="isConfigured" size="small" @click="cancel">取消</el-button>
           </div>
-          <div class="tip" style="width: 100%">
+          <div class="tip-box" style="width: 100%">
             微信推送：官网 pushplus.plus 微信扫码登录后复制 Token，默认发给本人微信；
             需一对多群发时填「一对一推送 → 群组管理」里创建的群组编码；「发送测试」使用已保存的配置，请先保存后再测试
           </div>
+          </template>
         </SecretConfig>
       </el-form-item>
       <el-form-item label="ntfy">
         <SecretConfig
-          v-slot="{ save, saving, cancel, configured: isConfigured }"
           :configured="!!f.ntfy_url"
           :save="saveNtfy"
           inline-actions
           @open="openNtfy"
           @cancel="resetNtfy"
         >
+          <template #ok-extra>
+            <el-button
+              size="small"
+              :loading="chTesting === 'ntfy'"
+              :disabled="chCooldown.ntfy > 0"
+              @click="testChannel('ntfy')"
+            >
+              {{ chCooldown.ntfy > 0 ? `已测试 (${chCooldown.ntfy}s)` : '测试' }}
+            </el-button>
+          </template>
+          <template #default="{ save, saving, cancel, configured: isConfigured }">
           <div class="range-row" style="width: 100%">
-            <el-input v-model="tf.url" autocomplete="off" placeholder="https://ntfy.sh/你的主题" />
+            <el-input
+              v-model="tf.url"
+              type="password"
+              autocomplete="new-password"
+              show-password
+              :placeholder="isConfigured ? '留空保持已保存的 ntfy 主题地址不变' : 'https://ntfy.sh/你的主题'"
+            />
           </div>
           <div class="range-row" style="width: 100%">
             <el-input
@@ -214,8 +263,18 @@
               type="password"
               autocomplete="new-password"
               show-password
-              placeholder="访问令牌（可选，自建 ntfy 开启鉴权时填）"
+              :disabled="tf.clearToken"
+              :placeholder="f.ntfy_token ? '访问令牌已配置（留空保持不变）' : '访问令牌（可选，自建 ntfy 开启鉴权时填）'"
             />
+          </div>
+          <div v-if="f.ntfy_token" class="feature-switches-grid" style="width: 100%">
+            <div class="feature-switch-pill" :class="{ 'is-active': tf.clearToken }">
+              <div class="feature-meta">
+                <span class="feature-name">清除已保存的访问令牌</span>
+                <span class="feature-hint">开启后点击「保存」将清空 ntfy 访问令牌</span>
+              </div>
+              <el-switch v-model="tf.clearToken" />
+            </div>
           </div>
           <div class="range-row" style="width: 100%">
             <el-button
@@ -229,11 +288,12 @@
             <el-button type="primary" size="small" :loading="saving" @click="save">保存</el-button>
             <el-button v-if="isConfigured" size="small" @click="cancel">取消</el-button>
           </div>
-          <div class="tip" style="width: 100%">
+          <div class="tip-box" style="width: 100%">
             完整的 ntfy 主题 URL，如 <code>https://ntfy.sh/my-115-topic</code>（自建服务器换域名）；
             手机装 ntfy App 订阅同一主题即可收推送。主题名建议加随机后缀防止被他人订阅；
             使用官方 ntfy.sh 时访问令牌留空即可；「发送测试」使用已保存的配置，请先保存后再测试
           </div>
+          </template>
         </SecretConfig>
       </el-form-item>
 
@@ -245,6 +305,16 @@
           @open="openWebhook"
           @cancel="resetWebhook"
         >
+          <template #ok-extra>
+            <el-button
+              size="small"
+              :loading="chTesting === 'webhook'"
+              :disabled="chCooldown.webhook > 0"
+              @click="testChannel('webhook')"
+            >
+              {{ chCooldown.webhook > 0 ? `已测试 (${chCooldown.webhook}s)` : '测试' }}
+            </el-button>
+          </template>
           <template #default="{ save, cancel, saving, configured: isConfigured }">
             <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center; width: 100%">
               <el-select v-model="wf.preset" style="width: 148px">
@@ -258,7 +328,7 @@
                 type="password"
                 autocomplete="new-password"
                 show-password
-                placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..."
+                :placeholder="isConfigured ? '留空保持已保存的 Webhook 地址不变' : 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...'"
                 style="flex: 1; min-width: 240px"
               />
             </div>
@@ -282,7 +352,7 @@
               <el-button type="primary" size="small" :loading="saving" @click="save">保存</el-button>
               <el-button v-if="isConfigured" size="small" @click="cancel">取消</el-button>
             </div>
-            <div class="tip" style="width: 100%">
+            <div class="tip-box" style="width: 100%">
               支持企业微信、飞书、钉钉群机器人 Webhook，或自定义 JSON 请求体（可用 <code v-pre>{{title}}</code>、<code v-pre>{{message}}</code> 占位符，字符串值需保留双引号）；「发送测试」使用已保存的配置，请先保存后再测试。
             </div>
           </template>
@@ -323,7 +393,7 @@ const emit = defineEmits(['sync-f'])
 const nf = reactive({ token: '', chat_id: '' })   // TG 通知
 const bf = reactive({ url: '' })                  // Bark
 const pf = reactive({ token: '', topic: '' })     // PushPlus
-const tf = reactive({ url: '', token: '' })       // ntfy
+const tf = reactive({ url: '', token: '', clearToken: false })       // ntfy
 const wf = reactive({ url: '', preset: 'wecom', template: '' }) // Webhook
 
 const testing = ref(false)
@@ -356,13 +426,18 @@ onBeforeUnmount(() => {
 const openNotify = () => { nf.token = ''; nf.chat_id = props.f.notify_chat_id || '' }
 const resetNotify = () => { nf.token = ''; nf.chat_id = props.f.notify_chat_id || '' }
 const saveNotify = async () => {
-  if (!nf.token.trim() || !nf.chat_id.trim()) {
+  const tok = nf.token.trim()
+  const cid = nf.chat_id.trim()
+  const hasSaved = !!(props.f.notify_token && props.f.notify_chat_id)
+  if ((!tok && !hasSaved) || !cid) {
     await alertWarning({ title: '请完善输入', message: '请完整填写 Bot Token 和 Chat ID' })
     throw new Error('invalid')
   }
   try {
-    await api.put('/api/settings', { notify_token: nf.token.trim(), notify_chat_id: nf.chat_id.trim() })
-    emit('sync-f', { notify_token: SECRET_MASK, notify_chat_id: nf.chat_id.trim() })
+    const payload = { notify_chat_id: cid }
+    if (tok) payload.notify_token = tok
+    await api.put('/api/settings', payload)
+    emit('sync-f', { notify_token: SECRET_MASK, notify_chat_id: cid })
     saveOk('TG 通知配置已保存', '已即时生效')
   } catch (e) {
     ElMessage.error(errMsg(e))
@@ -413,13 +488,17 @@ const saveBark = async () => {
 const openPushPlus = () => { pf.token = ''; pf.topic = props.f.pushplus_topic || '' }
 const resetPushPlus = () => { pf.token = ''; pf.topic = props.f.pushplus_topic || '' }
 const savePushPlus = async () => {
-  if (!pf.token.trim()) {
+  const tok = pf.token.trim()
+  const topic = pf.topic.trim()
+  if (!tok && !props.f.pushplus_token) {
     await alertWarning({ title: '请完善输入', message: '请填写 PushPlus Token' })
     throw new Error('invalid')
   }
   try {
-    await api.put('/api/settings', { pushplus_token: pf.token.trim(), pushplus_topic: pf.topic.trim() })
-    emit('sync-f', { pushplus_token: SECRET_MASK, pushplus_topic: pf.topic.trim() })
+    const payload = { pushplus_topic: topic }
+    if (tok) payload.pushplus_token = tok
+    await api.put('/api/settings', payload)
+    emit('sync-f', { pushplus_token: SECRET_MASK, pushplus_topic: topic })
     saveOk('PushPlus 配置已保存', '已即时生效')
   } catch (e) {
     ElMessage.error(errMsg(e))
@@ -427,25 +506,44 @@ const savePushPlus = async () => {
   }
 }
 
-const openNtfy = () => { tf.url = props.f.ntfy_url || ''; tf.token = '' }
-const resetNtfy = () => { tf.url = ''; tf.token = '' }
+const openNtfy = () => {
+  tf.url = ''
+  tf.token = ''
+  tf.clearToken = false
+}
+const resetNtfy = () => {
+  tf.url = ''
+  tf.token = ''
+  tf.clearToken = false
+}
 const saveNtfy = async () => {
   const url = tf.url.trim()
-  if (!url) {
+  const hasSavedUrl = !!props.f.ntfy_url
+  if (!url && !hasSavedUrl) {
     await alertWarning({ title: '请完善输入', message: '请填写 ntfy 主题 URL' })
     throw new Error('invalid')
   }
-  if (!isValidHttpUrl(url)) {
+  if (url && !isValidHttpUrl(url)) {
     await alertWarning({ title: 'ntfy 地址不合规', message: '请填写有效的 http:// 或 https:// ntfy 主题地址。' })
     throw new Error('invalid')
   }
   try {
-    const payload = { ntfy_url: url }
-    if (tf.token.trim()) payload.ntfy_token = tf.token.trim()
+    const payload = {}
+    if (url) payload.ntfy_url = url
+    if (tf.clearToken) payload.ntfy_token = ''
+    else if (tf.token.trim()) payload.ntfy_token = tf.token.trim()
+    if (!Object.keys(payload).length) {
+      saveOk('ntfy 配置未变更')
+      return
+    }
     await api.put('/api/settings', payload)
-    const synced = { ntfy_url: url }
-    if (tf.token.trim()) synced.ntfy_token = SECRET_MASK
+    const synced = {}
+    if (url) synced.ntfy_url = SECRET_MASK
+    if (tf.clearToken) synced.ntfy_token = ''
+    else if (tf.token.trim()) synced.ntfy_token = SECRET_MASK
     emit('sync-f', synced)
+    tf.clearToken = false
+    tf.token = ''
     saveOk('ntfy 配置已保存', '已即时生效')
   } catch (e) {
     ElMessage.error(errMsg(e))
@@ -461,33 +559,44 @@ const openWebhook = () => {
 const resetWebhook = openWebhook
 const saveWebhook = async () => {
   const url = wf.url.trim()
-  if (!url) {
+  const hasSavedUrl = !!props.f.webhook_url
+  if (!url && !hasSavedUrl) {
     await alertWarning({ title: '请完善输入', message: '请填写 Webhook 地址' })
     throw new Error('invalid')
   }
-  if (!isValidHttpUrl(url)) {
+  if (url && !isValidHttpUrl(url)) {
     await alertWarning({ title: 'Webhook 地址不合规', message: '请填写有效的 http:// 或 https:// Webhook 地址。' })
     throw new Error('invalid')
   }
   const tpl = wf.template.trim()
+  if (tpl.length > 4000) {
+    await alertWarning({ title: 'JSON 模板过长', message: '自定义 JSON 模板长度不能超过 4000 字符。' })
+    throw new Error('invalid')
+  }
   if (tpl) {
+    let parsed
     try {
-      JSON.parse(tpl.replace(/\{\{(title|message)\}\}/g, 'test'))
+      parsed = JSON.parse(tpl.replace(/\{\{(title|message)\}\}/g, 'test'))
     } catch {
       await alertWarning({ title: 'JSON 模板不合法', message: '自定义 JSON 模板格式不合法，请检查括号与引号。' })
       throw new Error('invalid')
     }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      await alertWarning({ title: 'JSON 模板不合法', message: '自定义 JSON 模板必须是 JSON 对象（以 { 开头、以 } 结尾）。' })
+      throw new Error('invalid')
+    }
   }
   try {
-    await api.put('/api/settings', {
-      webhook_url: url,
+    const payload = {
       webhook_preset: wf.preset || 'wecom',
-      webhook_template: wf.template.trim(),
-    })
+      webhook_template: tpl,
+    }
+    if (url) payload.webhook_url = url
+    await api.put('/api/settings', payload)
     emit('sync-f', {
       webhook_url: SECRET_MASK,
       webhook_preset: wf.preset || 'wecom',
-      webhook_template: wf.template.trim(),
+      webhook_template: tpl,
     })
     saveOk('Webhook 配置已保存', '已即时生效')
   } catch (e) {
@@ -515,6 +624,10 @@ const testNotify = async (token, chatId) => {
 }
 
 const testChannel = async (ch) => {
+  if (chTesting.value && chTesting.value !== ch) {
+    ElMessage.warning('正在测试其他通知渠道，请稍候')
+    return
+  }
   if (chTesting.value || (chCooldown[ch] && chCooldown[ch] > 0)) return
   chTesting.value = ch
   try {

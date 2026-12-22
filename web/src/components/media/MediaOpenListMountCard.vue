@@ -61,7 +61,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { InfoFilled } from '@element-plus/icons-vue'
 import { api, errMsg, toast } from '../../api'
 import { alertWarning, confirmAction } from '../../composables/confirmDialog'
@@ -131,12 +131,33 @@ function formatStorageLabel(item) {
   return `${remark} · ${item.mount_path} · ${st}`
 }
 
-function onSelectStorage(id) {
+watch(
+  () => [props.cfg.media_openlist_storage_id, props.cfg.media_openlist_fs_mount, props.cfg.media_strm_openlist_url],
+  () => {
+    checkRes.value = null
+  },
+)
+
+async function onSelectStorage(id) {
   const hit = storages.value.find((s) => s.id === id)
-  if (hit && hit.mount_path) {
+  if (!hit || !hit.mount_path) return
+  const prevStrmMount = String(props.cfg.media_strm_openlist_mount || '').trim().replace(/\/+$/, '')
+  const normMount = String(hit.mount_path || '').trim().replace(/\/+$/, '')
+  const nextStrmMount = normMount ? `/d${normMount}` : '/d'
+  if (prevStrmMount && prevStrmMount !== nextStrmMount) {
+    const ok = await confirmAction({
+      title: '同步更新「OpenList 挂载路径」？',
+      message: `当前上方 STRM 卡片已填写挂载路径「${prevStrmMount}」，是否同步替换为「${nextStrmMount}」？`,
+      confirmText: '同步替换',
+      cancelText: '仅更新映射',
+      type: 'warning',
+    })
     props.cfg.media_openlist_fs_mount = hit.mount_path
-    props.cfg.media_strm_openlist_mount = `/d${hit.mount_path}`
+    if (ok) props.cfg.media_strm_openlist_mount = nextStrmMount
+    return
   }
+  props.cfg.media_openlist_fs_mount = hit.mount_path
+  props.cfg.media_strm_openlist_mount = nextStrmMount
 }
 
 async function loadStorages() {
@@ -178,7 +199,7 @@ async function clearMapping() {
     title: '清空当前工作区映射',
     message: '清空后该工作区将解除与 OpenList 存储的绑定，确认继续？',
     confirmText: '确认清空',
-    type: 'danger',
+    danger: true,
   })
   if (!ok) return
   props.cfg.media_openlist_storage_id = ''

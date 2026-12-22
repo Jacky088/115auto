@@ -101,6 +101,7 @@ def test_engine_uses_folder_fallback_category():
         skips: dict = {}
         with patch.object(pan, "_get_client", return_value=mock_client), \
              patch.object(pan, "mkdirs", side_effect=fake_mkdirs), \
+             patch.object(pan, "resolve_dir_cid", side_effect=fake_mkdirs), \
              patch.object(pan, "list_file_names", return_value=set()), \
              patch.object(pan, "list_entries", side_effect=fake_entries), \
              patch.object(pan, "pace_factor", return_value=1), \
@@ -157,6 +158,7 @@ def test_dir_match_root_file_fallback_toggle():
         skips: dict = {}
         with patch.object(pan, "_get_client", return_value=mock_client), \
              patch.object(pan, "mkdirs", side_effect=fake_mkdirs), \
+             patch.object(pan, "resolve_dir_cid", side_effect=fake_mkdirs), \
              patch.object(pan, "list_file_names", return_value=set()), \
              patch.object(pan, "list_entries", side_effect=fake_entries), \
              patch.object(pan, "pace_factor", return_value=1), \

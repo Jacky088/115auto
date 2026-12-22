@@ -15,7 +15,7 @@ from .. import jobs
 from .common import (
     MediaCancelled,
     _RiskCircuitBreak,
-    _check_not_cancelled,
+    _check_not_cancelled_async,
     _get_lock,
     _interruptible_batch_rest,
     _is_risk_error,
@@ -125,7 +125,7 @@ async def _execute_organize_inner(
     trigger: str = "manual",
     include_ids: list[str] | None = None,
 ) -> dict:
-    if not is_system_running():
+    if not await asyncio.to_thread(is_system_running):
         return {"ok": False, "msg": "系统处于停止状态，请先在顶栏点击「开始运行」启动系统"}
     if not await asyncio.to_thread(lambda: bool(db.get_setting("media_organize_enabled", False))):
         return {"ok": False, "msg": "「目录整理」总开关已关闭，请先在「策略与设置」中开启"}
@@ -165,7 +165,7 @@ async def _execute_organize_inner(
             drained = await transfer_gate.prepare_and_drain_transfers(mode="organize", account_id=aid)
             if drained is False:
                 raise MediaCancelled("排空阶段收到中断或停止信号，目录整理安全中止")
-            _check_not_cancelled()
+            await _check_not_cancelled_async()
 
             transfer_gate.set_media_progress({"mode": "organize", "phase": "scanning", "current": 0, "total": 0, "label": "正在扫描待整理目录"}, account_id=aid)
             # 正式执行始终以 ctx=None 做一次实时全量遍历（不走索引/预算截断），确保不漏整理任何文件；
@@ -194,8 +194,8 @@ async def _execute_organize_inner(
                 write_ops = 0
 
                 for idx, it in enumerate(items, 1):
-                    _check_not_cancelled()
-                    if trigger == "schedule" and not transfer_gate.is_in_schedule_window():
+                    await _check_not_cancelled_async()
+                    if trigger == "schedule" and not await asyncio.to_thread(transfer_gate.is_in_schedule_window):
                         raise MediaCancelled("已进入全局防风控静默时段，定时整理安全暂停")
                     pm: ParsedMedia = it["parsed"]
                     rel_dir, fname = format_media_target(pm, settings)
@@ -309,7 +309,10 @@ async def _execute_organize_inner(
                         "UPDATE media_rules SET last_run_at=?, last_count=? WHERE id=?",
                         (now, rule_counts.get(rid_i, 0), r["id"]),
                     )
-                await asyncio.to_thread(db.set_setting, "media_organize_last_run", now)
+                from ...pan115 import manager as _pan_mgr
+                await asyncio.to_thread(db.set_account_setting, aid, "media_organize_last_run", now)
+                if aid == _pan_mgr.default_account_id():
+                    await asyncio.to_thread(db.set_setting, "media_organize_last_run", now)
 
                 logstream.info("organize", f"✅ 目录整理完成：成功 {done_cnt}，跳过 {skip_cnt}，失败 {fail_cnt}")
                 if done_cnt > 0:
@@ -404,20 +407,23 @@ async def _execute_organize_inner(
         done_items=done_items,
         fail_items=fail_items,
         error_msg=outcome_msg,
-        system_running=is_system_running(),
+        system_running=await asyncio.to_thread(is_system_running),
     )
     if tg_text and bool(settings.get("media_organize_notify", True)):
         jobs.enqueue_tg_message(tg_text, gap_sec=1.0)
 
     return result_payload
 
-def _undo_records_sync(records: list[dict]) -> tuple[int, int]:
+def _undo_records_sync(records: list[dict], account_id: int | None = None) -> tuple[int, int]:
     """同步撤销 `organized_records` 记录（恢复原位置与原文件名；若原目录已被清理则自动重建）。"""
     undone = 0
     failed = 0
     recreated_cids: dict[str, int] = {}
     for rec in records:
-        if transfer_gate.is_cancel_requested() or _mw().client.risk_cooldown_remaining() > 0:
+        if (
+            transfer_gate.is_cancel_requested(account_id=account_id, check_running=False)
+            or _mw().client.risk_cooldown_remaining(account_id=account_id) > 0
+        ):
             break
         try:
             fid = str(rec["file_id"])
@@ -439,28 +445,45 @@ def _undo_records_sync(records: list[dict]) -> tuple[int, int]:
             if not orig_cid:
                 raise RuntimeError("缺少原始目录 cid")
 
+            moved = False
             if dest_cid != orig_cid:
                 try:
                     _mw().client.move_entries([fid], orig_cid)
-                    if dest_name != orig_name:
-                        _mw().client.rename_entry(fid, orig_name)
+                    moved = True
                 except Exception as move_err:
-                    # 1) 若原目录已被清理，按 orig_path 逐级重建后再重试移动
-                    recreated = _ensure_orig_cid()
-                    if recreated and recreated != orig_cid:
-                        orig_cid = recreated
-                        _mw().client.move_entries([fid], orig_cid)
-                        if dest_name != orig_name:
-                            _mw().client.rename_entry(fid, orig_name)
-                    elif dest_name != orig_name:
-                        # 2) 原目录仍存在但存在同名 dest_name 冲突时，尝试先在原位改回 orig_name 再移动
+                    if _is_risk_error(move_err):
+                        raise
+                    err_low = str(move_err).lower()
+                    # 1) 仅在原目录可能已被清理时按 orig_path 重建目录并重试移动
+                    if any(k in err_low for k in ("不存在", "not found", "deleted", "目录", "cid", "pid")):
+                        recreated = _ensure_orig_cid()
+                        if recreated and recreated != orig_cid:
+                            orig_cid = recreated
+                            _mw().client.move_entries([fid], orig_cid)
+                            moved = True
+                    # 2) 仅在目标目录存在同名冲突时才尝试先改回 orig_name 再移动（若仍失败须还原 dest_name）
+                    if not moved and dest_name != orig_name and any(k in err_low for k in ("同名", "重名", "已存在", "exist", "conflict", "duplicate")):
                         _mw().client.rename_entry(fid, orig_name)
-                        _mw().client.move_entries([fid], orig_cid)
-                    else:
+                        try:
+                            _mw().client.move_entries([fid], orig_cid)
+                            moved = True
+                            dest_name = orig_name
+                        except Exception:
+                            try:
+                                _mw().client.rename_entry(fid, dest_name)
+                            except Exception:
+                                pass
+                            raise
+                    if not moved:
                         raise move_err
-            elif dest_name != orig_name:
-                _mw().client.rename_entry(fid, orig_name)
-            db.execute("UPDATE organized_records SET undone=1 WHERE id=?", (rec["id"],))
+            if dest_name != orig_name:
+                try:
+                    _mw().client.rename_entry(fid, orig_name)
+                except Exception as ren_err:
+                    if moved:
+                        raise RuntimeError(f"文件已移回原目录，但恢复原名失败: {ren_err}") from ren_err
+                    raise
+            db.execute("UPDATE organized_records SET undone=1 WHERE id=? AND account_id=?", (rec["id"], rec.get("account_id") or 1))
             undone += 1
             time.sleep(random.uniform(0.5, 1.0) * _mw().client.pace_factor())
         except Exception as e:
@@ -499,19 +522,19 @@ async def undo_organized(batch_id: str = "", record_id: int = 0, account_id: int
             if record_id:
                 rows = [dict(r) for r in await asyncio.to_thread(
                     db.query,
-                    "SELECT * FROM organized_records WHERE account_id=? AND id=? AND COALESCE(status,'done')='done' AND undone=0",
+                    "SELECT * FROM organized_records WHERE account_id=? AND id=? AND (action IS NULL OR action != 'auto_move') AND COALESCE(status,'done')='done' AND undone=0",
                     (aid, int(record_id)),
                 )]
             else:
                 rows = [dict(r) for r in await asyncio.to_thread(
                     db.query,
-                    "SELECT * FROM organized_records WHERE account_id=? AND batch_id=? AND COALESCE(status,'done')='done' AND undone=0 ORDER BY id DESC",
+                    "SELECT * FROM organized_records WHERE account_id=? AND batch_id=? AND (action IS NULL OR action != 'auto_move') AND COALESCE(status,'done')='done' AND undone=0 ORDER BY id DESC",
                     (aid, batch_id),
                 )]
             if not rows:
                 return {"ok": False, "msg": "没有找到可撤销的未回退记录"}
 
-            undone, failed = await _mw().client.run_pan_thread(_undo_records_sync, rows)
+            undone, failed = await _mw().client.run_pan_thread(_undo_records_sync, rows, aid)
             return {"ok": undone > 0, "undone": undone, "failed": failed, "msg": f"已撤销 {undone} 条，失败 {failed} 条"}
     finally:
         _pan_mgr.current_account_id.reset(tok)

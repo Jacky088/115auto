@@ -117,7 +117,7 @@
       <div v-else-if="!filteredItems.length" class="tmdb-empty">
         {{ mode === 'search' ? '没有找到相关内容，请尝试其他片名' : '当前筛选条件下暂时没有内容' }}
       </div>
-      <div v-if="filteredItems.length" class="tmdb-grid">
+      <div v-if="filteredItems.length" v-loading="isLoading" class="tmdb-grid">
         <div v-for="it in filteredItems" :key="it.kind + ':' + it.id" class="tmdb-card">
           <div class="tmdb-poster">
             <el-image
@@ -145,8 +145,8 @@
             <div v-else class="poster-none">暂无海报</div>
           </div>
           <div class="tmdb-info">
-            <div class="tmdb-name" :title="it.name">{{ it.name }}</div>
-            <div v-if="it.original && it.original !== it.name" class="tmdb-orig" :title="it.original">
+            <div class="tmdb-name">{{ it.name }}</div>
+            <div v-if="it.original && it.original !== it.name" class="tmdb-orig">
               {{ it.original }}
             </div>
             <div class="tmdb-meta">
@@ -162,7 +162,7 @@
               <span v-if="it.date" class="tmdb-date">📺 {{ it.date }}</span>
               <span v-if="it.rating" class="tmdb-rating">⭐ {{ it.rating }}</span>
             </div>
-            <div v-if="it.overview" class="tmdb-overview" :title="it.overview">{{ it.overview }}</div>
+            <div v-if="it.overview" class="tmdb-overview">{{ it.overview }}</div>
             <div class="tmdb-actions">
               <template v-if="matchedSub(it)">
                 <el-button size="small" type="success" plain @click="$emit('edit-sub', matchedSub(it))">
@@ -192,14 +192,14 @@
         <el-button :loading="isLoading" @click="loadMore">加载更多</el-button>
       </div>
     </template>
-    <div v-else class="tmdb-empty tip">
+    <div v-else class="tip-box tmdb-empty-tip">
       填写并保存 TMDB API Key 后，这里会自动展示 TMDB 影视榜单供点选订阅。
     </div>
   </div>
 </template>
 
 <script setup>
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Close, InfoFilled, RefreshRight, Search } from '@element-plus/icons-vue'
 import { api, errMsg, saveOk } from '../../api'
@@ -269,22 +269,31 @@ const isLoading = computed(() => (mode.value === 'search' ? searching.value : gr
 const showKindFilter = computed(
   () => mode.value === 'search' || ['trending', 'on_air', 'upcoming', 'top_rated'].includes(activeCat.value),
 )
+const SECRET_MASK = '********'
+
 const canLoadMore = computed(() => {
-  if (filteredItems.value.length === 0) return false
   if (mode.value === 'search') return searchItems.value.length > 0 && searchPage.value < searchTotalPages.value
   return browseItems.value.length > 0 && browsePage.value < browseTotalPages.value
 })
 
-const normName = (s) => String(s || '').trim().toLowerCase()
+const normName = (s) => String(s || '')
+  .normalize('NFKC')
+  .normalize('NFD')
+  .replace(/[\u0300-\u036f]/g, '')
+  .toLowerCase()
+  .replace(/[^0-9a-z\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/g, '')
 const matchedSub = (it) => {
-  const names = [it.name, it.original].filter(Boolean).map(normName)
+  const names = [it.name, it.original].filter(Boolean).map(normName).filter(Boolean)
   return props.subscriptions.find((r) => {
-    if (r.tmdb_id && it.id && Number(r.tmdb_id) === Number(it.id) && (!r.kind || r.kind === it.kind)) {
-      return true
-    }
+    // 双方均带 tmdb_id 且不等时直接排除（避免同名不同片误判为已订阅）
+    if (r.tmdb_id && it.id && Number(r.tmdb_id) !== Number(it.id)) return false
+    // 双方均明确指定类型且不一致时排除（同名电影与剧集互不冲突）
+    if (r.kind && it.kind && r.kind !== it.kind) return false
+    if (r.tmdb_id && it.id && Number(r.tmdb_id) === Number(it.id)) return true
     const terms = [r.keyword, ...(Array.isArray(r.aliases) ? r.aliases : [])]
       .filter(Boolean)
       .map(normName)
+      .filter(Boolean)
     return terms.some((t) => names.includes(t))
   }) || null
 }
@@ -323,8 +332,11 @@ const dedupe = (arr) => {
 }
 
 let browseSeq = 0
+let searchSeq = 0
+let unmounted = false
+
 const loadBrowse = async (reset = true) => {
-  if (!props.tmdbKey) return
+  if (!props.tmdbKey) return false
   const page = reset ? 1 : browsePage.value + 1
   const seq = ++browseSeq
   gridLoading.value = true
@@ -332,39 +344,42 @@ const loadBrowse = async (reset = true) => {
     const params = { kind: activeCat.value, page }
     if (regionFilter.value) params.region = regionFilter.value
     const { data } = await api.get('/api/tmdb/discover', { params })
-    if (seq !== browseSeq) return
+    if (unmounted || seq !== browseSeq) return false
     browseItems.value = reset ? (data.items || []) : dedupe([...browseItems.value, ...(data.items || [])])
     browsePage.value = data.page || page
     browseTotalPages.value = data.total_pages || 1
+    return true
   } catch (e) {
-    if (seq === browseSeq) {
+    if (!unmounted && seq === browseSeq) {
       if (reset) browseItems.value = []
       ElMessage.error(errMsg(e))
     }
+    return false
   } finally {
-    if (seq === browseSeq) gridLoading.value = false
+    if (!unmounted && seq === browseSeq) gridLoading.value = false
   }
 }
 
-let searchSeq = 0
 const doSearch = async (reset = true) => {
   const q = reset ? searchWord.value.trim() : searchTerm.value
   if (q.length < 2) { alertWarning({ title: '搜索词过短', message: '请输入至少 2 个字符的片名或完整 IMDb ID（如 tt1234567）' }); return }
   const page = reset ? 1 : searchPage.value + 1
+  browseSeq += 1
+  gridLoading.value = false
   const seq = ++searchSeq
   searching.value = true
   try {
     const { data } = await api.get('/api/tmdb/search', { params: { query: q, kind: 'all', page } })
-    if (seq !== searchSeq) return
+    if (unmounted || seq !== searchSeq) return
     searchItems.value = reset ? (data.items || []) : dedupe([...searchItems.value, ...(data.items || [])])
     searchTerm.value = q
     searchPage.value = data.page || page
     searchTotalPages.value = data.total_pages || 1
     mode.value = 'search'
   } catch (e) {
-    if (seq === searchSeq) ElMessage.error(errMsg(e))
+    if (!unmounted && seq === searchSeq) ElMessage.error(errMsg(e))
   } finally {
-    if (seq === searchSeq) searching.value = false
+    if (!unmounted && seq === searchSeq) searching.value = false
   }
 }
 
@@ -393,6 +408,7 @@ const exitSearch = () => {
   searchItems.value = []
   kindFilter.value = ''
   mode.value = 'browse'
+  if (props.tmdbKey && !browseItems.value.length) loadBrowse(true)
 }
 
 const startEditKey = () => {
@@ -405,12 +421,31 @@ const saveTmdbKey = async () => {
   savingKey.value = true
   try {
     await api.put('/api/settings', { tmdb_api_key: key })
+    const alreadyHadKey = Boolean(props.tmdbKey)
     tmdbKeyInput.value = ''
     editingKey.value = false
-    saveOk('TMDB API Key 已保存', '已拉取近期影视，点击卡片上的「配置并订阅」即可订阅')
-    emit('key-updated', key)
-  } catch (e) { ElMessage.error(errMsg(e)) } finally { savingKey.value = false }
+    // 不向父组件回传明文密钥，避免内存态长期驻留
+    emit('key-updated', SECRET_MASK)
+    if (alreadyHadKey && mode.value === 'browse') {
+      const ok = await loadBrowse(true)
+      if (!unmounted) {
+        saveOk('TMDB API Key 已保存', ok ? '已刷新近期影视，点击卡片上的「配置并订阅」即可订阅' : '已保存，请稍后刷新影视列表重试')
+      }
+    } else if (!unmounted) {
+      saveOk('TMDB API Key 已保存', '点击卡片上的「配置并订阅」即可订阅')
+    }
+  } catch (e) {
+    if (!unmounted) ElMessage.error(errMsg(e))
+  } finally {
+    if (!unmounted) savingKey.value = false
+  }
 }
+
+onBeforeUnmount(() => {
+  unmounted = true
+  browseSeq += 1
+  searchSeq += 1
+})
 
 const posterRetries = reactive({})
 const retryPoster = (path) => { if (path) posterRetries[path] = Date.now() }
@@ -484,6 +519,7 @@ watch(
 .search-chip { display: inline-flex; align-items: center; gap: 6px; }
 .clear-search { cursor: pointer; }
 .tmdb-empty { color: var(--text-muted); font-size: var(--fs-body); padding: 12px 0 4px; }
+.tmdb-empty-tip { margin-top: 8px; }
 .tmdb-more { text-align: center; margin-top: 14px; }
 .tmdb-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: 12px; margin-top: 12px; }
 .tmdb-card {

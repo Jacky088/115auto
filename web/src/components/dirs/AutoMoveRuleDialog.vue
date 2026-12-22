@@ -16,15 +16,15 @@
         </el-radio-group>
       </el-form-item>
       <el-form-item label="媒体类型">
-        <div style="display: flex; flex-direction: column; gap: 4px; width: 100%">
-          <el-radio-group v-model="newRuleForm.media_type">
+        <div style="display: flex; flex-direction: column; gap: 6px; width: 100%">
+          <el-radio-group v-model="newRuleForm.media_type" @change="mediaTypeTouched = true">
             <el-radio value="auto">自动</el-radio>
             <el-radio value="movie">电影库</el-radio>
             <el-radio value="tv">剧集库</el-radio>
           </el-radio-group>
-          <span style="color: var(--saas-text-sub); font-size: var(--fs-caption); line-height: 1.4">
-            电影库跳过带集数标识的文件，避免两库同名错位
-          </span>
+          <div class="tip-box">
+            电影库跳过带集数标识的文件，避免两库同名错位。
+          </div>
         </div>
       </el-form-item>
       <el-form-item label="转存分类">
@@ -54,15 +54,15 @@
             </div>
             <el-switch v-model="newRuleForm.dir_match" :disabled="!sourceIsCloudDir" />
           </div>
-          <span v-if="sourceIsCloudDir" style="color: var(--el-color-success); font-size: var(--fs-caption)">
+          <div v-if="sourceIsCloudDir" class="tip-box is-success">
             已匹配云下载目录 {{ normPath(newRuleForm.source_dir) }}
-          </span>
-          <span v-else style="color: var(--el-color-warning); font-size: var(--fs-caption); line-height: 1.4">
-            源目录不是云下载目录 {{ cloudDirs.join('、') || '尚未配置' }}，此模式不可用
-          </span>
-          <span v-if="newRuleForm.dir_match" class="hint-line" style="color: var(--el-color-warning)">
-            ⚠ 已开启按任务子目录名匹配：散落单文件与字幕不移动，广告/小文件自动过滤；若源目录不再是云下载目录将自动失效。
-          </span>
+          </div>
+          <div v-else class="tip-box is-warn">
+            源目录不是云下载目录（{{ cloudDirs.join('、') || '尚未配置' }}），此模式不可用。
+          </div>
+          <div v-if="newRuleForm.dir_match" class="tip-box is-warn">
+            ⚠️ 已开启按任务子目录名匹配：散落单文件与字幕不移动，广告/小文件自动过滤；若源目录不再是云下载目录将自动失效。
+          </div>
         </div>
       </el-form-item>
       <el-form-item label="英文片名">
@@ -97,17 +97,17 @@
             <el-icon><FolderOpened /></el-icon>
             <span>{{ newRuleForm.target_dir || (isDialogLibraryMode ? '选择影视总库（如 /电视剧）' : '选择具体剧集目录（如 /电视剧/折月亮 (2026)）') }}</span>
           </el-button>
-          <span style="color: var(--saas-text-sub); font-size: var(--fs-caption); line-height: 1.4">
+          <div class="tip-box">
             {{ isDialogLibraryMode ? '总库模式：目标选电视剧总库，系统自动识别库内各剧集文件夹并精准分流。' : '精确模式：目标选具体某部剧的文件夹，仅移动匹配该剧的文件。' }}
-          </span>
+          </div>
         </div>
       </el-form-item>
       <el-form-item v-if="!isDialogLibraryMode" label="匹配关键词">
-        <div style="display: flex; flex-direction: column; gap: 4px; width: 100%">
+        <div style="display: flex; flex-direction: column; gap: 6px; width: 100%">
           <el-input v-model="newRuleForm.keyword" placeholder="根据目标目录自动提取（如 庆余年、折月亮）" />
-          <span style="color: var(--saas-text-sub); font-size: var(--fs-caption); line-height: 1.4">
+          <div class="tip-box">
             自动剥离 (2026) 年份与季级目录，精确提取纯净剧名。
-          </span>
+          </div>
         </div>
       </el-form-item>
     </el-form>
@@ -157,6 +157,7 @@ const visible = computed({
 })
 
 const submitting = ref(false)
+const mediaTypeTouched = ref(false)
 const newRuleForm = ref({
   source_dir: '',
   target_dir: '',
@@ -173,6 +174,7 @@ const pickerKind = ref('dialog_source')
 const pickerTitle = ref('选择源目录')
 
 const onOpen = () => {
+  mediaTypeTouched.value = false
   newRuleForm.value = {
     source_dir: '',
     target_dir: '',
@@ -196,11 +198,12 @@ const isDialogLibraryMode = computed(() => {
   return props.moveSettings.auto_move_mode === 'library'
 })
 
-// 选完目录后联动：目标路径预选媒体类型；源目录为云下载目录时自动开启按父目录名匹配
+// 选完目录后联动：仅在用户未手选媒体类型时按目标路径预选（先匹配剧集再匹配电影，防「/剧集/电影频道」误判）
 watch(() => newRuleForm.value.target_dir, (t) => {
-  if (!t) return
-  if (/电影|影片/.test(t)) newRuleForm.value.media_type = 'movie'
-  else if (/电视剧|剧集|短剧|动漫|综艺|纪录片/.test(t)) newRuleForm.value.media_type = 'tv'
+  if (!t || mediaTypeTouched.value) return
+  if (/电视剧|剧集|短剧|动漫|综艺|纪录片/.test(t)) newRuleForm.value.media_type = 'tv'
+  else if (/电影|影片/.test(t)) newRuleForm.value.media_type = 'movie'
+  else newRuleForm.value.media_type = 'auto'
 })
 
 watch(() => newRuleForm.value.source_dir, () => {
@@ -231,8 +234,6 @@ const confirmAddMoveRule = async () => {
   const dst = normPath(newRuleForm.value.target_dir)
   if (!src || !dst) return
   if (src === dst || dst.startsWith(src === '/' ? '/' : `${src}/`) || src.startsWith(dst === '/' ? '/' : `${dst}/`)) {
-    newRuleForm.value.target_dir = ''
-    newRuleForm.value.keyword = ''
     await alertWarning({
       title: '源目录与目标目录不能相同或互相包含',
       message: '请确保源目录与目标目录相互独立，避免归档时产生循环移动。',

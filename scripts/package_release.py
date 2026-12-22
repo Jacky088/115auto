@@ -157,7 +157,11 @@ def build_zip(output_zip: Path = DEFAULT_OUTPUT_ZIP):
                 or n.startswith(".venv/")
                 or "node_modules/" in n
                 or "__pycache__/" in n
-                or n.endswith((".db", ".db-wal", ".db-shm", ".sqlite", ".sqlite3", ".session", ".key", ".pem", ".log"))
+                or n.endswith((
+                    ".db", ".db-wal", ".db-shm", ".sqlite", ".sqlite3",
+                    ".session", ".key", ".pem", ".log",
+                    ".pyc", ".pyo", ".pyd", ".bak", ".tmp", ".swp", ".zip",
+                ))
                 or Path(n).name in EXCLUDE_FILES
                 or Path(n).name.startswith(".coverage")
                 or (Path(n).name.startswith(".env") and Path(n).name != ".env.example")

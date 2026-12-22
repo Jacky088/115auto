@@ -1,21 +1,29 @@
 """本地 `.strm` 生成、OpenList 302 校验与 Emby 媒体库联动模块。"""
 
 import asyncio
-import ipaddress
 import json
 import os
+import posixpath
 import re
 import time
 from pathlib import Path
-from urllib.parse import quote, urlparse
+from urllib.parse import quote
 
-import httpx
+import httpx  # noqa: F401  (供 strm_check 与单测 patch 透传)
 
 from ... import config, database as db
 from ...core import logstream, transfer_gate
 from ...core.tmdb_scraper import sanitize_filename
 from ...pan115 import manager as _pan_mgr
+from ...pan115.auto_move_utils import parse_season_number
 from .common import _get_lock, get_media_settings, is_system_running
+from .strm_check import (  # noqa: E402, F401
+    _find_sample_strm,
+    _is_loopback_host,
+    _redact_redirect_location,
+    check_strm_pipeline,
+    redact_url_host,
+)
 
 
 def _resolve_meta_base(custom_root: str = "") -> Path:
@@ -73,46 +81,6 @@ def record_strm_log(
             _prune_strm_logs(aid)
     except Exception:
         pass
-
-
-def _is_loopback_host(url: str) -> bool:
-    try:
-        host = (urlparse(url).hostname or "").strip().lower()
-    except Exception:
-        return False
-    if not host:
-        return False
-    if host in ("localhost", "0.0.0.0"):
-        return True
-    try:
-        ip = ipaddress.ip_address(host)
-        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
-            ip = ip.ipv4_mapped
-        return ip.is_loopback or ip.is_unspecified
-    except ValueError:
-        return False
-
-
-def redact_url_host(url: str) -> str:
-    """自检/日志展示脱敏：IP 字面量主机替换为 ***，域名原样保留。"""
-    raw = str(url or "").strip()
-    if not raw:
-        return ""
-    try:
-        parsed = urlparse(raw)
-        host = (parsed.hostname or "").strip()
-        if not host:
-            return raw
-        ipaddress.ip_address(host)  # 域名会抛 ValueError → 原样返回
-    except Exception:
-        return raw
-    netloc = "***"
-    try:
-        if parsed.port:
-            netloc = f"***:{parsed.port}"
-    except ValueError:
-        pass
-    return parsed._replace(netloc=netloc).geturl()
 
 
 def normalize_openlist_url(raw: str) -> str:
@@ -178,6 +146,7 @@ def write_strm_files(
     placed_items: list[dict],
     settings: dict,
     action: str = "generate",
+    stats_out: dict | None = None,
 ) -> list[str]:
     """在本地元数据目录同级位置写出 `.strm` 文件（与 `.nfo` 同名对齐）。"""
     if not settings.get("media_strm_enabled"):
@@ -191,6 +160,7 @@ def write_strm_files(
     meta_root_resolved = meta_dir.resolve()
     aid = _pan_mgr.resolve_account_id(settings.get("account_id"))
     written: list[str] = []
+    unchanged = 0
     for item in placed_items or []:
         dest_path = str(item.get("dest_path") or "").strip().rstrip("/")
         dest_name = str(item.get("dest_name") or "").strip()
@@ -214,6 +184,7 @@ def write_strm_files(
         content = url + "\n"
         try:
             if strm_path.exists() and strm_path.read_text(encoding="utf-8") == content:
+                unchanged += 1
                 continue
         except OSError:
             pass
@@ -222,52 +193,107 @@ def write_strm_files(
         log_title = str(item.get("title") or "").strip() or meta_dir.name
         record_strm_log(action, log_title, str(strm_path), url, detail=dest_name,
                         account_id=aid, prune=False)
+    if stats_out is not None:
+        stats_out["unchanged"] = int(stats_out.get("unchanged") or 0) + unchanged
     if written:
         _prune_strm_logs(aid)
-        logstream.info("strm", f"🎞 已写入 {len(written)} 个 .strm 文件：{meta_dir.name}")
+        logstream.info("strm", f"🎞 已写入 {len(written)} 个 .strm 文件：{meta_dir.name}", account_id=aid)
     return written
 
 
-def _infer_grouped_tv_items(task_row: dict, meta_dir: Path) -> list[dict]:
-    """为历史合并剧集任务从已有 Season 目录与分组快照中还原单集 `.strm` 映射。"""
+def _infer_grouped_tv_items(task_row: dict, meta_dir: Path, account_id: int | None = None) -> list[dict]:
+    """为历史合并剧集任务还原单集 `.strm` 映射（优先从 organized_records 取真实目标文件名与扩展名）。"""
+    aid = _pan_mgr.resolve_account_id(account_id if account_id is not None else task_row.get("account_id"))
     target_path = str(task_row.get("target_path") or "").strip().rstrip("/")
     ext_by_stem: dict[str, str] = {}
+    dest_by_fid: dict[str, tuple[str, str]] = {}
+    dest_by_orig: dict[str, tuple[str, str]] = {}
     default_ext = ".mkv"
     try:
         parsed = json.loads(str(task_row.get("parsed_json") or "{}"))
         raw_items = parsed.get("_grouped_items") if isinstance(parsed, dict) else []
+        fids: list[str] = []
         for it in raw_items if isinstance(raw_items, list) else []:
+            fid = str(it.get("file_id") or "").strip()
+            if fid:
+                fids.append(fid)
             oname = str(it.get("orig_name") or "")
             _, ext = os.path.splitext(oname)
             if ext:
                 default_ext = ext
                 ext_by_stem[os.path.splitext(oname)[0]] = ext
+        if fids:
+            ph = ",".join("?" for _ in fids)
+            rec_rows = db.query(
+                f"SELECT file_id, orig_name, dest_path, dest_name FROM organized_records "
+                f"WHERE account_id=? AND file_id IN ({ph}) AND COALESCE(status,'done')='done' AND undone=0",
+                (aid, *fids),
+            )
+            for rr in rec_rows:
+                dn = str(rr["dest_name"] or "").strip()
+                if not dn:
+                    continue
+                dp = str(rr["dest_path"] or "").strip().rstrip("/")
+                if rr["file_id"]:
+                    dest_by_fid[str(rr["file_id"])] = (dp, dn)
+                if rr["orig_name"]:
+                    dest_by_orig[str(rr["orig_name"])] = (dp, dn)
     except Exception:
-        pass
+        raw_items = []
+
+    # target_path 可能是 .../Show/Season 01 或 .../Show
+    base_tpath = re.sub(r"/[^/]+$", "", target_path) if parse_season_number(posixpath.basename(target_path)) is not None else target_path
+
+    # 优先按真实落盘记录（organized_records）精确还原每一集的目录与扩展名
+    real_placed: list[dict] = []
+    seen_stems: set[tuple[int, str]] = set()
+    for it in (raw_items if isinstance(raw_items, list) else []):
+        fid = str(it.get("file_id") or "").strip()
+        oname = str(it.get("orig_name") or "")
+        hit = dest_by_fid.get(fid) or dest_by_orig.get(oname)
+        if not hit:
+            continue
+        rec_dp, dn = hit
+        _, ext = os.path.splitext(dn)
+        stem = os.path.splitext(dn)[0]
+        if ext:
+            ext_by_stem[stem] = ext
+        sn = int(it.get("season") if it.get("season") is not None else 1)
+        eff_dp = rec_dp or (f"{base_tpath}/Season {sn:02d}" if base_tpath else f"/Season {sn:02d}")
+        if (sn, stem) not in seen_stems:
+            seen_stems.add((sn, stem))
+            real_placed.append({
+                "dest_path": eff_dp,
+                "dest_name": dn,
+                "season": sn,
+                "ep_stem": stem,
+                "title": str(task_row.get("selected_title") or ""),
+            })
 
     out: list[dict] = []
     for s_dir in sorted(meta_dir.glob("Season *")):
         if not s_dir.is_dir():
             continue
-        m = re.match(r"Season\s+(\d+)", s_dir.name, re.I)
-        sn = int(m.group(1)) if m else 1
-        # target_path 可能是 .../Show/Season 01 或 .../Show
-        if re.search(r"/Season\s+\d+$", target_path, re.I):
-            season_dest_path = re.sub(r"/Season\s+\d+$", f"/{s_dir.name}", target_path, flags=re.I)
-        else:
-            season_dest_path = f"{target_path}/{s_dir.name}" if target_path else f"/{s_dir.name}"
+        sn = parse_season_number(s_dir.name)
+        if sn is None:
+            m = re.match(r"Season\s+(\d+)", s_dir.name, re.I)
+            sn = int(m.group(1)) if m else 1
+        season_dest_path = f"{base_tpath}/{s_dir.name}" if base_tpath else f"/{s_dir.name}"
         for nfo in sorted(s_dir.glob("*.nfo")):
             if nfo.name.lower() == "season.nfo":
                 continue
             stem = nfo.stem
+            if (sn, stem) in seen_stems:
+                continue
             ext = ext_by_stem.get(stem, default_ext)
             out.append({
                 "dest_path": season_dest_path,
                 "dest_name": f"{stem}{ext}",
                 "season": sn,
                 "ep_stem": stem,
+                "title": str(task_row.get("selected_title") or ""),
             })
-    return out
+    return real_placed + out
 
 
 def rebuild_all_strm(settings: dict, progress_cb=None, cancel_cb=None, account_id: int | None = None) -> dict:
@@ -291,6 +317,8 @@ def rebuild_all_strm(settings: dict, progress_cb=None, cancel_cb=None, account_i
     total = len(rows)
     tasks_ok = 0
     files_written = 0
+    files_unchanged = 0
+    skipped_outside = 0
     groups_map: dict[str, dict] = {}
     cancelled = False
     for idx, raw_row in enumerate(rows, 1):
@@ -307,28 +335,32 @@ def rebuild_all_strm(settings: dict, progress_cb=None, cancel_cb=None, account_i
         try:
             meta_dir = Path(raw_meta).resolve()
             if meta_dir == meta_base or not meta_dir.is_relative_to(meta_base):
+                skipped_outside += 1
                 continue
         except Exception:
+            skipped_outside += 1
             continue
 
         kind = str(row.get("media_type") or "movie")
+        p_obj: dict = {}
         try:
-            p_obj = json.loads(str(row.get("parsed_json") or "{}"))
-            if isinstance(p_obj, dict) and p_obj.get("is_bdmv"):
-                continue
+            raw_p = json.loads(str(row.get("parsed_json") or "{}"))
+            if isinstance(raw_p, dict):
+                p_obj = raw_p
+                if p_obj.get("is_bdmv"):
+                    continue
         except Exception:
             pass
         tname = str(row.get("target_name") or "").strip()
         tpath = str(row.get("target_path") or "").strip().rstrip("/")
         placed: list[dict] = []
-        if kind == "tv" and re.search(r"\s+等\d+集$", tname):
-            placed = _infer_grouped_tv_items(row, meta_dir)
+        has_grouped = bool(p_obj.get("_grouped_items"))
+        if kind == "tv" and (re.search(r"\s+等\d+集$", tname) or has_grouped):
+            placed = _infer_grouped_tv_items(row, meta_dir, account_id=aid)
         elif tname:
             clean_name = re.sub(r"\s+等\d+集$", "", tname)
-            sn = 1
-            m_sn = re.search(r"/Season\s+(\d+)$", tpath, re.I)
-            if m_sn:
-                sn = int(m_sn.group(1))
+            base_sn = parse_season_number(posixpath.basename(tpath)) if tpath else None
+            sn = base_sn if base_sn is not None else 1
             placed = [{
                 "dest_path": tpath,
                 "dest_name": clean_name,
@@ -337,7 +369,9 @@ def rebuild_all_strm(settings: dict, progress_cb=None, cancel_cb=None, account_i
                 "title": str(row.get("selected_title") or ""),
             }]
 
-        written = write_strm_files(meta_dir, kind, placed, local_settings, action="rebuild")
+        w_stats: dict = {}
+        written = write_strm_files(meta_dir, kind, placed, local_settings, action="rebuild", stats_out=w_stats)
+        files_unchanged += int(w_stats.get("unchanged") or 0)
         if written:
             tasks_ok += 1
             files_written += len(written)
@@ -356,15 +390,25 @@ def rebuild_all_strm(settings: dict, progress_cb=None, cancel_cb=None, account_i
                 g["count"] += len(written)
 
     groups_list = list(groups_map.values())
+    if skipped_outside:
+        logstream.warn(
+            "strm",
+            f"跳过 {skipped_outside} 个不在当前本地元数据根目录（{meta_base}）下的历史刮削任务",
+            account_id=aid,
+        )
     if cancelled:
-        logstream.warn("strm", f"⏸ STRM 生成已安全中断：中断前共扫描 {min(idx, total)} 个任务，成功生成 {tasks_ok} 个影视目录、写入 {files_written} 个 .strm 文件")
+        logstream.warn("strm", f"⏸ STRM 生成已安全中断：中断前共扫描 {min(idx, total)} 个任务，写入 {files_written} 个（已最新 {files_unchanged} 个）", account_id=aid)
+    elif files_written == 0 and files_unchanged > 0:
+        logstream.info("strm", f"🔄 STRM 检查完成：共检查 {total} 个任务，全部 {files_unchanged} 个 .strm 已是最新无需改写", account_id=aid)
     else:
-        logstream.info("strm", f"🔄 批量重建 .strm 完成：共扫描 {total} 个任务，成功生成 {tasks_ok} 个影视目录、写入 {files_written} 个 .strm 文件")
+        logstream.info("strm", f"🔄 批量重建 .strm 完成：共扫描 {total} 个任务，生成 {tasks_ok} 个影视目录、写入 {files_written} 个（已最新 {files_unchanged} 个）", account_id=aid)
     return {
         "ok": not cancelled,
         "cancelled": cancelled,
         "tasks": tasks_ok,
         "files": files_written,
+        "unchanged": files_unchanged,
+        "skipped_outside": skipped_outside,
         "total_groups": len(groups_list),
         "groups": groups_list[:20],
     }
@@ -372,9 +416,14 @@ def rebuild_all_strm(settings: dict, progress_cb=None, cancel_cb=None, account_i
 
 async def execute_strm_rebuild_queue(trigger: str = "manual", account_id: int | None = None) -> dict:
     """后台独占排队执行 STRM 批量生成/重建，实时上报进度并支持安全中断。"""
-    if not is_system_running():
-        return {"ok": False, "msg": "系统处于停止状态，请先在顶栏点击「开始运行」启动系统"}
     aid = _pan_mgr.resolve_account_id(account_id)
+    with _pan_mgr.account_scope(aid):
+        return await _execute_strm_queue_scoped(aid, trigger)
+
+
+async def _execute_strm_queue_scoped(aid: int, trigger: str) -> dict:
+    if not await asyncio.to_thread(is_system_running):
+        return {"ok": False, "msg": "系统处于停止状态，请先在顶栏点击「开始运行」启动系统"}
     settings = await asyncio.to_thread(get_media_settings, aid)
     if not bool(settings.get("media_strm_enabled")):
         return {"ok": False, "msg": "「STRM 生成」总开关已关闭，请先在「策略与设置」中开启"}
@@ -383,10 +432,11 @@ async def execute_strm_rebuild_queue(trigger: str = "manual", account_id: int | 
         return {"ok": False, "msg": blocked}
     from ... import openlist as ol
     warnings: list[str] = []
-    warn_text = strm_mapping_warning(settings, bool(ol.get_openlist_settings().get("enabled")))
+    ol_cfg = await asyncio.to_thread(ol.get_openlist_settings)
+    warn_text = strm_mapping_warning(settings, bool(ol_cfg.get("enabled")))
     if warn_text:
         warnings.append(warn_text)
-        logstream.warn("strm", warn_text)
+        logstream.warn("strm", warn_text, account_id=aid)
 
     lock = _get_lock("strm", aid)
     if lock.locked():
@@ -404,6 +454,7 @@ async def execute_strm_rebuild_queue(trigger: str = "manual", account_id: int | 
     outcome_msg = ""
     tasks_ok = 0
     files_written = 0
+    files_unchanged = 0
     emby_notified = False
     emby_status = "disabled"
     res: dict = {}
@@ -414,7 +465,7 @@ async def execute_strm_rebuild_queue(trigger: str = "manual", account_id: int | 
             transfer_gate.set_media_progress({
                 "mode": "strm", "phase": "draining", "current": 0, "total": 0,
                 "label": "等待转存队列消化",
-            })
+            }, account_id=aid)
             drained = await transfer_gate.prepare_and_drain_transfers(mode="strm", account_id=aid)
             if drained is False:
                 outcome = "cancelled"
@@ -424,39 +475,43 @@ async def execute_strm_rebuild_queue(trigger: str = "manual", account_id: int | 
             transfer_gate.set_media_progress({
                 "mode": "strm", "phase": "processing", "current": 0, "total": 0,
                 "label": "正在统计已刮削媒体目录...",
-            })
+            }, account_id=aid)
 
             def _on_progress(cur: int, total: int, label: str):
                 transfer_gate.set_media_progress({
                     "mode": "strm", "phase": "processing",
                     "current": cur, "total": total,
                     "label": f"[{cur}/{total}] {label}",
-                })
+                }, account_id=aid)
 
             res = await asyncio.to_thread(
-                rebuild_all_strm, settings, _on_progress, lambda: transfer_gate.is_cancel_requested(account_id=aid)
+                rebuild_all_strm, settings, _on_progress, lambda: transfer_gate.is_cancel_requested(account_id=aid), aid
             )
             tasks_ok = int(res.get("tasks") or 0)
             files_written = int(res.get("files") or 0)
+            files_unchanged = int(res.get("unchanged") or 0)
             if res.get("cancelled"):
                 outcome = "cancelled"
-            if files_written > 0 and settings.get("media_emby_auto_refresh"):
+            if (files_written > 0 or (trigger == "manual" and files_unchanged > 0)) and settings.get("media_emby_auto_refresh"):
                 emby_res = await asyncio.to_thread(notify_emby_refresh, settings)
                 emby_notified = bool(emby_res.get("ok"))
                 emby_status = "notified" if emby_notified else ("skipped" if emby_res.get("skipped") else "failed")
             elif settings.get("media_emby_auto_refresh"):
                 emby_status = "idle"
-            await asyncio.to_thread(db.set_setting, "media_strm_last_run", time.time())
+            now_ts = time.time()
+            await asyncio.to_thread(db.set_account_setting, aid, "media_strm_last_run", now_ts)
+            if aid == _pan_mgr.default_account_id():
+                await asyncio.to_thread(db.set_setting, "media_strm_last_run", now_ts)
             result_payload = res
     except ValueError as e:
         outcome = "error"
         outcome_msg = str(e)
-        logstream.warn("strm", f"STRM 生成参数校验失败: {e}")
+        logstream.warn("strm", f"STRM 生成参数校验失败: {e}", account_id=aid)
         result_payload = {"ok": False, "msg": outcome_msg}
     except Exception as e:
         outcome = "error"
         outcome_msg = str(e)
-        logstream.error("strm", f"STRM 生成异常: {logstream.exc(e)}")
+        logstream.error("strm", f"STRM 生成异常: {logstream.exc(e)}", account_id=aid)
         result_payload = {"ok": False, "msg": outcome_msg}
     finally:
         if _mw._ACTIVE_TASK_REF.get(f"strm:{aid}") is asyncio.current_task():
@@ -467,6 +522,8 @@ async def execute_strm_rebuild_queue(trigger: str = "manual", account_id: int | 
         transfer_gate.resume_all(account_id=aid)
 
     import uuid
+    if res.get("skipped_outside"):
+        warnings.append(f"已跳过 {res['skipped_outside']} 个不在当前本地元数据根目录下的历史刮削任务")
     elapsed_sec = int(round(time.monotonic() - started_at))
     latest_report = {
         "batch_id": f"strm_{uuid.uuid4().hex[:8]}",
@@ -476,6 +533,7 @@ async def execute_strm_rebuild_queue(trigger: str = "manual", account_id: int | 
         "elapsed_sec": elapsed_sec,
         "tasks_ok": tasks_ok,
         "files_written": files_written,
+        "files_unchanged": files_unchanged,
         "emby_status": emby_status,
         "total_groups": int(res.get("total_groups") or 0),
         "groups": list(res.get("groups") or [])[:20],
@@ -483,15 +541,17 @@ async def execute_strm_rebuild_queue(trigger: str = "manual", account_id: int | 
     }
     await asyncio.to_thread(db.set_account_setting, aid, "media_strm_last_report", latest_report)
 
-    if bool(settings.get("media_strm_notify", True)):
+    if bool(settings.get("media_strm_notify", True)) and (trigger == "manual" or files_written > 0 or outcome != "done"):
+        sys_run = await asyncio.to_thread(is_system_running)
         tg_text = _build_strm_tg_report(
             outcome=outcome,
             elapsed_sec=elapsed_sec,
             tasks_ok=tasks_ok,
             files_written=files_written,
+            files_unchanged=files_unchanged,
             emby_notified=emby_notified,
             error_msg=outcome_msg,
-            system_running=is_system_running(),
+            system_running=sys_run,
         )
         if tg_text:
             jobs.enqueue_tg_message(tg_text, gap_sec=1.0)
@@ -504,6 +564,7 @@ def notify_emby_refresh(settings: dict) -> dict:
     """通知 Emby 刷新媒体库（失败仅记录日志，不中断刮削主流程）。"""
     emby_url = str(settings.get("media_emby_url") or "").strip().rstrip("/")
     api_key = str(settings.get("media_emby_api_key") or "").strip()
+    aid = _pan_mgr.resolve_account_id(settings.get("account_id"))
     if not emby_url or not api_key:
         return {"ok": False, "skipped": True, "msg": "未配置 Emby 地址或 API Key"}
     try:
@@ -514,202 +575,13 @@ def notify_emby_refresh(settings: dict) -> dict:
             timeout=8.0,
         )
         if resp.status_code in (200, 204):
-            logstream.info("strm", "📺 已自动通知 Emby 刷新媒体库")
+            logstream.info("strm", "📺 已自动通知 Emby 刷新媒体库", account_id=aid)
             return {"ok": True}
         msg = f"Emby 返回状态码 {resp.status_code}"
-        logstream.warn("strm", f"通知 Emby 刷新失败：{msg}")
+        logstream.warn("strm", f"通知 Emby 刷新失败：{msg}", account_id=aid)
         return {"ok": False, "msg": msg}
     except Exception as e:
         safe_err = _redact_api_key(str(e))
-        logstream.warn("strm", f"通知 Emby 刷新异常：{safe_err}")
+        logstream.warn("strm", f"通知 Emby 刷新异常：{safe_err}", account_id=aid)
         return {"ok": False, "msg": safe_err}
 
-
-def _find_sample_strm(meta_root: Path, account_id: int | None = None) -> Path | None:
-    if not meta_root.exists():
-        return None
-    # 优先取最近一次生成/重建的 .strm 审计记录（O(1)），避免大元数据目录每次自检都全量 rglob
-    try:
-        aid = _pan_mgr.resolve_account_id(account_id)
-        rows = db.query(
-            "SELECT strm_path FROM media_strm_logs WHERE account_id=? AND strm_path != '' "
-            "ORDER BY id DESC LIMIT 40",
-            (aid,),
-        )
-        root_res = meta_root.resolve()
-        for r in rows:
-            raw = str(r["strm_path"] or "").strip()
-            if not raw:
-                continue
-            p = Path(raw).resolve()
-            if p.suffix.lower() == ".strm" and p.is_relative_to(root_res) and p.is_file():
-                return p
-    except Exception:
-        pass
-    for p in meta_root.rglob("*.strm"):
-        if p.is_file():
-            return p
-    return None
-
-
-def check_strm_pipeline(settings: dict) -> dict:
-    """四步自检：本地 STRM、OpenList 内网直链、OpenList 302 重定向、Emby 插件与流接口。"""
-    steps: list[dict] = []
-    meta_root = _resolve_meta_base(str(settings.get("media_local_meta_dir") or "").strip())
-    sample_file = _find_sample_strm(meta_root, settings.get("account_id"))
-    sample_url = ""
-
-    if sample_file:
-        lines = sample_file.read_text(encoding="utf-8", errors="ignore").strip().splitlines()
-        sample_url = lines[0].strip() if lines else ""
-        steps.append({
-            "key": "local_strm",
-            "title": "本地 .strm 文件",
-            "ok": bool(sample_url),
-            "detail": f"已检测到 {sample_file.name} -> {redact_url_host(sample_url)}" if sample_url else f"{sample_file.name} 内容为空",
-        })
-    else:
-        openlist_url = normalize_openlist_url(settings.get("media_strm_openlist_url") or "")
-        mount = normalize_mount_prefix(settings.get("media_strm_openlist_mount") or "")
-        steps.append({
-            "key": "local_strm",
-            "title": "本地 .strm 文件",
-            "ok": False,
-            "detail": "暂未检测到本地 .strm 文件（请先执行一次刮削或点击「重建 STRM」）",
-            "preview_url": redact_url_host(build_strm_url("/示例电影 (2024)/示例电影 (2024).mkv", settings)) if (openlist_url and mount) else "",
-        })
-
-    # 第 2 步：内网校验 OpenList 文件与直链（仅在启用 OpenList 服务时执行）
-    from ... import openlist as ol
-    if ol.get_openlist_settings().get("enabled"):
-        steps.append(ol.probe_strm_internal(sample_url))
-
-    # 第 3 步：校验 OpenList /d/ 是否返回 302 到 115 CDN
-    if not sample_url:
-        steps.append({
-            "key": "openlist_302",
-            "title": "OpenList /d/ 302 直链",
-            "ok": False,
-            "detail": "缺少可测试的 .strm 链接，跳过直链探测",
-        })
-    elif _is_loopback_host(sample_url):
-        steps.append({
-            "key": "openlist_302",
-            "title": "OpenList /d/ 302 直链",
-            "ok": False,
-            "detail": "链接指向本机回环地址（127.0.0.1/localhost），手机/电视播放器无法访问，请改填 OpenList 公网地址",
-        })
-    else:
-        try:
-            with httpx.Client(timeout=8.0, follow_redirects=False) as client:
-                r = client.head(sample_url)
-                if r.status_code == 405:
-                    with client.stream("GET", sample_url) as rg:
-                        r = rg
-                loc = str(r.headers.get("location") or "")
-                if r.status_code in (301, 302, 303, 307, 308) and loc:
-                    steps.append({
-                        "key": "openlist_302",
-                        "title": "OpenList /d/ 302 直链",
-                        "ok": True,
-                        "detail": f"返回 {r.status_code} 重定向（Location: {loc[:72]}...）",
-                    })
-                elif r.status_code == 200:
-                    steps.append({
-                        "key": "openlist_302",
-                        "title": "OpenList /d/ 302 直链",
-                        "ok": False,
-                        "detail": "返回 200（说明 OpenList 开启了代理中转而非 302 重定向，请在 OpenList 存储中关闭 Web/下载代理）",
-                    })
-                elif r.status_code in (401, 403):
-                    steps.append({
-                        "key": "openlist_302",
-                        "title": "OpenList /d/ 302 直链",
-                        "ok": False,
-                        "detail": f"返回 {r.status_code}（OpenList 开启了 /d/ 签名或目录密码，请在 OpenList 放行该目录无签访问）",
-                    })
-                else:
-                    steps.append({
-                        "key": "openlist_302",
-                        "title": "OpenList /d/ 302 直链",
-                        "ok": False,
-                        "detail": f"返回状态码 {r.status_code}，请核对 OpenList 挂载路径与 115 根路径剥离设置",
-                    })
-        except Exception as e:
-            steps.append({
-                "key": "openlist_302",
-                "title": "OpenList /d/ 302 直链",
-                "ok": False,
-                "detail": f"请求 OpenList 失败：{e}",
-            })
-
-    # 第 4 步：校验 Emby 插件与 302 播放响应（若已配置）
-    emby_url = str(settings.get("media_emby_url") or "").strip().rstrip("/")
-    emby_key = str(settings.get("media_emby_api_key") or "").strip()
-    if not emby_url or not emby_key:
-        steps.append({
-            "key": "emby_302",
-            "title": "Emby 302 插件检测",
-            "ok": True,
-            "skipped": True,
-            "detail": "未填写 Emby 地址与 API Key，已跳过 Emby 检测（可选配置）",
-        })
-    else:
-        try:
-            with httpx.Client(timeout=8.0, follow_redirects=False) as client:
-                emby_headers = {"X-Emby-Token": emby_key}
-                rp = client.get(f"{emby_url}/emby/Plugins", headers=emby_headers)
-                if rp.status_code != 200:
-                    steps.append({
-                        "key": "emby_302",
-                        "title": "Emby 302 插件检测",
-                        "ok": False,
-                        "detail": f"Emby API 访问失败（HTTP {rp.status_code}），请核对地址与 API Key",
-                    })
-                else:
-                    plugins = rp.json() if isinstance(rp.json(), list) else []
-                    matched = [
-                        str(p.get("Name") or "")
-                        for p in plugins
-                        if any(k in str(p.get("Name") or "").lower() for k in ("strm", "302", "redirect", "external"))
-                    ]
-                    ri = client.get(
-                        f"{emby_url}/emby/Items",
-                        params={"Recursive": "true", "IncludeItemTypes": "Movie,Episode", "Fields": "Path", "Limit": "20"},
-                        headers=emby_headers,
-                    )
-                    strm_item = None
-                    if ri.status_code == 200:
-                        for it in (ri.json().get("Items") or []):
-                            if str(it.get("Path") or "").lower().endswith(".strm"):
-                                strm_item = it
-                                break
-                    stream_302_ok = False
-                    stream_msg = "Emby 媒体库暂未扫入 .strm 条目"
-                    if strm_item and strm_item.get("Id"):
-                        rs = client.head(
-                            f"{emby_url}/emby/Videos/{strm_item['Id']}/stream",
-                            params={"Static": "true"},
-                            headers=emby_headers,
-                        )
-                        if rs.status_code in (301, 302, 303, 307, 308):
-                            stream_302_ok = True
-                            stream_msg = f"流接口实测返回 {rs.status_code} 重定向"
-                        else:
-                            stream_msg = f"流接口返回 {rs.status_code}（未触发 302，可能退化为 Emby 中转，请确认已启用 302 重定向插件）"
-                    plugin_msg = f"已检测到插件：{', '.join(matched)}" if matched else "未检测到 Strm/302 相关插件"
-                    steps.append({
-                        "key": "emby_302",
-                        "title": "Emby 302 插件检测",
-                        "ok": bool(matched) and (stream_302_ok or strm_item is None),
-                        "detail": f"{plugin_msg}；{stream_msg}",
-                    })
-        except Exception as e:
-            steps.append({
-                "key": "emby_302",
-                "title": "Emby 302 插件检测",
-                "ok": False,
-                "detail": f"连接 Emby 失败：{_redact_api_key(str(e))}",
-            })
-
-    return {"ok": all(s.get("ok") for s in steps), "steps": steps}

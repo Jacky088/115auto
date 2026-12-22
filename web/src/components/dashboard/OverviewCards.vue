@@ -27,7 +27,9 @@
             :class="spaceLevel"
             :style="{ width: `${spaceBarWidth}%` }"
           ></div>
-          <span class="space-threshold" title="90% 空间保护阈值"></span>
+          <el-tooltip content="90% 空间保护参考线（实际是否拦截由「系统设置」中的空间保护开关决定）" placement="top" effect="dark">
+            <span class="space-threshold"></span>
+          </el-tooltip>
         </div>
 
         <div class="space-metrics">
@@ -357,10 +359,27 @@ watch(pieRef, (el) => {
   nextTick(() => retryRender())
 })
 
-watch([() => props.categories, range], () => {
-  hoveredIdx.value = -1
+const catFingerprint = (cats) => {
+  const keys = ['all', '30d', '7d']
+  return keys.map((k) => {
+    const b = cats?.[k]
+    if (!b || !Array.isArray(b.items)) return ''
+    return `${b.total}:${b.total_size}:${b.items.map((x) => `${x.category}=${x.count}/${x.size}`).join(',')}`
+  }).join('|')
+}
+
+let lastCatFp = ''
+watch(() => props.categories, (val) => {
+  const fp = catFingerprint(val)
+  if (fp === lastCatFp) return
+  lastCatFp = fp
   nextTick(() => retryRender())
 }, { deep: true })
+
+watch(range, () => {
+  hoveredIdx.value = -1
+  nextTick(() => retryRender())
+})
 
 const onResize = () => {
   if (pieChart && chartSizeOk(pieRef.value)) pieChart.resize()

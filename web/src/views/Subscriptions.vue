@@ -51,10 +51,10 @@
         </el-button>
         <template v-if="selectedIds.length">
           <span class="sel-count">已选 {{ selectedIds.length }} 条</span>
-          <el-button size="small" type="success" plain @click="batchAction('enable')">批量启用</el-button>
-          <el-button size="small" type="warning" plain @click="batchAction('disable')">批量停用</el-button>
-          <el-button size="small" type="danger" plain @click="batchAction('delete')">批量删除</el-button>
-          <el-button size="small" link @click="clearSelected">取消选择</el-button>
+          <el-button size="small" type="success" plain :loading="batchLoading" @click="batchAction('enable')">批量启用</el-button>
+          <el-button size="small" type="warning" plain :loading="batchLoading" @click="batchAction('disable')">批量停用</el-button>
+          <el-button size="small" type="danger" plain :loading="batchLoading" @click="batchAction('delete')">批量删除</el-button>
+          <el-button size="small" link :disabled="batchLoading" @click="clearSelected">取消选择</el-button>
         </template>
       </div>
 
@@ -64,6 +64,8 @@
             v-model="testText"
             type="textarea"
             :rows="2"
+            maxlength="5000"
+            show-word-limit
             placeholder="粘贴一条频道消息文本，测试会命中哪些订阅、是否被排除词拦截、是否会被判为新集（只预览，不写入进度）"
           />
         </div>
@@ -81,8 +83,8 @@
             </el-tag>
             <el-tag v-else size="small" type="info" effect="plain">全盘转存模式</el-tag>
           </div>
-          <div v-if="testResult.sub_only_skipped" class="test-warn">
-            ⚠️ 该频道处于仅订阅模式且未命中任何订阅，消息将被跳过、不转存
+          <div v-if="testResult.sub_only_skipped" class="tip-box is-warn test-warn-box">
+            ⚠️ 当前{{ testResult.sub_only_source === 'channel' ? '频道' : '全局兜底' }}处于仅订阅模式且未命中任何订阅，消息将被跳过、不转存
           </div>
           <div v-if="!testResult.items || !testResult.items.length" class="test-empty">
             未命中任何已启用订阅的关键词或别名
@@ -111,10 +113,8 @@
             <el-tag v-if="isAutoDisabledMovie(row)" size="small" type="warning" effect="plain" class="auto-off-tag">
               电影完结自动停用
             </el-tag>
-            <div v-if="row.aliases && row.aliases.length" class="sub-alias"
-                 :title="row.aliases.join('、')">别名：{{ row.aliases.join('、') }}</div>
-            <div v-if="row.exclude_keywords && row.exclude_keywords.length" class="sub-alias"
-                 :title="row.exclude_keywords.join('、')">排除：{{ row.exclude_keywords.join('、') }}</div>
+            <div v-if="row.aliases && row.aliases.length" class="sub-alias">别名：{{ row.aliases.join('、') }}</div>
+            <div v-if="row.exclude_keywords && row.exclude_keywords.length" class="sub-alias">排除：{{ row.exclude_keywords.join('、') }}</div>
           </template>
         </el-table-column>
         <el-table-column prop="note" label="备注" min-width="120" show-overflow-tooltip>
@@ -122,14 +122,14 @@
         </el-table-column>
         <el-table-column label="启用" width="80">
           <template #default="{ row }">
-            <el-switch :model-value="!!row.enabled" @change="(v) => toggle(row, v)" />
+            <el-switch :model-value="!!row.enabled" :loading="!!rowPending[row.id]" :disabled="!!rowPending[row.id]" @change="(v) => toggle(row, v)" />
           </template>
         </el-table-column>
         <el-table-column label="最低画质" width="124">
           <template #default="{ row }">
             <el-tooltip :disabled="qualityPolicyOn" content="需先在「系统设置 → 洗版升级」开启质量策略" placement="top" effect="dark">
               <el-select :model-value="row.min_quality || ''" size="small"
-                         :disabled="!qualityPolicyOn"
+                         :disabled="!qualityPolicyOn || !!rowPending[row.id]"
                          @change="(v) => setMinQuality(row, v)">
                 <el-option v-for="o in QUALITY_OPTS" :key="o.value" :label="o.label" :value="o.value" />
               </el-select>
@@ -168,7 +168,7 @@
               {{ row.keyword }}
               <el-tag v-if="isAutoDisabledMovie(row)" size="small" type="warning" effect="plain">电影完结自动停用</el-tag>
             </div>
-            <el-switch :model-value="!!row.enabled" @change="(v) => toggle(row, v)" />
+            <el-switch :model-value="!!row.enabled" :loading="!!rowPending[row.id]" :disabled="!!rowPending[row.id]" @change="(v) => toggle(row, v)" />
           </div>
           <div v-if="row.aliases && row.aliases.length" class="m-card-sub">别名：{{ row.aliases.join('、') }}</div>
           <div v-if="row.exclude_keywords && row.exclude_keywords.length" class="m-card-sub">排除：{{ row.exclude_keywords.join('、') }}</div>
@@ -180,6 +180,7 @@
           <div v-if="row.last_title" class="m-card-sub">{{ row.last_title }}</div>
           <div class="m-card-actions">
             <el-select v-if="qualityPolicyOn" :model-value="row.min_quality || ''" size="small" style="width: 112px"
+                       :disabled="!!rowPending[row.id]"
                        @change="(v) => setMinQuality(row, v)">
               <el-option v-for="o in QUALITY_OPTS" :key="o.value" :label="o.label" :value="o.value" />
             </el-select>
@@ -214,10 +215,10 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api, errMsg, fmtTime } from '../api'
-import { confirmAction } from '../composables/confirmDialog'
+import { alertWarning, confirmAction } from '../composables/confirmDialog'
 import BackfillDialog from '../components/BackfillDialog.vue'
 import SubEditDialog from '../components/subscriptions/SubEditDialog.vue'
 import TmdbDiscoverPanel from '../components/subscriptions/TmdbDiscoverPanel.vue'
@@ -240,9 +241,13 @@ const selectedIdSet = computed(() => new Set(selectedIds.value))
 
 const showTest = ref(false)
 const testing = ref(false)
+const batchLoading = ref(false)
+const rowPending = reactive({})
 const testText = ref('')
 const testChannel = ref('')
 const testResult = ref(null)
+let listSeq = 0
+let unmounted = false
 
 const QUALITY_OPTS = [
   { label: '跟随全局', value: '' },
@@ -286,7 +291,7 @@ const emptyText = computed(() => {
 })
 
 const isAutoDisabledMovie = (row) => (
-  row.kind === 'movie' && !row.enabled && row.auto_disable_movie !== false
+  row.kind === 'movie' && !row.enabled && row.auto_disable_movie !== false && Boolean(row.last_match_at)
 )
 
 const clampPage = () => {
@@ -317,36 +322,57 @@ const clearSelected = () => {
   nextTick(() => tableRef.value?.clearSelection())
 }
 
+const pruneSelected = () => {
+  const valid = new Set(items.value.map((r) => r.id))
+  const next = selectedIds.value.filter((id) => valid.has(id))
+  if (next.length !== selectedIds.value.length) selectedIds.value = next
+}
+
 const loadSubsOnly = async () => {
+  const seq = ++listSeq
   try {
     const sub = await api.get('/api/subscriptions')
+    if (unmounted || seq !== listSeq) return
     items.value = sub.data.items || []
     subscriptionOnly.value = !!sub.data.subscription_only
+    pruneSelected()
     clampPage()
-  } catch (e) { ElMessage.error(errMsg(e)) }
+  } catch (e) {
+    if (!unmounted && seq === listSeq) ElMessage.error(errMsg(e))
+  }
 }
 
 const load = async () => {
+  const seq = ++listSeq
   loading.value = true
   try {
     const [sub, st] = await Promise.all([
       api.get('/api/subscriptions'),
-      api.get('/api/settings').catch(() => null),
+      api.get('/api/settings').catch((e) => ({ __err: e })),
     ])
+    if (unmounted || seq !== listSeq) return
     items.value = sub.data.items || []
     subscriptionOnly.value = !!sub.data.subscription_only
+    pruneSelected()
     clampPage()
-    if (st?.data) {
+    if (st && st.__err) {
+      ElMessage.warning(`读取系统设置失败：${errMsg(st.__err)}`)
+    } else if (st?.data) {
       tmdbKey.value = String(st.data.tmdb_api_key || '')
       qualityPolicyOn.value = !!st.data.quality_policy_enabled
       washEnabled.value = !!st.data.wash_enabled && !!String(st.data.wash_archive_dir || '').trim()
     }
-  } catch (e) { ElMessage.error(errMsg(e)) } finally { loading.value = false }
+  } catch (e) {
+    if (!unmounted && seq === listSeq) ElMessage.error(errMsg(e))
+  } finally {
+    if (!unmounted && seq === listSeq) loading.value = false
+  }
 }
 
 const runTest = async () => {
+  if (testing.value) return
   if (!testText.value.trim()) {
-    ElMessage.warning('请先粘贴要测试的消息文本')
+    alertWarning({ title: '请完善输入', message: '请先粘贴要测试的消息文本' })
     return
   }
   testing.value = true
@@ -355,15 +381,16 @@ const runTest = async () => {
       text: testText.value,
       channel: testChannel.value.trim(),
     })
-    testResult.value = data
+    if (!unmounted) testResult.value = data
   } catch (e) {
-    ElMessage.error(errMsg(e))
+    if (!unmounted) ElMessage.error(errMsg(e))
   } finally {
-    testing.value = false
+    if (!unmounted) testing.value = false
   }
 }
 
 const batchAction = async (action) => {
+  if (batchLoading.value) return
   const ids = [...selectedIds.value]
   if (!ids.length) return
   const label = { enable: '启用', disable: '停用', delete: '删除' }[action]
@@ -375,31 +402,48 @@ const batchAction = async (action) => {
       danger: true,
     })) return
   }
+  batchLoading.value = true
   try {
     const { data } = await api.post('/api/subscriptions/batch', { action, ids })
-    ElMessage.success(`已${label} ${data.count ?? ids.length} 条订阅`)
-    clearSelected()
-    await loadSubsOnly()
-  } catch (e) { ElMessage.error(errMsg(e)) }
+    if (!unmounted) {
+      ElMessage.success(`已${label} ${data.count ?? ids.length} 条订阅`)
+      clearSelected()
+      await loadSubsOnly()
+    }
+  } catch (e) {
+    if (!unmounted) ElMessage.error(errMsg(e))
+  } finally {
+    if (!unmounted) batchLoading.value = false
+  }
 }
 
 const toggle = async (row, v) => {
+  if (rowPending[row.id]) return
+  rowPending[row.id] = true
   try {
     await api.put(`/api/subscriptions/${row.id}`, { enabled: !!v })
     row.enabled = v ? 1 : 0
-    ElMessage.success(v ? `已启用订阅「${row.keyword}」` : `已停用订阅「${row.keyword}」`)
+    if (!unmounted) ElMessage.success(v ? `已启用订阅「${row.keyword}」` : `已停用订阅「${row.keyword}」`)
   } catch (e) {
     row.enabled = v ? 0 : 1
-    ElMessage.error(errMsg(e))
+    if (!unmounted) ElMessage.error(errMsg(e))
+  } finally {
+    delete rowPending[row.id]
   }
 }
 
 const setMinQuality = async (row, v) => {
+  if (rowPending[row.id]) return
+  rowPending[row.id] = true
   try {
     await api.put(`/api/subscriptions/${row.id}`, { min_quality: v })
     row.min_quality = v
-    ElMessage.success(v ? `「${row.keyword}」最低画质已设为 ${v}` : `「${row.keyword}」已改为跟随全局画质`)
-  } catch (e) { ElMessage.error(errMsg(e)) }
+    if (!unmounted) ElMessage.success(v ? `「${row.keyword}」最低画质已设为 ${v}` : `「${row.keyword}」已改为跟随全局画质`)
+  } catch (e) {
+    if (!unmounted) ElMessage.error(errMsg(e))
+  } finally {
+    delete rowPending[row.id]
+  }
 }
 
 const resetProgress = async (row) => {
@@ -440,6 +484,10 @@ const del = async (row) => {
 }
 
 onMounted(load)
+onBeforeUnmount(() => {
+  unmounted = true
+  listSeq += 1
+})
 </script>
 
 <style scoped>
@@ -470,7 +518,7 @@ onMounted(load)
 .sub-test-row:last-child { margin-bottom: 0; }
 .sub-test-result { border-top: 1px solid var(--saas-line); margin-top: 8px; padding-top: 8px; font-size: var(--fs-caption); }
 .test-summary { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; color: var(--saas-text-main); }
-.test-warn { color: var(--el-color-warning); margin-bottom: 6px; line-height: 1.5; }
+.test-warn-box { margin-bottom: 6px; }
 .test-empty { color: var(--saas-text-sub); }
 .test-item { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 3px 0; }
 .test-line { color: var(--saas-text-main); }

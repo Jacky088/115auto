@@ -44,14 +44,13 @@ def get_webdav_config() -> dict[str, Any]:
     last_backup_at = float(db.get_setting("webdav_last_backup_at", 0) or 0)
     last_backup_status = str(db.get_setting("webdav_last_backup_status", "") or "")
 
-    # 历史脏数据自愈纠偏：若时间戳异常（如小于 2000 年的 946684800 秒），优先从状态文件名还原真实时间
+    # 历史脏数据自愈纠偏（只读返回，不在 GET 接口产生写库副作用）
     if last_backup_at < 946684800:
         m = re.search(r"(\d{8})_(\d{6})", last_backup_status)
         if m:
             try:
                 dt = datetime.datetime.strptime(f"{m.group(1)}_{m.group(2)}", "%Y%m%d_%H%M%S")
                 last_backup_at = dt.timestamp()
-                db.set_setting("webdav_last_backup_at", last_backup_at)
             except Exception:
                 last_backup_at = 0.0
         else:
@@ -182,12 +181,12 @@ class WebDAVClient:
         p = str(path or "").strip()
         if not p.startswith("/"):
             p = f"/{p}"
-        # 兼容 base_url 尾部已有路径（如 https://nas.local/dav）
+        # 兼容 base_url 尾部已有路径（如 https://nas.local/dav），先 unquote 避免二次编码 %20 -> %2520
         parsed = urllib.parse.urlparse(self.base_url)
         combined_path = f"{parsed.path.rstrip('/')}{p}"
-        raw_segs = [seg for seg in combined_path.split("/") if seg and seg != "."]
-        if any(seg == ".." for seg in raw_segs):
-            raise ValueError("WebDAV 路径不允许包含 '..' 段")
+        raw_segs = [urllib.parse.unquote(seg) for seg in combined_path.split("/") if seg and seg != "."]
+        if any(seg == ".." or "\x00" in seg for seg in raw_segs):
+            raise ValueError("WebDAV 路径不允许包含 '..' 或非法字符")
         parts = [urllib.parse.quote(seg) for seg in raw_segs]
         escaped_path = "/" + "/".join(parts)
         if p.endswith("/") and not escaped_path.endswith("/"):
@@ -316,16 +315,28 @@ class WebDAVClient:
         file_size = local_path.stat().st_size
         t0 = time.monotonic()
         with self._client() as client:
-            with open(local_path, "rb") as fp:
-                resp = client.put(
-                    target_url,
-                    content=fp,
-                    headers={
-                        "Content-Type": "application/zip",
-                        "Content-Length": str(file_size),
-                    },
-                )
+            try:
+                with open(local_path, "rb") as fp:
+                    resp = client.put(
+                        target_url,
+                        content=fp,
+                        headers={
+                            "Content-Type": "application/zip",
+                            "Content-Length": str(file_size),
+                        },
+                    )
+            except Exception:
+                try:
+                    client.delete(target_url)
+                except Exception:
+                    pass
+                raise
             if resp.status_code not in (200, 201, 204):
+                if resp.status_code not in (401, 403):
+                    try:
+                        client.delete(target_url)
+                    except Exception:
+                        pass
                 raise RuntimeError(f"WebDAV 上传失败（HTTP {resp.status_code}）")
         elapsed = round(time.monotonic() - t0, 2)
         return {
@@ -396,7 +407,11 @@ class WebDAVClient:
                 raise RuntimeError("远端目录返回 XML 体积过大（>10 MB），已中止解析")
             buf.extend(resp.content)
         raw_xml = bytes(buf)
-        if b"<!DOCTYPE" in raw_xml.upper() or b"<!ENTITY" in raw_xml.upper():
+        upper_xml = raw_xml.upper()
+        # 兼容 UTF-8 / ASCII 与 UTF-16 编码的 DOCTYPE/ENTITY 声明检查
+        if (b"<!DOCTYPE" in upper_xml or b"<!ENTITY" in upper_xml
+                or b"<\x00!\x00D\x00O\x00C\x00T\x00Y\x00P\x00E" in upper_xml
+                or b"<\x00!\x00E\x00N\x00T\x00I\x00T\x00Y" in upper_xml):
             raise RuntimeError("远端响应包含不安全的 XML 实体声明，已拒绝解析")
         return raw_xml
 
@@ -455,12 +470,12 @@ class WebDAVClient:
                     elif tag == "collection":
                         is_dir = True
 
-                unquoted = urllib.parse.unquote(href).rstrip("/")
-                norm_path = urllib.parse.urlparse(unquoted).path.rstrip("/")
-                fname = unquoted.split("/")[-1]
+                raw_path = urllib.parse.urlparse(href).path
+                norm_path = urllib.parse.unquote(raw_path).rstrip("/")
+                fname = norm_path.split("/")[-1]
                 # 仅保留 autosave_ 开头的 zip 备份文件
                 if href and not is_dir and fname.lower().endswith(".zip") and fname.startswith("autosave_"):
-                    dedup_key = norm_path or unquoted
+                    dedup_key = norm_path or href
                     if dedup_key in seen_paths:
                         continue
                     seen_paths.add(dedup_key)

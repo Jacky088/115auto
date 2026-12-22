@@ -86,6 +86,7 @@ def get_cookie_path(account_id: int) -> Path:
         return Path(config.COOKIE_FILE)
     cookies_dir = Path(config.DATA_DIR) / "cookies"
     cookies_dir.mkdir(parents=True, exist_ok=True)
+    config.secure_dir(cookies_dir)
     return cookies_dir / f"account_{aid}.txt"
 
 
@@ -107,6 +108,8 @@ class AccountRuntime:
         self.last_api_at = -1000.0
         self.read_lock = threading.Lock()
         self.last_read_at = -1000.0
+        self.stat_lock = threading.Lock()
+        self.last_stat_at = -1000.0
 
         self.cache_lock = threading.Lock()
         self.login_cache: tuple[float, dict] | None = None
@@ -187,17 +190,18 @@ class AccountRuntime:
                     self.last_api_at = time.monotonic()
 
     def read_call(self, fn, *args, **kwargs):
+        # 仅持锁预约下次限流时间槽，释放锁后再休眠与执行 HTTP I/O，防止单个慢读冻结同账号全部读取
         with self.read_lock:
             gap = min(_MAX_READ_GAP, _MIN_READ_GAP * self.pace_factor())
-            wait = (self.last_read_at + gap) - time.monotonic()
-            if wait > 0:
-                time.sleep(wait)
-            with _global_req_sem:
-                _stagger_global()
-                try:
-                    return fn(*args, **kwargs)
-                finally:
-                    self.last_read_at = time.monotonic()
+            now = time.monotonic()
+            scheduled = max(now, self.last_read_at + gap)
+            self.last_read_at = scheduled
+            wait = scheduled - now
+        if wait > 0:
+            time.sleep(wait)
+        with _global_req_sem:
+            _stagger_global()
+            return fn(*args, **kwargs)
 
 
 def _stagger_global() -> None:
@@ -227,6 +231,15 @@ def reset_runtime(account_id: int | None = None) -> None:
     aid = resolve_account_id(account_id)
     with _runtimes_lock:
         rt = _runtimes.get(aid)
+    if rt is not None:
+        rt.reset_client()
+
+
+def remove_runtime(account_id: int) -> None:
+    """彻底移除指定账户的运行态（客户端、缓存、风控态），用于删除工作区后的资源收口。"""
+    aid = int(account_id)
+    with _runtimes_lock:
+        rt = _runtimes.pop(aid, None)
     if rt is not None:
         rt.reset_client()
 

@@ -10,9 +10,9 @@
       </div>
     </template>
 
-    <el-tabs v-model="activeTab" @tab-change="onTabChange">
+    <el-tabs v-model="activeTab">
       <!-- ============ Tab 1：转存记录 ============ -->
-      <el-tab-pane label="转存记录" name="records">
+      <el-tab-pane label="转存记录" name="records" lazy>
         <div class="status-chips">
           <span
             v-for="sc in QUICK_STATUS_CHIPS"
@@ -75,9 +75,9 @@
           </el-table-column>
           <el-table-column prop="title" label="标题" min-width="240">
             <template #default="{ row }">
-              <div class="row-title" :title="row.title || row.share_code">{{ row.title || row.share_code }}</div>
-              <div v-if="row.error" class="row-error" :title="row.error">{{ row.error }}</div>
-              <div v-if="row.inherit_note" class="row-note" :title="row.inherit_note">{{ row.inherit_note }}</div>
+              <div class="row-title">{{ row.title || row.share_code }}</div>
+              <div v-if="row.error" class="row-error">{{ row.error }}</div>
+              <div v-if="row.inherit_note" class="row-note">{{ row.inherit_note }}</div>
             </template>
           </el-table-column>
           <el-table-column prop="channel" label="来源" width="120" />
@@ -153,7 +153,7 @@
           </div>
         </div>
 
-        <BackfillDialog ref="backfillDialogRef" />
+        <BackfillDialog ref="backfillDialogRef" @done="loadFromFirstPage" />
 
         <ManualTransferDialog ref="manualDialogRef" :route-options="routeOptions" @submitted="loadFromFirstPage" />
 
@@ -164,7 +164,7 @@
       </el-tab-pane>
 
       <!-- ============ Tab 2：分流记录（定时文件整理的移动账本） ============ -->
-      <el-tab-pane label="分流记录" name="ledger">
+      <el-tab-pane label="分流记录" name="ledger" lazy>
         <div class="toolbar">
           <el-select v-model="ledgerFilter.undone" placeholder="状态" clearable style="width: 130px"
                      @change="loadLedgerFromFirstPage">
@@ -196,10 +196,11 @@
           </el-button>
         </div>
 
-        <el-alert type="info" :closable="false" show-icon style="margin-bottom: 10px"
-                  title="以下为定时分流归档的移动记录；撤销会把文件移回原目录" />
+        <div class="tip-box mb12">
+          以下为定时分流归档的移动记录；撤销会把文件移回原目录
+        </div>
 
-        <el-table :data="ledgerItems" size="small" v-loading="ledgerLoading">
+        <el-table :data="ledgerItems" size="small" v-loading="ledgerLoading" class="pc-only-table">
           <template #empty>
             <el-empty :image-size="60" description="暂无分流记录" />
           </template>
@@ -232,6 +233,29 @@
           </el-table-column>
         </el-table>
 
+        <div class="mobile-card-list" v-loading="ledgerLoading">
+          <el-empty v-if="!ledgerLoading && !ledgerItems.length" :image-size="56" description="暂无分流记录" />
+          <div v-for="row in ledgerItems" :key="row.id" class="m-card-item">
+            <div class="m-card-head">
+              <div class="m-card-title">{{ row.orig_name || '-' }}</div>
+              <el-tag v-if="row.undone === 1" type="info" size="small">已撤销</el-tag>
+              <el-tag v-else-if="row.undo_note" type="warning" size="small">需人工核对</el-tag>
+              <el-tag v-else type="success" size="small">已归档</el-tag>
+            </div>
+            <div class="m-card-meta">
+              <el-tag v-if="row.category" size="small" effect="plain">{{ row.category }}</el-tag>
+              <span>{{ fmtTime(row.created_at) }}</span>
+            </div>
+            <div v-if="row.orig_path" class="m-card-sub">源：{{ row.orig_path }}</div>
+            <div v-if="row.dest_path" class="m-card-sub">目标：{{ row.dest_path }}</div>
+            <div v-if="row.rule_label" class="m-card-sub">规则：{{ row.rule_label }}</div>
+            <div v-if="row.undo_note" class="m-card-err">{{ row.undo_note }}</div>
+            <div v-if="row.undone === 0" class="m-card-actions">
+              <el-button type="danger" text size="small" @click="openUndoOne(row)">撤销</el-button>
+            </div>
+          </div>
+        </div>
+
         <el-pagination style="margin-top: 14px; justify-content: flex-end" layout="total, sizes, prev, pager, next"
                        :total="ledgerTotal" :page-size="ledgerSize" :page-sizes="[20, 50, 100]"
                        v-model:current-page="ledgerPage" v-model:page-size="ledgerSize"
@@ -241,22 +265,22 @@
       </el-tab-pane>
 
       <!-- ============ Tab 3：整理记录（整理刮削 → 目录整理） ============ -->
-      <el-tab-pane label="整理记录" name="organize">
+      <el-tab-pane label="整理记录" name="organize" lazy>
         <OrganizeLedgerTab ref="organizeTabRef" />
       </el-tab-pane>
 
       <!-- ============ Tab 4：刮削记录（整理刮削 → 媒体刮削） ============ -->
-      <el-tab-pane label="刮削记录" name="scrape">
+      <el-tab-pane label="刮削记录" name="scrape" lazy>
         <ScrapeRecordsTab ref="scrapeTabRef" />
       </el-tab-pane>
 
       <!-- ============ Tab 5：STRM 记录（.strm 生成与洗版/对账清理审计） ============ -->
-      <el-tab-pane label="STRM 记录" name="strm">
+      <el-tab-pane label="STRM 记录" name="strm" lazy>
         <StrmLogsTab ref="strmTabRef" />
       </el-tab-pane>
 
       <!-- ============ Tab 6：清理记录（整理刮削 → 重复清理） ============ -->
-      <el-tab-pane label="清理记录" name="dedupe">
+      <el-tab-pane label="清理记录" name="dedupe" lazy>
         <DedupeRecordsTab ref="dedupeTabRef" />
       </el-tab-pane>
     </el-tabs>
@@ -264,11 +288,11 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Search } from '@element-plus/icons-vue'
-import { api, errMsg, fmtSize, fmtTime, saveOk, statusLabel, statusTagType } from '../api'
+import { api, errMsg, fmtSize, fmtTime, LONG_SCAN_TIMEOUT, saveOk, statusLabel, statusTagType } from '../api'
 import { confirmAction } from '../composables/confirmDialog'
 import { usePersistedTab } from '../composables/usePersistedTab'
 import BackfillDialog from '../components/BackfillDialog.vue'
@@ -298,16 +322,11 @@ const openManualDialog = () => {
   manualDialogRef.value?.open()
 }
 
-const isMobile = ref(window.innerWidth <= 768)
-const onRz = () => { isMobile.value = window.innerWidth <= 768 }
-onMounted(() => window.addEventListener('resize', onRz))
-onUnmounted(() => window.removeEventListener('resize', onRz))
-
 const organizeTabRef = ref(null)
 const scrapeTabRef = ref(null)
 const strmTabRef = ref(null)
 const dedupeTabRef = ref(null)
-const activeTab = usePersistedTab('transfers', ['records', 'ledger', 'organize', 'scrape', 'strm', 'dedupe'], 'records', route)
+const activeTab = usePersistedTab('transfers', ['records', 'ledger', 'organize', 'scrape', 'strm', 'dedupe'], 'records', route, router)
 const onTabChange = (tab) => {
   if (tab === 'ledger' && !ledgerLoaded.value) {
     loadLedger()
@@ -362,8 +381,15 @@ const load = async () => {
       },
     })
     if (seq !== loadSeq) return  // 已有更新的请求：丢弃过期响应，防止快速筛选时旧页覆盖新页
-    items.value = data.items
-    total.value = data.total
+    const nextItems = data.items || []
+    const nextTotal = data.total || 0
+    if (page.value > 1 && nextItems.length === 0 && nextTotal > 0) {
+      page.value = Math.max(1, Math.ceil(nextTotal / size.value))
+      load()
+      return
+    }
+    items.value = nextItems
+    total.value = nextTotal
     if (data.status_counts) statusCounts.value = data.status_counts
   } catch (e) {
     if (seq === loadSeq) loadError.value = errMsg(e)
@@ -406,7 +432,7 @@ const backfillDestIds = async () => {
   })) return
   backfilling.value = true
   try {
-    const { data } = await api.post('/api/transfers/backfill-dest-ids', {})
+    const { data } = await api.post('/api/transfers/backfill-dest-ids', {}, { timeout: LONG_SCAN_TIMEOUT })
     if (!data.scanned) {
       ElMessage.info(data.msg || '没有需要补全的成功记录')
     } else {
@@ -501,7 +527,7 @@ const openUndoBatch = () => {
     .join('；') || '（规则已删除）'
   undoDlgRef.value?.openBatch({
     batchId: b.batch_id,
-    count: b.c,
+    count: Number(b.alive || 0),
     ruleLabels,
     stopRuleIds: ids,
   })
@@ -511,35 +537,50 @@ watch(activeTab, (tab) => {
   onTabChange(tab)
 })
 
+const consumeQueryStatus = () => {
+  if (!route.query.status) return
+  const nextQuery = { ...route.query }
+  delete nextQuery.status
+  router.replace({ path: route.path, query: nextQuery }).catch(() => {})
+}
+
 watch(() => route.query.status, (stVal) => {
   if (typeof stVal === 'string' && stVal.trim()) {
     activeTab.value = 'records'
     filter.status = stVal.trim()
     page.value = 1
     load()
+    consumeQueryStatus()
   }
 })
 
 onMounted(() => {
   loadRoutes()
-  const qStatus = typeof route.query.status === 'string' ? route.query.status.trim() : ''
+  const q = route.query
+  const qStatus = typeof q.status === 'string' ? q.status.trim() : ''
+  const st = String(q.share_text || q.text || '').trim()
+  const su = String(q.share_url || q.url || '').trim()
+  const sharedText = st && su && !st.includes(su) ? `${st}\n${su}` : (st || su)
+
   if (qStatus) {
     activeTab.value = 'records'
     filter.status = qStatus
   }
+  if (sharedText) {
+    manualDialogRef.value?.open(sharedText)
+    router.replace({ path: '/transfers', query: {} }).catch(() => {})
+  } else if (q.tab || q.status) {
+    const nextQuery = { ...q }
+    delete nextQuery.tab
+    delete nextQuery.status
+    router.replace({ path: route.path, query: nextQuery }).catch(() => {})
+  }
+
   if (activeTab.value === 'records') {
     load()
-  } else {
-    onTabChange(activeTab.value)
-  }
-  const q = route.query
-  const st = String(q.share_text || q.text || '').trim()
-  const su = String(q.share_url || q.url || '').trim()
-  const sharedText = st && su && !st.includes(su) ? `${st}\n${su}` : (st || su)
-  if (sharedText) {
-    loadRoutes()
-    manualDialogRef.value?.open(sharedText)
-    router.replace({ path: '/transfers', query: {} })
+  } else if (activeTab.value === 'ledger') {
+    loadLedger()
+    loadLedgerRules()
   }
 })
 </script>

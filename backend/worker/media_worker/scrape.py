@@ -89,17 +89,28 @@ async def _execute_scrape_inner(
     scan_paths: list[str] | set[str] | None = None,
     trigger: str | None = None,
 ) -> dict:
-    if not is_system_running():
+    if not await asyncio.to_thread(is_system_running):
         return {"ok": False, "msg": "系统处于停止状态，请先在顶栏点击「开始运行」启动系统"}
     if not await asyncio.to_thread(lambda: bool(db.get_setting("media_scrape_enabled", False))):
         return {"ok": False, "msg": "「媒体刮削」总开关已关闭，请先在「策略与设置」中开启"}
     cd = _mw().client.risk_cooldown_remaining(account_id=aid)
     if cd > 0:
+        if mode == "commit_only":
+            logstream.warn("scrape", f"刮削提交队列暂缓执行：115 风控冷却中（剩余 {cd}s）")
         return {"ok": False, "risk_aborted": True, "msg": f"115 风控冷却中，请 {cd} 秒后再试"}
 
     settings = await asyncio.to_thread(get_media_settings, aid)
     api_key = str(settings.get("tmdb_api_key") or "").strip()
     if not api_key:
+        if mode == "commit_only":
+            # 缺少 TMDB Key 无法执行时，把已排队任务安全退回 staged，避免永久滞留在 queued
+            await asyncio.to_thread(
+                db.execute,
+                "UPDATE media_tasks SET status='staged', error='未配置 TMDB API Key，已退回已选待提交', updated_at=? "
+                "WHERE account_id=? AND task_kind='scrape' AND status='queued'",
+                (time.time(), aid),
+            )
+            logstream.warn("scrape", "刮削提交队列未执行：未配置 TMDB API Key，已将排队任务退回「已选待提交」")
         return {"ok": False, "msg": "请先在「订阅追剧」填写有效的 TMDB API Key 再运行媒体刮削"}
 
     try:
@@ -143,7 +154,7 @@ async def _execute_scrape_inner(
             drained = await transfer_gate.prepare_and_drain_transfers(mode="scrape", account_id=aid)
             if drained is False:
                 raise MediaCancelled("排空阶段收到中断或停止信号，媒体刮削安全中止")
-            _check_not_cancelled()
+            await asyncio.to_thread(_check_not_cancelled)
 
             dest_root_cache: dict[str, int] = {}
             subdir_cache: dict[tuple[int, str], int] = {}
@@ -205,8 +216,8 @@ async def _execute_scrape_inner(
                             pass
 
                     for idx, it in enumerate(items, 1):
-                        _check_not_cancelled()
-                        if trigger == "schedule" and not transfer_gate.is_in_schedule_window():
+                        await asyncio.to_thread(_check_not_cancelled)
+                        if trigger in ("schedule", "auto_schedule") and not await asyncio.to_thread(transfer_gate.is_in_schedule_window):
                             raise MediaCancelled("已进入全局防风控静默时段，自动刮削安全暂停")
                         pm: ParsedMedia = it["parsed"]
                         protect_cids.add(str(it.get("source_cid") or ""))
@@ -409,10 +420,10 @@ async def _execute_scrape_inner(
                             ]
                             rows_kb.append([{"text": "⏭ 跳过忽略", "callback_data": f"m:skip:{tid}"}])
                             _jobs_pkg.enqueue_tg_message(
-                                f"🎬 媒体刮削待确认 #{tid}\n"
-                                f"📄 文件：{it['orig_name']}\n"
-                                f"🔍 解析：{pm.title or it['orig_name']}" + (f" ({pm.year})" if pm.year else "") + "\n\n"
-                                "请点击下方按钮快速确认匹配（确认后自动提交刮削）：",
+                                f"🎬 刮削待确认 #{tid}\n"
+                                f"{it['orig_name']}\n"
+                                f"解析：{pm.title or it['orig_name']}" + (f" ({pm.year})" if pm.year else "") + "\n"
+                                "点下方按钮确认匹配：",
                                 reply_markup={"inline_keyboard": rows_kb},
                             )
 
@@ -427,7 +438,7 @@ async def _execute_scrape_inner(
                 total_queued = int(q_cnt_row["c"]) if q_cnt_row else 0
                 commit_idx = 0
                 while True:
-                    _check_not_cancelled()
+                    await asyncio.to_thread(_check_not_cancelled)
                     _mw().consume_commit_wakeup(aid)
                     q_row = await asyncio.to_thread(
                         db.query,
@@ -500,7 +511,11 @@ async def _execute_scrape_inner(
                     gc_changed = await meta_gc.reconcile_after_scrape(_mw(), rules, items, scan_stats, scan_paths, account_id=aid)
 
                 if mode != "commit_only":
-                    await asyncio.to_thread(db.set_setting, "media_scrape_last_run", time.time())
+                    from ...pan115 import manager as _pan_mgr
+                    now_sr = time.time()
+                    await asyncio.to_thread(db.set_account_setting, aid, "media_scrape_last_run", now_sr)
+                    if aid == _pan_mgr.default_account_id():
+                        await asyncio.to_thread(db.set_setting, "media_scrape_last_run", now_sr)
                 emby_status = "disabled"
                 if settings.get("media_emby_auto_refresh"):
                     if auto_cnt > 0 or gc_changed:
@@ -542,7 +557,8 @@ async def _execute_scrape_inner(
         # 主程序转存与云下载先于通知立即恢复运行（同步调用防门闸复位竞态，口径同 organize）
         transfer_gate.clear_cancel(account_id=aid)
         transfer_gate.resume_all(account_id=aid)
-        rerun_committed = bool(_mw().consume_commit_wakeup(aid) and outcome == "done" and is_system_running())
+        sys_run_now = is_system_running()
+        rerun_committed = bool(_mw().consume_commit_wakeup(aid) and outcome == "done" and sys_run_now)
         if _mw()._ACTIVE_TASK_REF.get(f"scrape:{aid}") is asyncio.current_task():
             _mw()._ACTIVE_TASK_REF[f"scrape:{aid}"] = None
         if _mw()._ACTIVE_TASK_REF.get("scrape") is asyncio.current_task():
@@ -582,7 +598,7 @@ async def _execute_scrape_inner(
         pending_items=list(pending_map.values()),
         fail_items=fail_items,
         error_msg=outcome_msg,
-        system_running=is_system_running(),
+        system_running=sys_run_now,
     )
     if tg_text and bool(settings.get("media_scrape_notify", True)):
         jobs.enqueue_tg_message(tg_text, gap_sec=1.0)

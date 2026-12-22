@@ -87,7 +87,6 @@ INHERIT_GLOBAL_SETTING_KEYS = frozenset({
     "media_strm_openlist_url",
     "media_emby_url",
     "media_emby_api_key",
-    "auto_move_enabled",
 })
 
 
@@ -320,12 +319,23 @@ def migrate_multi_account(conn: sqlite3.Connection, warnings: list[str] | None =
     except sqlite3.Error:
         pass
     conn.execute("CREATE INDEX IF NOT EXISTS idx_logs_account ON logs(account_id, created_at)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_logs_acc_id ON logs(account_id, id DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_logs_created_id ON logs(created_at, id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_transfers_acc_status ON transfers(account_id, status)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_transfers_acc_status_id ON transfers(account_id, status, id DESC)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_transfers_acc_code ON transfers(account_id, share_code)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_transfers_acc_channel_msg ON transfers(account_id, channel, message_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_transfers_acc_created ON transfers(account_id, created_at)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_transfers_acc_id ON transfers(account_id, id DESC)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_media_tasks_acc_status ON media_tasks(account_id, status, task_kind)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_media_tasks_acc_kind_id ON media_tasks(account_id, task_kind, id DESC)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_strm_logs_acc_created ON media_strm_logs(account_id, created_at DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_strm_logs_acc_id ON media_strm_logs(account_id, id DESC)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_dedupe_records_acc_file ON dedupe_records(account_id, file_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_dedupe_records_acc_id ON dedupe_records(account_id, id DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_blacklist_hits_acc_id ON blacklist_hits(account_id, id DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_org_records_acc_action_id ON organized_records(account_id, action, id DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_org_records_acc_action_batch ON organized_records(account_id, action, batch_id)")
 
     # 确保 1 号默认账户存在（自动继承既有 115_cookie.txt 与 settings 中的工作区设置）
     existing = conn.execute("SELECT id FROM accounts LIMIT 1").fetchone()
@@ -373,6 +383,7 @@ def account_cookie_path(account_id: int, cookie_file_hint: str = "") -> Path:
         return Path(config.COOKIE_FILE)
     cookies_dir = Path(config.DATA_DIR) / "cookies"
     cookies_dir.mkdir(parents=True, exist_ok=True)
+    config.secure_dir(cookies_dir)
     return cookies_dir / f"account_{int(account_id)}.txt"
 
 
@@ -451,36 +462,107 @@ def update_account(account_id: int, **fields: Any) -> dict[str, Any] | None:
     db = _db()
     with db.transaction() as conn:
         if updates.get("is_default"):
+            was_default = conn.execute(
+                "SELECT is_default FROM accounts WHERE id=?", (int(account_id),)
+            ).fetchone()
+            if was_default is None:
+                return None
             conn.execute("UPDATE accounts SET is_default=0")
             updates["is_default"] = 1
+            if not was_default["is_default"]:
+                # 默认工作区切换后，把新默认号的账户级覆写回写到全局 settings，保持双写镜像一致
+                _sync_default_account_settings_in_tx(conn, int(account_id))
         cols = ", ".join(f"{k}=?" for k in updates)
         conn.execute(f"UPDATE accounts SET {cols} WHERE id=?", (*updates.values(), int(account_id)))
     return get_account(account_id)
 
 
 def set_default_account(account_id: int) -> dict[str, Any] | None:
+    """切换默认工作区（调用方须先完成就绪校验并保证该工作区已启用）。"""
     return update_account(account_id, is_default=1, enabled=1)
+
+
+def _sync_default_account_settings_in_tx(conn: sqlite3.Connection, account_id: int) -> None:
+    """默认账户切换/晋升后，将其账户级覆写同步到全局 settings，保持双写镜像一致。"""
+    # 先清理仅属账号运行态且不继承全局的镜像键，防止新默认号误继承旧默认号的 cookie_ok / 空间拦截状态
+    for rk in ACCOUNT_SETTING_KEYS:
+        if rk not in INHERIT_GLOBAL_SETTING_KEYS:
+            conn.execute("DELETE FROM settings WHERE key=?", (rk,))
+    rows = conn.execute(
+        "SELECT key, value FROM account_settings WHERE account_id=?",
+        (int(account_id),),
+    ).fetchall()
+    for r in rows:
+        if r["key"] in ACCOUNT_SETTING_KEYS:
+            conn.execute(
+                "INSERT OR REPLACE INTO settings(key, value) VALUES(?, ?)",
+                (r["key"], r["value"]),
+            )
 
 
 def delete_account(account_id: int) -> bool:
     db = _db()
-    rows = list_accounts(enabled_only=False)
-    if len(rows) <= 1:
-        raise ValueError("至少保留一个 115 账户")
     aid = int(account_id)
-    target = get_account(aid)
-    if not target:
-        return False
     with db.transaction() as conn:
+        total_row = conn.execute("SELECT COUNT(*) AS c FROM accounts").fetchone()
+        if int(total_row["c"] or 0) <= 1:
+            raise ValueError("至少保留一个 115 账户")
+        target = conn.execute("SELECT * FROM accounts WHERE id=?", (aid,)).fetchone()
+        if not target:
+            return False
         for table in _ACCOUNT_SCOPED_TABLES:
             conn.execute(f"DELETE FROM {table} WHERE account_id=?", (aid,))
         conn.execute("DELETE FROM account_settings WHERE account_id=?", (aid,))
         conn.execute("DELETE FROM accounts WHERE id=?", (aid,))
-        if target.get("is_default"):
-            nxt = conn.execute("SELECT id FROM accounts ORDER BY id ASC LIMIT 1").fetchone()
+        _cleanup_backfill_settings_in_tx(conn, aid)
+        if target["is_default"]:
+            nxt = conn.execute(
+                "SELECT id FROM accounts ORDER BY enabled DESC, priority ASC, id ASC LIMIT 1"
+            ).fetchone()
             if nxt:
-                conn.execute("UPDATE accounts SET is_default=1 WHERE id=?", (nxt["id"],))
+                promoted_id = int(nxt["id"])
+                conn.execute("UPDATE accounts SET is_default=1 WHERE id=?", (promoted_id,))
+                _sync_default_account_settings_in_tx(conn, promoted_id)
+    try:
+        from ..tg import episode_backfill
+        with episode_backfill._persist_lock:
+            episode_backfill._searched_min = None
+            episode_backfill._searched_ceil = None
+    except Exception:
+        pass
     return True
+
+
+def _cleanup_backfill_settings_in_tx(conn: sqlite3.Connection, account_id: int) -> None:
+    """删除工作区时同步清理该账号残留的补全队列与已搜索范围记录。"""
+    aid_prefix = f"{int(account_id)}|"
+    r_pending = conn.execute("SELECT value FROM settings WHERE key='backfill_pending'").fetchone()
+    if r_pending and r_pending["value"]:
+        try:
+            items = json.loads(r_pending["value"])
+            if isinstance(items, list):
+                kept = [p for p in items if not (isinstance(p, dict) and int(p.get("account_id") or 0) == int(account_id))]
+                if len(kept) != len(items):
+                    conn.execute(
+                        "INSERT OR REPLACE INTO settings(key, value) VALUES('backfill_pending', ?)",
+                        (json.dumps(kept, ensure_ascii=False),),
+                    )
+        except Exception:
+            pass
+    for key in ("backfill_searched_min", "backfill_searched_ceil"):
+        r_map = conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        if r_map and r_map["value"]:
+            try:
+                data = json.loads(r_map["value"])
+                if isinstance(data, dict):
+                    kept = {k: v for k, v in data.items() if not str(k).startswith(aid_prefix)}
+                    if len(kept) != len(data):
+                        conn.execute(
+                            "INSERT OR REPLACE INTO settings(key, value) VALUES(?, ?)",
+                            (key, json.dumps(kept, ensure_ascii=False)),
+                        )
+            except Exception:
+                pass
 
 
 def get_account_setting(
@@ -509,12 +591,26 @@ def get_account_setting(
 
 def set_account_setting(account_id: int | None, key: str, value: Any) -> None:
     db = _db()
-    aid = int(account_id) if account_id is not None else get_default_account_id()
     raw = json.dumps(value, ensure_ascii=False)
-    db.execute(
-        "INSERT INTO account_settings(account_id,key,value) VALUES(?,?,?) "
-        "ON CONFLICT(account_id,key) DO UPDATE SET value=excluded.value",
-        (aid, key, raw),
-    )
-    if aid == get_default_account_id() and key in ACCOUNT_SETTING_KEYS:
-        db.set_setting(key, value)
+    with db.transaction() as conn:
+        if account_id is None:
+            r = conn.execute("SELECT id FROM accounts WHERE is_default=1 ORDER BY id ASC LIMIT 1").fetchone()
+            if not r:
+                r = conn.execute("SELECT id FROM accounts ORDER BY id ASC LIMIT 1").fetchone()
+            aid = int(r["id"]) if r else 1
+        else:
+            aid = int(account_id)
+        conn.execute(
+            "INSERT INTO account_settings(account_id,key,value) VALUES(?,?,?) "
+            "ON CONFLICT(account_id,key) DO UPDATE SET value=excluded.value",
+            (aid, key, raw),
+        )
+        if key in ACCOUNT_SETTING_KEYS:
+            dr = conn.execute("SELECT id FROM accounts WHERE is_default=1 ORDER BY id ASC LIMIT 1").fetchone()
+            def_id = int(dr["id"]) if dr else 1
+            if aid == def_id:
+                conn.execute(
+                    "INSERT INTO settings(key,value) VALUES(?,?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (key, raw),
+                )

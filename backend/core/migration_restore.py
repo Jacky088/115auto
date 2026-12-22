@@ -68,12 +68,18 @@ def stage_meta_files(
     zip_path: Path,
     target_root: Path,
     token: str,
+    extra_targets: dict[str, Path] | None = None,
 ) -> tuple[int, list[tuple[Path, Path]]]:
-    """把迁移包内本地元数据解压到目标目录临时文件（不改动现有文件）。"""
+    """把迁移包内本地元数据解压到目标目录临时文件（不改动现有文件，支持多工作区前缀路由）。"""
     from . import migration_bundle as mb
 
     target_root.mkdir(parents=True, exist_ok=True)
     resolved_root = target_root.resolve()
+    resolved_extras = {
+        k: v.resolve() for k, v in (extra_targets or {}).items() if k and v is not None
+    }
+    for er in resolved_extras.values():
+        er.mkdir(parents=True, exist_ok=True)
     staged: list[tuple[Path, Path]] = []
     total = 0
     count = 0
@@ -86,8 +92,12 @@ def stage_meta_files(
                 if len(p.parts) < 2 or p.parts[0] != "media_meta":
                     continue
                 rel_parts = p.parts[1:]
-                dest = (resolved_root / Path(*rel_parts)).resolve()
-                if dest == resolved_root or not dest.is_relative_to(resolved_root):
+                base_root = resolved_root
+                if len(rel_parts) >= 2 and rel_parts[0] in resolved_extras:
+                    base_root = resolved_extras[rel_parts[0]]
+                    rel_parts = rel_parts[1:]
+                dest = (base_root / Path(*rel_parts)).resolve()
+                if dest == base_root or not dest.is_relative_to(base_root):
                     raise ValueError(f"元数据目标路径越界：{zinfo.filename}")
                 if dest.exists() and not dest.is_file() and not dest.is_symlink():
                     raise ValueError(f"元数据目标不是文件：{zinfo.filename}")

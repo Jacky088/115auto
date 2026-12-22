@@ -176,6 +176,11 @@ html.dark .dirs-page .page-tip {
   border-radius: var(--r-md);
   border: 1px solid rgba(217, 119, 6, 0.2);
 }
+html.dark .dirs-page .schedule-risk-badge {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.35);
+}
 
 .dirs-page .config-form-item {
   display: flex;
@@ -212,158 +217,6 @@ html.dark .dirs-page .page-tip {
 /* 胶囊单选按钮由全局 Linear Segmented Control 统领 */
 .dirs-page .capsule-radio-group {
   margin-bottom: 2px;
-}
-
-/* 功能特性 2x2 开关卡片 */
-.dirs-page .feature-switches-grid {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 10px;
-  margin-top: 2px;
-}
-.dirs-page .feature-switch-pill {
-  min-width: 0; /* 网格项可收缩：长说明触发省略号而不是撑爆容器（移动端裁切根因） */
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  background: var(--el-bg-color, #ffffff);
-  border: 1px solid var(--el-border-color-lighter, #e4e7ed);
-  border-radius: 8px;
-  padding: 8px 12px;
-  transition: all 0.2s ease;
-}
-.dirs-page .feature-switch-pill.is-active {
-  border-color: rgba(37, 107, 245, 0.45);
-  background: rgba(37, 107, 245, 0.05);
-}
-.dirs-page .feature-switch-pill.is-disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-  background: var(--el-fill-color-lighter, #f5f7fa);
-}
-.dirs-page .feature-switch-pill .el-switch {
-  height: 26px;
-}
-.dirs-page .feature-switch-pill .el-switch__core {
-  height: 24px;
-  min-width: 44px;
-  border-radius: 12px;
-}
-.dirs-page .feature-switch-pill .el-switch__action {
-  width: 18px;
-  height: 18px;
-  top: 50%;
-  transform: translateY(-50%);
-  left: 2px;
-  margin: 0;
-}
-.dirs-page .feature-switch-pill .el-switch.is-checked .el-switch__action {
-  left: calc(100% - 20px);
-}
-.dirs-page .feature-meta {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-.dirs-page .feature-name {
-  font-size: var(--fs-caption);
-  font-weight: 600;
-  color: var(--el-text-color-primary);
-}
-.dirs-page .feature-hint {
-  font-size: var(--fs-caption);
-  color: var(--el-text-color-secondary, #909399);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* 固定时间点区域 */
-.dirs-page .fixed-times-layout {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.dirs-page .fixed-tags-scroll {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-.dirs-page .fixed-time-tag {
-  font-size: var(--fs-caption);
-  font-weight: 600;
-  padding: 2px 8px;
-  height: 26px;
-}
-.dirs-page .empty-tag-tip {
-  font-size: var(--fs-caption);
-  color: var(--el-text-color-secondary, #909399);
-}
-.dirs-page .time-select-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-/* 48 小时执行时间预测嵌入卡片 */
-.dirs-page .prediction-box {
-  background: var(--el-bg-color, #ffffff);
-  border: 1px dashed rgba(37, 107, 245, 0.28);
-  border-radius: 8px;
-  padding: 10px 12px;
-  margin-top: auto;
-}
-.dirs-page .prediction-header {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--fs-caption);
-  font-weight: 600;
-  color: var(--el-text-color-regular);
-  margin-bottom: 8px;
-}
-.dirs-page .prediction-tags {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-.dirs-page .prediction-chip {
-  font-size: var(--fs-caption);
-  font-weight: 500;
-}
-
-/* 排空 / 整理中状态条 */
-.dirs-page .drain-banner {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  background: rgba(230, 162, 60, 0.1);
-  border: 1px solid rgba(230, 162, 60, 0.3);
-  border-radius: var(--radius-sm, 6px);
-  padding: 10px 14px;
-  margin-bottom: 12px;
-  color: #b88230;
-  font-size: var(--fs-caption);
-  line-height: 1.5;
-}
-
-.dirs-page .organizing-banner {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  background: rgba(37, 107, 245, 0.08);
-  border: 1px solid rgba(37, 107, 245, 0.24);
-  border-radius: var(--radius-sm, 6px);
-  padding: 10px 14px;
-  margin-bottom: 12px;
-  color: var(--el-color-primary, #256bf5);
-  font-size: var(--fs-caption);
-  line-height: 1.5;
 }
 
 /* 规则列表独立工具栏：紧贴表格上方，消除割裂感 */
@@ -531,9 +384,6 @@ html.dark .dirs-page .page-tip {
   .dirs-page .header-actions .el-button {
     flex: 1;
   }
-  .dirs-page .feature-switches-grid {
-    grid-template-columns: 1fr;
-  }
   .dirs-page .config-form-item {
     flex-direction: column;
     align-items: flex-start;
@@ -550,85 +400,5 @@ html.dark .dirs-page .page-tip {
     width: 100%;
     text-align: center;
     padding: 7px 8px;
-  }
-}
-
-/* 长胶囊双选分段开关（Linear 工业分段轨道规范） */
-.dirs-page .capsule-toggle {
-  display: inline-flex;
-  align-items: center;
-  height: 30px;
-  border-radius: 8px;
-  border: 1px solid rgba(0, 0, 0, 0.08);
-  background: #f1f3f7;
-  padding: 2px;
-  gap: 2px;
-  box-sizing: border-box;
-  user-select: none;
-  cursor: pointer;
-  transition: all .18s ease;
-}
-html.dark .dirs-page .capsule-toggle {
-  border-color: rgba(255, 255, 255, 0.08);
-  background: #141722;
-}
-.dirs-page .capsule-toggle.is-disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-  pointer-events: none;
-}
-
-.dirs-page .capsule-seg {
-  flex: 1;
-  height: 100%;
-  border: none;
-  background: transparent;
-  font-family: inherit;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0 14px;
-  border-radius: 6px;
-  font-size: var(--fs-caption);
-  font-weight: 500;
-  color: var(--saas-text-sub, #64748b);
-  white-space: nowrap;
-  transition: all .18s cubic-bezier(0.4, 0, 0.2, 1);
-  cursor: pointer;
-}
-html.dark .dirs-page .capsule-seg {
-  color: #9da4b3;
-}
-
-/* 未选中时悬停 */
-.dirs-page .capsule-seg:not(.is-active):hover {
-  background: rgba(0, 0, 0, 0.05);
-  color: #0f172a;
-}
-html.dark .dirs-page .capsule-seg:not(.is-active):hover {
-  background: rgba(255, 255, 255, 0.06);
-  color: #f1f3f7;
-}
-
-/* 选中高亮（Linear 实心浮动分段） */
-.dirs-page .capsule-seg.is-active {
-  background: var(--el-color-primary, #256bf5);
-  color: #ffffff !important;
-  font-weight: 600;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
-}
-html.dark .dirs-page .capsule-seg.is-active {
-  background: var(--el-color-primary, #256bf5);
-  color: #ffffff !important;
-}
-
-/* 中间分隔符（Linear 独立分段模式无需竖线） */
-.dirs-page .capsule-divider {
-  display: none;
-}
-
-@media (max-width: 768px) {
-  .dirs-page .capsule-toggle {
-    width: 100%;
   }
 }

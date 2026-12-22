@@ -31,7 +31,7 @@
         </div>
         <div class="btn-row end">
           <el-button plain @click="cookieVisible = true">手动导入 Cookie</el-button>
-          <el-button plain @click="step = 1">跳过，稍后配置</el-button>
+          <el-button plain @click="skipQrStep">跳过，稍后配置</el-button>
           <el-button type="primary" @click="step = 1" :disabled="!qr.ok">下一步</el-button>
         </div>
       </div>
@@ -66,15 +66,15 @@
               重新登录 / 测试
             </el-button>
           </div>
-          <p v-if="!ub.connected" class="ub-warn">⚠️ 未完成 Userbot 登录时「下一步」不可点击</p>
+          <div v-if="!ub.connected" class="tip-box is-warn" style="margin-top: 10px">⚠️ 未完成 Userbot 登录时「下一步」不可点击</div>
         </div>
         <div class="btn-row end" style="margin-top: 16px">
           <el-button @click="step = 0">上一步</el-button>
           <el-button plain @click="step = 2">跳过，稍后配置</el-button>
-          <el-tooltip :disabled="tgMode === 'polling' || ub.connected" placement="top"
+          <el-tooltip :disabled="tgMode === 'polling' || ub.connected" placement="top" effect="dark"
                       content="Userbot 模式必须先完成 TG 账号登录">
             <span>
-              <el-button type="primary" :disabled="tgMode !== 'polling' && !ub.connected"
+              <el-button type="primary" :loading="savingMode" :disabled="tgMode !== 'polling' && !ub.connected"
                          @click="saveMode">下一步</el-button>
             </span>
           </el-tooltip>
@@ -95,16 +95,16 @@
             <el-radio :value="false">全盘转存</el-radio>
             <el-radio :value="true">仅订阅</el-radio>
           </el-radio-group>
-          <p class="ch-type-tip" style="margin: 8px 0 0">
+          <div class="tip-box" style="margin-top: 8px">
             全盘转存：转存全部资源；仅订阅：仅转存命中订阅关键词的内容（后续可在「账号管理」调整）。
-          </p>
-          <p v-if="wizardSubOnly === null" class="warn-text" style="font-size: var(--fs-caption); margin: 6px 0 0">
+          </div>
+          <div v-if="wizardSubOnly === null" class="tip-box is-warn" style="margin-top: 6px">
             ⚠️ 请先选择订阅模式
-          </p>
+          </div>
         </div>
         <!-- both 模式：逐行指定接入方式（默认网页轮询；私密频道请选 Userbot） -->
         <div v-if="tgMode === 'both' && channelLines.length" class="ch-type-box">
-          <p class="ch-type-tip">为每个频道选择接入方式（公开频道用网页轮询即可；私密频道必须选 Userbot）：</p>
+          <div class="tip-box" style="margin-bottom: 10px">为每个频道选择接入方式（公开频道用网页轮询即可；私密频道必须选 Userbot）：</div>
           <div v-for="ln in channelLines" :key="ln" class="ch-type-row">
             <span class="ch-type-name mono">@{{ ln }}</span>
             <el-radio-group v-model="chTypes[ln]" size="small">
@@ -168,7 +168,7 @@
 
     <!-- Userbot 登录弹窗：选择 Userbot 模式后必须登录 TG 账号，否则校验不通过 -->
     <el-dialog v-model="ubDialog" title="登录 Telegram Userbot" :width="'min(500px, calc(100vw - 36px))'" align-center
-               :close-on-click-modal="false">
+               destroy-on-close :close-on-click-modal="false">
       <UserbotLogin compact @update="onUbUpdate" />
       <template #footer>
         <el-button @click="ubDialog = false">{{ ub.connected ? '完成' : '稍后再说（下一步暂不可用）' }}</el-button>
@@ -192,6 +192,7 @@ const step = ref(0)
 const tgMode = ref('polling')
 const channelText = ref('')
 const adding = ref(false)
+const savingMode = ref(false)
 const wizardSubOnly = ref(null)  // 订阅模式必选（与 Bot /add 的 on|off 一致），null = 未选择
 
 // ---- 115 扫码 ----
@@ -199,8 +200,13 @@ const qr = reactive({ loading: false, svg: '', token: null, app: '', ok: false, 
 const cookieVisible = ref(false)
 let pollSeq = 0   // 轮询会话号：重新生成二维码/离开页面时 +1 使旧循环退出
 let pollErrCount = 0
+const MAX_POLL_ERRORS = 10
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const skipQrStep = () => {
+  pollSeq += 1
+  step.value = 1
+}
 
 // SVG → data URI（encodeURIComponent 兼容任意字符）：供 <img> 展示，替代 v-html 直插
 const qrSvgUrl = computed(() => qr.svg ? 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(qr.svg) : '')
@@ -209,6 +215,8 @@ const createQr = async () => {
   const my = ++pollSeq
   qr.loading = true
   qr.svg = ''
+  qr.token = null
+  qr.app = ''
   qr.ok = false
   qr.scanned = false
   qr.err = ''
@@ -221,9 +229,12 @@ const createQr = async () => {
     qr.app = data.app
     pollLoop(my)
   } catch (e) {
-    ElMessage.error(errMsg(e))
+    if (my !== pollSeq) return
+    const msg = errMsg(e)
+    qr.err = msg
+    ElMessage.error(msg)
   } finally {
-    qr.loading = false
+    if (my === pollSeq) qr.loading = false
   }
 }
 
@@ -236,6 +247,7 @@ const pollLoop = async (my) => {
       const { data } = await api.post('/api/account/115/qrcode/poll',
         { token: qr.token, app: qr.app }, { timeout: 45000 })
       if (my !== pollSeq) return
+      pollErrCount = 0
       if (data.status === 1) qr.scanned = true
       if (data.status === 2) {
         if (data.ok) {
@@ -250,13 +262,19 @@ const pollLoop = async (my) => {
       }
       if (data.status < 0) {
         qr.svg = ''
-        qr.err = '二维码已过期，请点击重新生成'
+        qr.err = data.error || '二维码已过期，请点击重新生成'
         return
       }
     } catch (e) {
       if (my !== pollSeq) return
-      if (++pollErrCount === 3) {
+      pollErrCount += 1
+      if (pollErrCount === 3) {
         ElMessage.warning('登录状态查询失败：' + errMsg(e) + '（将继续自动重试）')
+      }
+      if (pollErrCount >= MAX_POLL_ERRORS) {
+        qr.svg = ''
+        qr.err = '连续查询失败次数过多，已停止轮询，请点击重新生成二维码'
+        return
       }
       await sleep(3000)
       continue
@@ -282,9 +300,16 @@ const loadUbStatus = async () => {
 }
 // 选择 Userbot/两者时自动弹窗，强制录入 TG 账号资料
 watch(tgMode, (v) => {
-  if (v !== 'polling') loadUbStatus().then(() => { if (!ub.connected) ubDialog.value = true })
+  if (v !== 'polling') {
+    loadUbStatus().then(() => {
+      if (tgMode.value !== 'polling' && !ub.connected) ubDialog.value = true
+    })
+  }
 })
-watch(step, (v) => { if (v === 1) loadUbStatus() })
+watch(step, (v) => {
+  if (v !== 0) pollSeq += 1
+  if (v === 1) loadUbStatus()
+})
 const onUbUpdate = async () => {
   await loadUbStatus()
   if (ub.connected) ubDialog.value = false
@@ -316,10 +341,13 @@ const skipFinish = async () => {
 
 // ---- TG mode ----
 const saveMode = async () => {
+  if (savingMode.value) return
+  savingMode.value = true
   try {
     await api.put('/api/settings', { tg_mode: tgMode.value })
     step.value = 2
   } catch (e) { ElMessage.error(errMsg(e)) }
+  finally { savingMode.value = false }
 }
 
 // ---- channels ----
@@ -340,20 +368,18 @@ watch(channelLines, (names) => {
   }
 }, { immediate: true })
 const addChannels = async () => {
+  if (adding.value) return
   if (wizardSubOnly.value === null) { alertWarning({ title: '请选择订阅模式', message: '请先选择订阅模式（全盘转存 / 仅订阅）' }); return }
-  const rawLines = channelText.value.split('\n').map(l => l.trim()).filter(Boolean)
-  if (!rawLines.length) { alertWarning({ title: '请输入监控频道', message: '请至少输入一个监控频道' }); return }
+  const deduped = channelLines.value
+  if (!deduped.length) { alertWarning({ title: '请输入监控频道', message: '请至少输入一个监控频道' }); return }
   adding.value = true
   let ok = 0
   const fails = []
   try {
-    for (const line of rawLines) {
-      const m = line.match(/t\.me\/(?:s\/)?@?([0-9A-Za-z_]+)/)
-      const pureName = (m ? m[1] : line.replace(/^@/, '')).trim()
-      const name = pureName || line
+    for (const name of deduped) {
       // userbot 模式全部走 Userbot；both 模式按逐行选择（key 与 channelLines 保持一致）；polling 模式全部网页轮询
       const type = tgMode.value === 'userbot' ? 'userbot'
-        : tgMode.value === 'both' ? (chTypes[pureName] || 'polling') : 'polling'
+        : tgMode.value === 'both' ? (chTypes[name] || 'polling') : 'polling'
       try {
         await api.post('/api/channels', { name, type, sub_only: wizardSubOnly.value })
         ok++
@@ -441,7 +467,6 @@ const finish = async () => {
 }
 .ub-wizard-tip { margin: 0 0 10px; font-size: var(--fs-body); color: var(--saas-text-sub); }
 .ub-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: var(--fs-body); }
-.ub-warn { margin: 10px 0 0; font-size: var(--fs-caption); color: var(--el-color-warning-dark-2); font-weight: 600; }
 .ch-type-box {
   margin-top: 12px; border: 1px solid var(--saas-line);
   background: var(--subcard-bg);

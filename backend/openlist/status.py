@@ -51,7 +51,11 @@ def _save_status(new_state: dict[str, Any]) -> None:
 
     cfg = get_openlist_settings()
     cur_tag = "ok" if (new_state.get("reachable") and new_state.get("auth") == "ok") else "bad"
-    if cfg["enabled"] and cfg["notify"] and _last_notify_state and cur_tag != _last_notify_state:
+    should_notify = (
+        (_last_notify_state and cur_tag != _last_notify_state)
+        or (not _last_notify_state and cur_tag == "bad")
+    )
+    if cfg["enabled"] and cfg["notify"] and should_notify:
         try:
             from ..worker import jobs
             msg = (
@@ -95,7 +99,13 @@ def run_probe() -> dict[str, Any]:
         "accounts": [],
         "detail": "",
     }
-    cli = get_client()
+    try:
+        cli = get_client()
+    except (ValueError, OpenListError) as exc:
+        state["detail"] = f"OpenList 内部地址配置无效：{exc}"
+        logstream.warn("openlist", state["detail"])
+        _save_status(state)
+        return get_status()
 
     # 1. /ping 连通性
     try:
@@ -104,7 +114,7 @@ def run_probe() -> dict[str, Any]:
     except OpenListError as exc:
         state["latency_ms"] = int((time.monotonic() - t0) * 1000)
         state["detail"] = f"OpenList 不可达：{exc}"
-        logstream.warning(state["detail"])
+        logstream.warn("openlist", state["detail"])
         _save_status(state)
         return get_status()
 
@@ -129,14 +139,14 @@ def run_probe() -> dict[str, Any]:
         state["auth"] = "failed"
         state["latency_ms"] = int((time.monotonic() - t0) * 1000)
         state["detail"] = str(exc)
-        logstream.warning(f"OpenList 登录失败：{exc}")
+        logstream.warn("openlist", f"OpenList 登录失败：{exc}")
         _save_status(state)
         return get_status()
     except OpenListError as exc:
         state["auth"] = "failed"
         state["latency_ms"] = int((time.monotonic() - t0) * 1000)
         state["detail"] = str(exc)
-        logstream.warning(f"OpenList 探测异常：{exc}")
+        logstream.warn("openlist", f"OpenList 探测异常：{exc}")
         _save_status(state)
         return get_status()
 
@@ -149,7 +159,7 @@ def run_probe() -> dict[str, Any]:
             "work": work_cnt,
             "broken": max(0, len(storages) - work_cnt),
         }
-        accounts = db.list_accounts() or [{"id": 1}]
+        accounts = db.list_accounts(enabled_only=True) or [{"id": 1}]
         acc_results = []
         for acc in accounts:
             aid = int(acc["id"])
@@ -166,7 +176,7 @@ def run_probe() -> dict[str, Any]:
         if isinstance(exc, OpenListAuthError):
             state["auth"] = "failed"
         state["detail"] = str(exc)
-        logstream.warning(f"OpenList 存储探测失败：{exc}")
+        logstream.warn("openlist", f"OpenList 存储探测失败：{exc}")
 
     state["latency_ms"] = int((time.monotonic() - t0) * 1000)
     _save_status(state)
@@ -192,16 +202,29 @@ def probe_strm_internal(sample_url: str, account_id: int | None = None) -> dict[
             "detail": "缺少可测试的 .strm 链接，跳过内网探测",
         }
     from urllib.parse import unquote, urlparse
-    parsed = urlparse(sample_url)
-    path_part = unquote(parsed.path or "")
-    marker = path_part.find("/d/")
-    if marker >= 0:
-        # 兼容反向代理子路径：https://host/openlist/d/<mount>/<rel>
-        vpath = "/" + path_part[marker + 3:].lstrip("/")
-    elif path_part.rstrip("/").endswith("/d"):
-        vpath = "/"
+    from ..pan115 import manager as _pan_mgr
+    from .mapping import _extract_rel_path_from_strm_url
+
+    aid = _pan_mgr.resolve_account_id(account_id)
+    saved_mount = str(db.get_account_setting(aid, "media_strm_openlist_mount", "") or "").strip()
+    saved_fs = str(db.get_account_setting(aid, "media_openlist_fs_mount", "") or "").strip()
+    rel_from_mount = _extract_rel_path_from_strm_url(sample_url, saved_mount, saved_fs)
+    if rel_from_mount:
+        if saved_fs:
+            vpath = f"/{saved_fs.strip('/')}/{rel_from_mount.lstrip('/')}"
+        else:
+            vpath = "/" + rel_from_mount.lstrip("/")
     else:
-        vpath = path_part if path_part.startswith("/") else "/" + path_part
+        parsed = urlparse(sample_url)
+        path_part = unquote(parsed.path or "")
+        marker = path_part.find("/d/")
+        if marker >= 0:
+            # 兼容反向代理子路径：https://host/openlist/d/<mount>/<rel>
+            vpath = "/" + path_part[marker + 3:].lstrip("/")
+        elif path_part.rstrip("/").endswith("/d"):
+            vpath = "/"
+        else:
+            vpath = path_part if path_part.startswith("/") else "/" + path_part
 
     cli = get_client()
     try:
