@@ -31,7 +31,7 @@
         <el-button size="small" type="danger" plain @click="loadList">重试</el-button>
       </div>
 
-      <el-table :data="filteredBackups" size="small" stripe max-height="360" style="margin-top: 12px">
+      <el-table :data="filteredBackups" size="small" stripe max-height="360" style="margin-top: 12px" class="pc-only-table">
         <template #empty>
           <el-empty
             :image-size="60"
@@ -88,6 +88,27 @@
           </template>
         </el-table-column>
       </el-table>
+
+      <div class="mobile-card-list" style="margin-top: 12px; max-height: 360px; overflow-y: auto">
+        <el-empty v-if="!filteredBackups.length" :image-size="56" :description="loadError ? '备份列表读取失败' : '远端目录暂无符合筛选条件的 .zip 备份包'" />
+        <div v-for="row in filteredBackups" :key="rowKey(row)" class="m-card-item">
+          <div class="m-card-head">
+            <div class="m-card-title">{{ row.name }}</div>
+            <el-tag :type="row.kind === 'auto' ? 'success' : 'primary'" size="small" effect="plain">
+              {{ row.kind === 'auto' ? '定时备份' : '手动迁移' }}
+            </el-tag>
+          </div>
+          <div class="m-card-meta">
+            <span>{{ row.folder ? `${row.folder}/` : '根目录' }}</span>
+            <span>{{ fmtSize(row.size) }}</span>
+            <span>{{ row.mtime ? fmtTime(row.mtime) : '-' }}</span>
+          </div>
+          <div class="m-card-actions">
+            <el-button type="danger" plain size="small" :loading="restoringFile === rowKey(row)" :disabled="!!restoringFile || !!deletingFile" @click="restoreItem(row)">恢复</el-button>
+            <el-button type="danger" text size="small" :loading="deletingFile === rowKey(row)" :disabled="!!restoringFile || !!deletingFile" @click="deleteItem(row)">删除</el-button>
+          </div>
+        </div>
+      </div>
 
       <div class="tip-box is-warn" style="margin-top: 12px">
         恢复将整库覆盖当前运行库，自动迁移媒体元数据并保持系统停止；恢复前建议先在本地留存备份。

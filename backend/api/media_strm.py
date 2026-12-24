@@ -60,8 +60,9 @@ def _validate_rel_pan_path(raw: str, label: str) -> None:
         raise HTTPException(400, f"{label}不能包含 . 或 .. 路径段")
 
 
-def validate_and_normalize_strm_settings(data: dict, account_id: int | None = None) -> None:
-    """规范化并强校验 STRM / OpenList / Emby 联动参数。"""
+def validate_and_normalize_strm_settings(data: dict, account_id: int | None = None) -> list[str]:
+    """规范化并强校验 STRM / OpenList / Emby 联动参数，返回非阻断提醒列表。"""
+    warnings: list[str] = []
     aid = pan_mgr.resolve_account_id(account_id)
     if "media_strm_openlist_url" in data:
         data["media_strm_openlist_url"] = media_strm.normalize_openlist_url(data["media_strm_openlist_url"] or "")
@@ -87,16 +88,86 @@ def validate_and_normalize_strm_settings(data: dict, account_id: int | None = No
             data.pop("media_emby_api_key", None)
 
     eff_strm_on = bool(data.get("media_strm_enabled", db.get_account_setting(aid, "media_strm_enabled", False)))
+    stored_mode = db.get_account_setting(aid, "media_strm_mode", "")
+    eff_ol_url_pre = str(data.get("media_strm_openlist_url", db.get_account_setting(aid, "media_strm_openlist_url", "")) or "").strip()
+    eff_ol_mount_pre = str(data.get("media_strm_openlist_mount", db.get_account_setting(aid, "media_strm_openlist_mount", "")) or "").strip()
+    eff_gw_url_pre = str(data.get("media_strm_gateway_url", db.get_account_setting(aid, "media_strm_gateway_url", "")) or "").strip()
+    if "media_strm_mode" in data:
+        eff_mode = str(data["media_strm_mode"] or "").strip().lower()
+    elif stored_mode in ("gateway", "openlist"):
+        eff_mode = str(stored_mode)
+    elif (eff_ol_url_pre or eff_ol_mount_pre) and not eff_gw_url_pre:
+        eff_mode = "openlist"
+    else:
+        eff_mode = "gateway"
+    if eff_mode not in ("gateway", "openlist"):
+        raise HTTPException(400, "STRM 模式只能为 gateway 或 openlist")
+    if "media_strm_gateway_url" in data:
+        data["media_strm_gateway_url"] = media_strm.normalize_gateway_url(data["media_strm_gateway_url"] or "")
+    if "media_strm_cache_ttl_min" in data:
+        data["media_strm_cache_ttl_min"] = max(10, min(45, int(data["media_strm_cache_ttl_min"])))
+    if "media_strm_acl_selected_presets" in data:
+        from ..pan115 import direct_link_presets as _dlp
+        clean_pids: list[str] = []
+        seen_pids: set[str] = set()
+        for raw_pid in (data["media_strm_acl_selected_presets"] or [])[:100]:
+            pid = str(raw_pid or "").strip()
+            if pid in _dlp.VALID_PRESET_IDS and pid not in seen_pids:
+                seen_pids.add(pid)
+                clean_pids.append(pid)
+        data["media_strm_acl_selected_presets"] = clean_pids
+    if "media_strm_acl_rules" in data:
+        cleaned_rules: list[dict] = []
+        for item in (data["media_strm_acl_rules"] or [])[:200]:
+            if not isinstance(item, dict):
+                continue
+            pat = str(item.get("pattern") or "").strip()[:120]
+            if not pat:
+                continue
+            cleaned_rules.append({
+                "pattern": pat,
+                "note": str(item.get("note") or "").strip()[:80],
+                "enabled": bool(item.get("enabled", True)),
+            })
+        data["media_strm_acl_rules"] = cleaned_rules
+
+    eff_region = str(data.get("media_strm_deploy_region", db.get_setting("media_strm_deploy_region", "domestic")) or "domestic").strip().lower()
+    if eff_region not in ("domestic", "overseas"):
+        raise HTTPException(400, "部署网络环境只能为 domestic 或 overseas")
+    eff_channel = str(data.get("media_strm_link_channel", db.get_account_setting(aid, "media_strm_link_channel", "p115_cookie")) or "p115_cookie").strip().lower()
+    if eff_channel not in ("p115_cookie", "openlist", "p115_open"):
+        raise HTTPException(400, "无效的取链通道")
+    if eff_region == "overseas" and eff_mode == "gateway" and eff_channel == "p115_cookie":
+        # 切换全局海外隔离时不允许静默保留 Cookie 302 组合
+        raise HTTPException(400, "海外隔离模式下严禁使用「p115 Cookie 直取」作为 302 通道，请改为「OpenList 内网代取」")
+
+    eff_allow_lb = bool(data.get("media_strm_gateway_allow_loopback", db.get_account_setting(aid, "media_strm_gateway_allow_loopback", False)))
+    eff_gw_url = str(data.get("media_strm_gateway_url", db.get_account_setting(aid, "media_strm_gateway_url", "")) or "").strip()
+    if eff_mode == "gateway" and (eff_strm_on or eff_gw_url):
+        if not _valid_http_url(eff_gw_url):
+            raise HTTPException(400, "内置 302 网关外部访问地址须为以 http:// 或 https:// 开头的有效 URL")
+        if not eff_allow_lb and media_strm._is_loopback_host(eff_gw_url):
+            raise HTTPException(400, "网关地址不能填写 127.0.0.1 或 localhost（如仅同机 Docker 内网 Emby 拉取请开启「允许本机回环」）")
+        _validate_safe_http_url(eff_gw_url, "内置 302 网关地址", allow_loopback=eff_allow_lb)
+    if eff_mode == "gateway" and eff_strm_on and eff_region == "overseas" and eff_channel == "openlist":
+        from .. import openlist as ol
+        ol_cfg = ol.get_openlist_settings()
+        if not ol_cfg.get("enabled") or not ol.read_admin_password():
+            raise HTTPException(400, "海外隔离模式下开启内置 302 前，请先启用 OpenList 服务并配置管理员凭据")
+        eff_fs_mount = str(data.get("media_openlist_fs_mount", db.get_account_setting(aid, "media_openlist_fs_mount", "")) or "").strip()
+        if not eff_fs_mount:
+            raise HTTPException(400, "海外隔离模式下开启内置 302 前，必须先绑定当前工作区的 OpenList 存储挂载映射")
+
     eff_ol_url = str(data.get("media_strm_openlist_url", db.get_account_setting(aid, "media_strm_openlist_url", "")) or "").strip()
     eff_ol_mount = str(data.get("media_strm_openlist_mount", db.get_account_setting(aid, "media_strm_openlist_mount", "")) or "").strip()
-    if eff_strm_on or eff_ol_url:
+    if (eff_mode == "openlist" and eff_strm_on) or eff_ol_url:
         if not _valid_http_url(eff_ol_url):
             raise HTTPException(400, "OpenList 公网地址须为以 http:// 或 https:// 开头的有效 URL")
         if media_strm._is_loopback_host(eff_ol_url):
             raise HTTPException(400, "OpenList 地址不能填写 127.0.0.1 或 localhost，否则手机/电视播放器 302 后无法访问")
         _validate_safe_http_url(eff_ol_url, "OpenList 地址", allow_loopback=False)
-    if eff_strm_on and not eff_ol_mount:
-        raise HTTPException(400, "开启本地 .strm 生成时，必须填写 OpenList 挂载路径前缀（如 /d/115媒体库）")
+    if eff_mode == "openlist" and eff_strm_on and not eff_ol_mount:
+        raise HTTPException(400, "开启 OpenList 兼容模式 .strm 生成时，必须填写 OpenList 挂载路径前缀（如 /d/115媒体库）")
 
     eff_emby_refresh = bool(data.get("media_emby_auto_refresh", db.get_account_setting(aid, "media_emby_auto_refresh", False)))
     eff_emby_url = str(data.get("media_emby_url", db.get_account_setting(aid, "media_emby_url", "")) or "").strip()
@@ -107,6 +178,16 @@ def validate_and_normalize_strm_settings(data: dict, account_id: int | None = No
         _validate_safe_http_url(eff_emby_url, "Emby 服务地址", allow_loopback=True)
         if not eff_emby_key:
             raise HTTPException(400, "Emby API Key 为必填项，请先填写并保存 Emby API Key")
+    if eff_region == "overseas":
+        for other in db.list_accounts(enabled_only=True):
+            o_aid = int(other["id"])
+            if o_aid == aid:
+                continue
+            o_mode = str(db.get_account_setting(o_aid, "media_strm_mode", "gateway") or "gateway").strip().lower()
+            o_ch = str(db.get_account_setting(o_aid, "media_strm_link_channel", "p115_cookie") or "p115_cookie").strip().lower()
+            if o_mode == "gateway" and o_ch == "p115_cookie":
+                warnings.append(f"工作区「{other.get('name') or o_aid}」仍为 Cookie 通道；海外隔离运行时已强制阻断，请前往该工作区改用 OpenList 内网代取")
+    return warnings
 
 
 def validate_media_schedule_settings(data: dict, account_id: int | None = None) -> None:
@@ -185,10 +266,9 @@ async def rebuild_strm_files():
     settings = await asyncio.to_thread(media_worker.get_media_settings, account_id=aid)
     if not bool(settings.get("media_strm_enabled")):
         raise HTTPException(400, "「STRM 生成」功能总开关已关闭，请先在「策略与设置」中开启")
-    base = media_strm.normalize_openlist_url(settings.get("media_strm_openlist_url") or "")
-    mount = media_strm.normalize_mount_prefix(settings.get("media_strm_openlist_mount") or "")
-    if not base or not mount:
-        raise HTTPException(400, "请先在「策略与设置」配置并保存 OpenList 公网地址与挂载路径前缀")
+    blocked = media_strm.check_strm_prerequisites(settings)
+    if blocked:
+        raise HTTPException(400, blocked)
     if transfer_gate.is_exclusive_busy(account_id=aid):
         mode_label = transfer_gate.get_active_mode_label(account_id=aid)
         raise HTTPException(409, f"当前有互斥任务（{mode_label}）正在排队或执行中，请等待结束后再执行 STRM 生成")
@@ -228,7 +308,6 @@ def list_strm_logs(action: str = "", search: str = "", page: int = 1, page_size:
 
 @router.delete("/strm/logs")
 def clear_strm_logs():
-    from fastapi import HTTPException
     from backend.core import transfer_gate
     from backend.pan115 import manager as _pan_mgr
     aid = _pan_mgr.resolve_account_id(None)
@@ -236,6 +315,15 @@ def clear_strm_logs():
         raise HTTPException(409, "当前正在执行 STRM 生成任务，请等待完成后再清空日志")
     db.execute("DELETE FROM media_strm_logs WHERE account_id=?", (aid,))
     return {"ok": True}
+
+
+@router.get("/strm/audit")
+async def audit_local_strm():
+    """纯本地抽样检测当前工作区 `.strm` 一致性（0 网络请求、0 115 请求）。"""
+    from backend.worker.media_worker import strm_audit
+    aid = pan_mgr.resolve_account_id(None)
+    settings = await asyncio.to_thread(media_worker.get_media_settings, account_id=aid)
+    return await asyncio.to_thread(strm_audit.audit_local_strm_files, settings)
 
 
 @router.get("/strm/latest-report")
@@ -341,7 +429,6 @@ def list_organize_records_paged(
     elif st_val == "undone":
         where.append("undone=1")
     elif st_val:
-        from fastapi import HTTPException
         raise HTTPException(400, f"无效的状态筛选值: {st_val}")
     if undone in ("0", "1") and st_val not in ("done", "undone"):
         where.append("undone=?")
@@ -457,9 +544,22 @@ async def check_strm_pipeline(body: dict | None = None):
             settings["media_emby_api_key"] = ""
             settings["_emby_url_changed_no_key"] = True
         for k in (
+            "media_strm_deploy_region",
+            "media_strm_mode",
+            "media_strm_gateway_url",
+            "media_strm_gateway_allow_loopback",
+            "media_strm_link_channel",
             "media_strm_openlist_url",
             "media_strm_openlist_mount",
             "media_strm_pan_root",
+            "media_openlist_fs_mount",
+            "media_strm_acl_mode",
+            "media_strm_acl_block_empty_ua",
+            "media_strm_acl_preset_downloaders",
+            "media_strm_acl_preset_browsers",
+            "media_strm_acl_preset_probes",
+            "media_strm_acl_selected_presets",
+            "media_strm_acl_rules",
             "media_emby_url",
             "media_emby_api_key",
         ):
@@ -467,6 +567,9 @@ async def check_strm_pipeline(body: dict | None = None):
                 if k in body and body[k] is not None:
                     settings[k] = str(body[k] or "").strip()
                     override_strm = True
+            elif k in ("media_strm_gateway_allow_loopback", "media_strm_acl_block_empty_ua", "media_strm_acl_preset_downloaders", "media_strm_acl_preset_browsers", "media_strm_acl_preset_probes", "media_strm_acl_selected_presets", "media_strm_acl_rules"):
+                if k in body and body[k] is not None:
+                    settings[k] = body[k]
             elif k in body and str(body[k] or "").strip():
                 settings[k] = body[k]
                 if k in ("media_strm_openlist_url", "media_strm_openlist_mount"):

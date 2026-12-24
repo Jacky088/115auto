@@ -43,7 +43,7 @@
       ⚠️ 类型字段推断已关闭：消息中的「类型: …」字段不再参与分类，下方映射仅保留配置不生效。
     </p>
 
-    <el-table :data="rows" size="small" empty-text="暂无映射（将使用内置默认映射）">
+    <el-table :data="rows" size="small" class="pc-only-table" empty-text="暂无映射（将使用内置默认映射）">
       <el-table-column label="顺序" width="64">
         <template #default="{ $index }">{{ $index + 1 }}</template>
       </el-table-column>
@@ -69,6 +69,23 @@
         </template>
       </el-table-column>
     </el-table>
+    <div class="mobile-card-list">
+      <el-empty v-if="!rows.length" :image-size="56" description="暂无映射（将使用内置默认映射）" />
+      <div v-for="(row, $index) in rows" :key="$index" class="m-card-item">
+        <div class="m-card-head">
+          <el-tag size="small" effect="plain">#{{ $index + 1 }}</el-tag>
+          <el-select v-model="row.category" filterable allow-create default-first-option placeholder="选择或输入分类" style="flex: 1; min-width: 0">
+            <el-option v-for="c in categories" :key="c" :label="c" :value="c" />
+          </el-select>
+        </div>
+        <el-input v-model="row.wordsText" placeholder="类型词（逗号分隔）：如 动画, 动漫" />
+        <div class="m-card-actions">
+          <el-button text size="small" :disabled="$index === 0" @click="moveRow($index, -1)">上移</el-button>
+          <el-button text size="small" :disabled="$index === rows.length - 1" @click="moveRow($index, 1)">下移</el-button>
+          <el-button type="danger" text size="small" @click="removeRow($index)">删除</el-button>
+        </div>
+      </div>
+    </div>
 
     <div class="btn-row end" style="margin-top: 14px">
       <span v-if="dirty" style="font-size: var(--fs-caption); color: var(--el-color-warning)">修改需点击「保存映射」后生效</span>

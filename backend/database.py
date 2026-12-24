@@ -141,6 +141,17 @@ def init():
         _handle_corrupt_db(e)
 
 
+def close_conn() -> None:
+    """持锁安全关闭全局 SQLite 连接（供测试 teardown 与停机清理使用，避免并发 access violation）。"""
+    global _conn
+    with _lock:
+        if _conn is not None:
+            try:
+                _conn.close()
+            finally:
+                _conn = None
+
+
 # ---- 基础 ----
 def execute(sql, params=()) -> int:
     with _lock:

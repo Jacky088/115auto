@@ -60,19 +60,19 @@
     </div>
 
     <template v-if="tmdbKey">
-      <div class="tmdb-cats">
+      <ScrollStrip ref="catStripRef" class="tmdb-cats-strip">
         <span
           v-for="c in CATS"
           :key="c.key"
           class="cat-chip"
           :class="{ active: mode === 'browse' && activeCat === c.key }"
-          @click="switchCat(c.key)"
+          @click="switchCat(c.key); catStripRef?.centerSelector?.('.cat-chip.active', true)"
         >{{ c.label }}</span>
         <span v-if="mode === 'search'" class="cat-chip active search-chip">
           搜索「{{ searchTerm }}」
           <el-icon class="clear-search" @click="exitSearch"><Close /></el-icon>
         </span>
-      </div>
+      </ScrollStrip>
 
       <div class="tmdb-filter-bar">
         <div v-if="showKindFilter" class="seg-group" role="group" aria-label="类型筛选">
@@ -162,7 +162,23 @@
               <span v-if="it.date" class="tmdb-date">📺 {{ it.date }}</span>
               <span v-if="it.rating" class="tmdb-rating">⭐ {{ it.rating }}</span>
             </div>
-            <div v-if="it.overview" class="tmdb-overview">{{ it.overview }}</div>
+            <div
+              v-if="it.overview"
+              class="tmdb-overview"
+              :class="{ 'is-expanded': isOverviewExpanded(it) }"
+              :title="isOverviewExpanded(it) ? '点击收起简介' : '点击展开完整简介'"
+              @click="toggleOverview(it)"
+            >
+              {{ it.overview }}
+            </div>
+            <button
+              v-if="it.overview && it.overview.length > 48"
+              type="button"
+              class="tmdb-overview-toggle"
+              @click="toggleOverview(it)"
+            >
+              {{ isOverviewExpanded(it) ? '收起简介' : '展开全文' }}
+            </button>
             <div class="tmdb-actions">
               <template v-if="matchedSub(it)">
                 <el-button size="small" type="success" plain @click="$emit('edit-sub', matchedSub(it))">
@@ -204,6 +220,7 @@ import { ElMessage } from 'element-plus'
 import { Close, InfoFilled, RefreshRight, Search } from '@element-plus/icons-vue'
 import { api, errMsg, saveOk } from '../../api'
 import { alertWarning } from '../../composables/confirmDialog'
+import ScrollStrip from '../ScrollStrip.vue'
 
 const props = defineProps({
   tmdbKey: { type: String, default: '' },
@@ -448,6 +465,14 @@ onBeforeUnmount(() => {
 })
 
 const posterRetries = reactive({})
+const catStripRef = ref(null)
+const expandedOverviews = reactive({})
+const overviewKey = (it) => `${it.kind}:${it.id}`
+const isOverviewExpanded = (it) => !!expandedOverviews[overviewKey(it)]
+const toggleOverview = (it) => {
+  const k = overviewKey(it)
+  expandedOverviews[k] = !expandedOverviews[k]
+}
 const retryPoster = (path) => { if (path) posterRetries[path] = Date.now() }
 const posterUrl = (path) => {
   if (!path) return ''
@@ -478,7 +503,7 @@ watch(
 </script>
 
 <style scoped>
-.tmdb-section { margin-bottom: 4px; min-width: 0; }
+.tmdb-section { margin-bottom: 4px; min-width: 0; max-width: 100%; overflow: hidden; }
 .tmdb-title {
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   font-weight: 700; font-size: var(--fs-body); color: var(--saas-text-main);
@@ -489,12 +514,7 @@ watch(
 .title-search { width: 320px; max-width: 100%; }
 .tmdb-search-btn { flex: none; }
 .tmdb-key-input { width: 360px; max-width: 100%; }
-.tmdb-cats {
-  display: flex; align-items: center; gap: 8px; flex-wrap: nowrap;
-  overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch;
-  margin-bottom: 10px; padding-bottom: 2px;
-}
-.tmdb-cats::-webkit-scrollbar { display: none; }
+.tmdb-cats-strip { margin-bottom: 10px; }
 .tmdb-filter-bar {
   display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap;
   padding: 8px 12px; margin-bottom: 12px;
@@ -521,10 +541,28 @@ watch(
 .tmdb-empty { color: var(--text-muted); font-size: var(--fs-body); padding: 12px 0 4px; }
 .tmdb-empty-tip { margin-top: 8px; }
 .tmdb-more { text-align: center; margin-top: 14px; }
-.tmdb-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: 12px; margin-top: 12px; }
+.tmdb-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
+  gap: 12px;
+  margin-top: 12px;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
 .tmdb-card {
-  display: flex; gap: 12px; padding: 12px; border-radius: var(--r-md);
-  background: var(--saas-card, #fff); border: 1px solid var(--saas-line); transition: all .2s ease;
+  display: flex;
+  gap: 12px;
+  padding: 12px;
+  border-radius: var(--r-md);
+  background: var(--saas-card, #fff);
+  border: 1px solid var(--saas-line);
+  transition: all .2s ease;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
 }
 .tmdb-card:hover { border-color: var(--el-color-primary-light-3); box-shadow: 0 4px 14px rgba(0, 0, 0, 0.08); transform: translateY(-2px); }
 .tmdb-poster { flex: none; }
@@ -541,8 +579,16 @@ watch(
 .tmdb-orig { font-size: var(--fs-caption); color: var(--text-muted); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tmdb-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 6px; font-size: var(--fs-caption); color: var(--saas-text-sub, #666); }
 .tmdb-overview {
-  font-size: var(--fs-caption); color: var(--text-muted); line-height: 1.6; margin-top: 6px;
+  font-size: var(--fs-caption); color: var(--text-muted); line-height: 1.55; margin-top: 6px;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  word-break: break-word; overflow-wrap: anywhere; cursor: pointer;
+}
+.tmdb-overview.is-expanded {
+  display: block; -webkit-line-clamp: unset; overflow: visible;
+}
+.tmdb-overview-toggle {
+  align-self: flex-start; border: 0; background: none; padding: 2px 0; margin-top: 2px;
+  font-size: 11.5px; color: var(--el-color-primary, #256bf5); cursor: pointer; line-height: 1.3;
 }
 .tmdb-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: auto; padding-top: 8px; }
 
@@ -551,6 +597,9 @@ watch(
   .tmdb-search-row .title-search { flex: 1 1 0%; min-width: 0; width: auto; }
   .tmdb-key-input { width: auto; }
   .filter-bar-right { margin-left: 0; width: 100%; justify-content: space-between; }
-  .tmdb-grid { grid-template-columns: 1fr; }
+  .tmdb-grid { grid-template-columns: minmax(0, 1fr); }
+  .tmdb-card { padding: 10px; gap: 10px; }
+  .poster-img, .poster-err, .poster-none { width: 82px; height: 123px; }
+  .tmdb-overview:not(.is-expanded) { -webkit-line-clamp: 3; }
 }
 </style>

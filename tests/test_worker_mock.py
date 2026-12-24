@@ -1543,7 +1543,6 @@ check("提取码在链接前 → 识别", bool(r) and r[0]["receive_code"] == "a
 r = extractor.extract("https://115.com/s/pwpre02?password=cd34")
 check("密码内嵌 → 识别", bool(r) and r[0]["receive_code"] == "cd34", str(r))
 
-print(f"\n{'='*40}\n结果: {len(PASS)} 通过, {len(FAIL)} 失败, {len(SKIP)} 跳过（外网不可达）")
 # 用户在 E08 点向前补全；E06/E07 此前已转存成功（消息已处理过、网盘有文件）
 time.sleep(0.01)
 for mid, code, ep in ((606, "ep006", 6), (607, "ep007", 7)):

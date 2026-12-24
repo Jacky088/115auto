@@ -134,9 +134,7 @@ def test_legacy_single_account_db_migrates_losslessly(tmp_path: Path):
                        (aid2, "ch_a", 101, "hi", 2.0))
             assert len(db.query("SELECT * FROM routes WHERE category='电影'")) == 2
         finally:
-            if getattr(db, "_conn", None) is not None:
-                db._conn.close()
-                db._conn = None
+            db.close_conn()
 
 
 def test_pan115_runtime_risk_and_cookie_isolated_per_account(tmp_path: Path):

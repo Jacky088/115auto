@@ -18,7 +18,7 @@
       <el-button :loading="loading" @click="load">刷新</el-button>
     </div>
 
-    <el-table :data="rows" size="small" v-loading="loading" stripe style="width: 100%" empty-text="暂无目录整理记录">
+    <el-table :data="rows" size="small" v-loading="loading" stripe style="width: 100%" class="pc-only-table" empty-text="暂无目录整理记录">
       <el-table-column label="时间" width="150">
         <template #default="{ row }">{{ fmtTime(row.created_at) }}</template>
       </el-table-column>
@@ -52,6 +52,33 @@
         </template>
       </el-table-column>
     </el-table>
+
+    <div class="mobile-card-list" v-loading="loading">
+      <el-empty v-if="!loading && !rows.length" :image-size="56" description="暂无目录整理记录" />
+      <div v-for="row in rows" :key="row.id" class="m-card-item">
+        <div class="m-card-head">
+          <div class="m-card-title">{{ row.dest_name || row.orig_name }}</div>
+          <el-tag v-if="row.undone" type="info" size="small">已撤销</el-tag>
+          <el-tag v-else-if="row.status === 'skipped'" type="warning" size="small">未整理</el-tag>
+          <el-tag v-else-if="row.status === 'failed'" type="danger" size="small">失败</el-tag>
+          <el-tag v-else type="success" size="small">已整理</el-tag>
+        </div>
+        <div class="m-card-meta"><span>{{ fmtTime(row.created_at) }}</span></div>
+        <div class="m-card-sub">源：{{ row.orig_path }}/{{ row.orig_name }}</div>
+        <div v-if="row.dest_path" class="m-card-sub">目标：{{ row.dest_path }}/{{ row.dest_name || row.orig_name }}</div>
+        <div v-if="row.note || row.undo_note" class="m-card-sub">{{ row.note || row.undo_note }}</div>
+        <div v-if="(!row.undone && (!row.status || row.status === 'done')) || row.status === 'failed'" class="m-card-actions">
+          <el-button
+            v-if="!row.undone && (!row.status || row.status === 'done')"
+            text type="danger" size="small"
+            :loading="undoingId === row.id"
+            :disabled="undoingId > 0 && undoingId !== row.id"
+            @click="undoOne(row)"
+          >撤销</el-button>
+          <el-button v-else-if="row.status === 'failed'" text type="primary" size="small" @click="$router.push('/media?tab=organize')">前往重扫</el-button>
+        </div>
+      </div>
+    </div>
 
     <el-pagination
       v-if="total > 0"

@@ -57,7 +57,7 @@
         </span>
       </div>
 
-      <el-table :data="filteredRules" size="small">
+      <el-table :data="filteredRules" size="small" class="pc-only-table">
         <el-table-column label="优先级" width="126">
           <template #default="{ row }">
             <el-input-number
@@ -137,6 +137,45 @@
           </el-empty>
         </template>
       </el-table>
+
+      <div class="mobile-card-list">
+        <el-empty v-if="!filteredRules.length" :image-size="56" description="暂无匹配的规则">
+          <el-button v-if="catFilter || ruleSearch" size="small" @click="catFilter = ''; ruleSearch = ''">清空筛选</el-button>
+          <el-button v-else type="primary" size="small" @click="addRule()">添加第一条规则</el-button>
+        </el-empty>
+        <div v-for="row in filteredRules" :key="row._key" class="m-card-item">
+          <div class="m-card-head">
+            <div style="display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0">
+              <span class="m-card-meta" style="flex: none">优先级</span>
+              <el-input-number v-model="row.priority" :min="1" :max="9999" :step="1" :step-strictly="true" :precision="0" style="width: 112px" />
+            </div>
+            <el-switch v-model="row.enabled" :active-value="1" :inactive-value="0" />
+          </div>
+          <div v-if="priorityWarn(row)" class="regex-err">{{ priorityWarn(row) }}</div>
+          <el-input v-model="row.pattern" class="mono" placeholder="正则表达式" @blur="checkPattern(row)" />
+          <div v-if="patternErrors[row._key]" class="regex-err">{{ patternErrors[row._key] }}</div>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px">
+            <el-select v-model="row.scope" style="width: 100%">
+              <el-option label="整条消息" value="full" />
+              <el-option label="仅标题行" value="headline" />
+            </el-select>
+            <el-select v-model="row.category" filterable allow-create style="width: 100%">
+              <el-option v-for="r in routes" :key="r.category" :label="r.category" :value="r.category" />
+            </el-select>
+          </div>
+          <div v-if="categoryWarn(row)" class="regex-err">{{ categoryWarn(row) }}</div>
+          <el-select v-model="row.channels" multiple filterable allow-create default-first-option collapse-tags collapse-tags-tooltip placeholder="限定频道（留空=全部）" style="width: 100%">
+            <el-option v-for="c in channelOptions" :key="c" :label="c" :value="c" />
+          </el-select>
+          <div v-if="channelWarn(row)" class="regex-err">{{ channelWarn(row) }}</div>
+          <el-input v-model="row.note" maxlength="120" placeholder="可选中文说明" />
+          <div class="m-card-actions">
+            <el-button text size="small" :disabled="Boolean(catFilter || ruleSearch) || isFirst(row)" @click="moveRule(row, -1)">上移</el-button>
+            <el-button text size="small" :disabled="Boolean(catFilter || ruleSearch) || isLast(row)" @click="moveRule(row, 1)">下移</el-button>
+            <el-button type="danger" text size="small" @click="removeRule(row)">删除</el-button>
+          </div>
+        </div>
+      </div>
 
       <div class="btn-row end" style="margin-top: 14px">
         <span v-if="dirtyRules" class="tip-text">修改需点击「保存规则」后生效</span>

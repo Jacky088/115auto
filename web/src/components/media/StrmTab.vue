@@ -2,7 +2,6 @@
   <div class="media-pipeline">
     <!-- 节点 1：STRM 环境概览 -->
     <div class="pipe-node">
-      <div class="pipe-dot">1</div>
       <div class="pipe-box">
         <div class="pipe-head has-body">
           <div class="pipe-title">STRM 环境概览</div>
@@ -16,8 +15,38 @@
           <el-button type="primary" plain size="small" @click="switchTab('settings')">前往开启 →</el-button>
         </div>
         <div v-else-if="!status.strm_configured" class="tip-box is-warn mb12" style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap">
-          <span>⚠️ 尚未完善 OpenList 公网地址或挂载路径前缀，请先在「策略与设置 → STRM 直链与 Emby 联动」保存配置。</span>
-          <el-button type="primary" plain size="small" @click="switchTab('settings')">去配置 OpenList →</el-button>
+          <span>⚠️ 尚未完善内置 302 网关地址或 OpenList 兼容路径配置，请先在「策略与设置 → STRM 直链与内置 302 播放网关」保存配置。</span>
+          <el-button type="primary" plain size="small" @click="switchTab('settings')">去配置 STRM →</el-button>
+        </div>
+
+        <div
+          v-if="status.strm_rebuild_needed || (auditReport && !auditReport.ok)"
+          class="tip-box is-warn mb12 strm-warn-banner"
+        >
+          <div class="strm-warn-body">
+            <div v-if="status.strm_rebuild_needed">
+              ⚠️ <strong>待重建 .strm：</strong>{{ status.strm_rebuild_needed.label || '播放模式或地址已变更' }}。历史 .strm 不会自动改写，可能新旧混存。
+            </div>
+            <div v-if="auditReport && !auditReport.ok">
+              🔍 <strong>本地一致性检测发现异常：</strong>{{ auditReport.summary }}
+              <div v-if="auditReport.samples && auditReport.samples.length" class="strm-audit-samples">
+                样例：{{ auditReport.samples.slice(0, 3).map((s) => `${s.file}（${s.issue}）`).join('；') }}
+              </div>
+            </div>
+          </div>
+          <div class="strm-warn-ops">
+            <el-button size="small" plain :loading="auditLoading" @click="loadAudit">重新检测</el-button>
+            <el-button
+              v-if="!strmBtnDisabled"
+              type="warning"
+              plain
+              size="small"
+              :loading="startingStrm || status.gate?.strm_running"
+              @click="runStrm"
+            >
+              立即重建统一
+            </el-button>
+          </div>
         </div>
 
         <div class="strm-summary-grid">
@@ -28,7 +57,7 @@
             </el-tag>
           </div>
           <div class="strm-stat-box">
-            <span class="strm-stat-label">OpenList 链路配置</span>
+            <span class="strm-stat-label">播放链路配置</span>
             <el-tag :type="status.strm_configured ? 'success' : 'warning'" size="small" effect="plain">
               {{ status.strm_configured ? '已就绪' : '待配置' }}
             </el-tag>
@@ -47,7 +76,6 @@
 
     <!-- 节点 2：执行控制 -->
     <div class="pipe-node">
-      <div class="pipe-dot">2</div>
       <div class="pipe-box">
         <div class="pipe-head">
           <div class="pipe-title">执行控制</div>
@@ -94,7 +122,6 @@
 
     <!-- 节点 3：最近一轮 STRM 战报 -->
     <div class="pipe-node">
-      <div class="pipe-dot">3</div>
       <div class="pipe-box pipe-ledger">
         <div class="pipe-head has-body">
           <div class="pipe-title">最近一轮 STRM 战报</div>
@@ -118,6 +145,16 @@
               <el-tag v-if="(latestReport.files_unchanged || 0) > 0" type="info" effect="plain" size="small">
                 无需变更 {{ latestReport.files_unchanged }} 个
               </el-tag>
+              <el-tooltip
+                v-if="(latestReport.skipped_no_pick_code || 0) > 0"
+                content="这些文件在 115 原目录或本地索引中未能补齐有效 pick_code（可能已被删除、移出或单目录超 2000 项），详见系统日志"
+                placement="top"
+                effect="dark"
+              >
+                <el-tag type="warning" effect="light" size="small">
+                  缺 pick_code 跳过 {{ latestReport.skipped_no_pick_code }} 个
+                </el-tag>
+              </el-tooltip>
               <el-tag v-if="latestReport.tasks_ok > 0" type="primary" effect="light" size="small">涉及 {{ latestReport.tasks_ok }} 部作品</el-tag>
               <el-tag :type="embyTagType" effect="plain" size="small">{{ embyLabel }}</el-tag>
             </div>
@@ -127,7 +164,7 @@
             <div v-for="(w, i) in latestReport.warnings" :key="i">{{ w }}</div>
           </div>
 
-          <el-table v-if="latestReport.groups && latestReport.groups.length" :data="latestReport.groups" size="small" stripe>
+          <el-table v-if="latestReport.groups && latestReport.groups.length" :data="latestReport.groups" size="small" stripe class="pc-only-table">
             <el-table-column label="作品 / 剧集" min-width="200" show-overflow-tooltip>
               <template #default="{ row }">
                 <span>{{ row.media_type === 'tv' ? '📺' : '🎬' }} {{ row.title }}</span>
@@ -140,6 +177,18 @@
             </el-table-column>
             <el-table-column prop="meta_dir" label="本地元数据目录" min-width="220" show-overflow-tooltip />
           </el-table>
+          <div v-if="latestReport.groups && latestReport.groups.length" class="mobile-card-list">
+            <div v-for="(row, idx) in latestReport.groups" :key="row.meta_dir || idx" class="m-card-item">
+              <div class="m-card-head">
+                <div class="m-card-title">{{ row.media_type === 'tv' ? '📺' : '🎬' }} {{ row.title }}<span v-if="row.year" class="step-meta"> ({{ row.year }})</span></div>
+                <el-tag size="small" effect="plain">{{ row.count }} 个 .strm</el-tag>
+              </div>
+              <div class="m-card-meta">
+                <el-tag v-if="row.tmdb_id" size="small" effect="plain">TMDB {{ row.tmdb_id }}</el-tag>
+              </div>
+              <div class="m-card-sub">目录：{{ row.meta_dir }}</div>
+            </div>
+          </div>
           <div v-else class="empty-box">
             本轮未写入新的 .strm 文件（可能无可生成任务或已达标）。
           </div>
@@ -148,7 +197,7 @@
           </div>
         </template>
         <div v-else class="empty-box">
-          暂无 STRM 战报。配置 OpenList 并点击上方「立即生成 / 重建 STRM」后，此处将展示最近一轮生成战报与 Emby 联动状态。
+          暂无 STRM 战报。完成「策略与设置」中的播放网关或 OpenList 配置并点击上方「立即生成 / 重建 STRM」后，此处将展示最近一轮生成战报与 Emby 联动状态。
         </div>
       </div>
     </div>
@@ -173,6 +222,8 @@ const {
 
 const startingStrm = ref(false)
 const reportLoading = ref(false)
+const auditLoading = ref(false)
+const auditReport = ref(null)
 const latestReport = ref({ empty: true })
 const logsLoaded = ref(false)
 
@@ -199,7 +250,7 @@ const strmBtnDisabled = computed(() =>
 const strmBtnTip = computed(() => {
   if (!status.value.running) return '顶栏系统处于停止状态，请先启动系统'
   if (!strmEnabled.value) return '「STRM 生成」总开关已关闭，请先在「策略与设置」中开启'
-  if (!status.value.strm_configured) return '请先在「策略与设置」配置并保存 OpenList 公网地址与挂载路径'
+  if (!status.value.strm_configured) return '请先在「策略与设置」完善当前播放模式的地址/挂载配置并保存'
   if (isBusy.value) return '已有互斥任务运行中，请等待结束'
   return ''
 })
@@ -213,9 +264,22 @@ const strmPhaseLabel = computed(() => {
 })
 
 let logSeq = 0
+async function loadAudit() {
+  auditLoading.value = true
+  try {
+    const { data } = await api.get('/api/media/strm/audit')
+    auditReport.value = data || null
+  } catch {
+    // 纯本地自检失败不阻塞主视图
+  } finally {
+    auditLoading.value = false
+  }
+}
+
 async function loadLogs() {
   const seq = ++logSeq
   reportLoading.value = true
+  loadAudit()
   try {
     const { data } = await api.get('/api/media/strm/latest-report')
     if (seq === logSeq) {
@@ -232,7 +296,7 @@ async function loadLogs() {
 async function runStrm() {
   if (!await confirmAction({
     title: '确认执行 STRM 生成 / 重建？',
-    message: '将按当前已保存的 OpenList 地址与挂载路径，排队为所有已刮削完成任务生成或更新本地 .strm 文件（不联网查 TMDB，不动 115 文件）。',
+    message: '将按当前已保存的播放模式（内置 302 网关 / OpenList 兼容）生成或更新本地 .strm 文件；若为历史任务首次切换至内置 302 网关或补同步外挂字幕，将按父目录批量查询 115 以补齐文件索引（可随时安全中断，不修改 115 文件）。',
     confirmText: '确认执行',
   })) return
   startingStrm.value = true
@@ -276,5 +340,31 @@ defineExpose({
 .strm-stat-val {
   font-size: 13px;
   font-weight: 600;
+}
+.strm-warn-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.strm-warn-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 1 240px;
+  min-width: 0;
+}
+.strm-warn-ops {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.strm-audit-samples {
+  font-size: 11.5px;
+  opacity: 0.9;
+  margin-top: 2px;
+  word-break: break-all;
 }
 </style>

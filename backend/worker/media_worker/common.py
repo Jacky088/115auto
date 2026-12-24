@@ -69,15 +69,31 @@ def is_system_running() -> bool:
 _ACCOUNT_MEDIA_KEYS = frozenset({
     "media_strm_enabled",
     "media_strm_auto_on_scrape",
+    "media_strm_mode",
+    "media_strm_gateway_url",
+    "media_strm_gateway_allow_loopback",
+    "media_strm_link_channel",
+    "media_strm_cache_ttl_min",
+    "media_strm_cookie_app",
+    "media_strm_sync_subtitles",
     "media_strm_openlist_url",
     "media_strm_openlist_mount",
     "media_strm_pan_root",
+    "media_strm_acl_mode",
+    "media_strm_acl_block_empty_ua",
+    "media_strm_acl_preset_downloaders",
+    "media_strm_acl_preset_browsers",
+    "media_strm_acl_preset_probes",
+    "media_strm_acl_selected_presets",
+    "media_strm_acl_rules",
     "media_openlist_storage_id",
     "media_openlist_fs_mount",
     "media_local_meta_dir",
     "media_emby_url",
     "media_emby_api_key",
     "media_emby_auto_refresh",
+    "media_strm_emby_local_prefix",
+    "media_strm_emby_container_prefix",
 })
 
 
@@ -150,14 +166,31 @@ def get_media_settings(account_id: int | None = None) -> dict:
         "media_scrape_download_poster",
         "media_strm_enabled",
         "media_strm_auto_on_scrape",
+        "media_strm_deploy_region",
+        "media_strm_mode",
+        "media_strm_gateway_url",
+        "media_strm_gateway_allow_loopback",
+        "media_strm_link_channel",
+        "media_strm_cache_ttl_min",
+        "media_strm_cookie_app",
+        "media_strm_sync_subtitles",
         "media_strm_openlist_url",
         "media_strm_openlist_mount",
         "media_strm_pan_root",
+        "media_strm_acl_mode",
+        "media_strm_acl_block_empty_ua",
+        "media_strm_acl_preset_downloaders",
+        "media_strm_acl_preset_browsers",
+        "media_strm_acl_preset_probes",
+        "media_strm_acl_selected_presets",
+        "media_strm_acl_rules",
         "media_openlist_storage_id",
         "media_openlist_fs_mount",
         "media_emby_url",
         "media_emby_api_key",
         "media_emby_auto_refresh",
+        "media_strm_emby_local_prefix",
+        "media_strm_emby_container_prefix",
         "media_scrape_tg_confirm",
         "media_scrape_wait_seconds",
         "media_local_meta_dir",
@@ -172,6 +205,16 @@ def get_media_settings(account_id: int | None = None) -> dict:
         "wash_archive_dir",
     )
     out = _batch_read_settings(aid, keys)
+    # 兼容未显式保存 media_strm_mode 的老账户/旧调用：仅有 OpenList 配置而无网关地址时回落 openlist
+    if db.query(
+        "SELECT 1 FROM account_settings WHERE account_id=? AND key='media_strm_mode'",
+        (aid,),
+        one=True,
+    ) is None:
+        has_ol = bool(str(out.get("media_strm_openlist_url") or "").strip()) and bool(str(out.get("media_strm_openlist_mount") or "").strip())
+        has_gw = bool(str(out.get("media_strm_gateway_url") or "").strip())
+        if has_ol and not has_gw:
+            out["media_strm_mode"] = "openlist"
     # 多账户默认本地元数据/STRM 目录隔离：1 号账户沿用原 MEDIA_META_DIR，其余账户自动隔离到 acc_{id}
     if aid > 1 and not str(out.get("media_local_meta_dir") or "").strip():
         out["media_local_meta_dir"] = str((Path(config.MEDIA_META_DIR) / f"acc_{aid}").resolve())

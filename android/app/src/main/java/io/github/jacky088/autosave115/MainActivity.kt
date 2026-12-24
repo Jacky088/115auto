@@ -4,17 +4,20 @@ import android.annotation.SuppressLint
 import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
 import android.net.Uri
+import android.net.http.SslError
 import android.os.Build
 import android.os.Bundle
-import android.os.Environment
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
+import android.webkit.SslErrorHandler
+import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -37,6 +40,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import java.io.ByteArrayInputStream
 import java.net.URL
+import java.net.URLEncoder
 import java.util.Locale
 
 /**
@@ -61,8 +65,12 @@ class MainActivity : ComponentActivity() {
     private var swipeRefreshLayout: SwipeRefreshLayout? = null
     @Volatile
     private var serverUrl: String? = null
+    @Volatile
+    private var lastFailedUrl: String? = null
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var lastTopInsetPx: Int = 0
+    private var lastBackPressedMs: Long = 0L
+    private var pendingShareQuery: String? = null
 
     private val prefs by lazy { getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
 
@@ -93,20 +101,65 @@ class MainActivity : ComponentActivity() {
             window.isNavigationBarContrastEnforced = false
         }
 
-        // 3. 初始浅色模式下设置状态栏深色文字/图标，确保时间电量清晰可见
+        // 3. 按系统深浅色模式设置状态栏/导航栏图标对比度，消除深色模式首屏闪白
+        val isNight = isSystemDarkMode()
         val insetsController = WindowCompat.getInsetsController(window, window.decorView)
-        insetsController.isAppearanceLightStatusBars = true
-        insetsController.isAppearanceLightNavigationBars = true
+        insetsController.isAppearanceLightStatusBars = !isNight
+        insetsController.isAppearanceLightNavigationBars = !isNight
 
+        pendingShareQuery = extractShareQuery(intent)
         val saved = prefs.getString(KEY_URL, null)
         if (saved.isNullOrEmpty()) showSetup() else loadPanel(saved)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 val wv = webView
-                if (wv != null && wv.canGoBack()) wv.goBack() else finish()
+                if (wv != null && wv.canGoBack()) {
+                    wv.goBack()
+                    return
+                }
+                val now = System.currentTimeMillis()
+                if (now - lastBackPressedMs < 2000L) {
+                    finish()
+                } else {
+                    lastBackPressedMs = now
+                    Toast.makeText(this@MainActivity, "再按一次退出应用", Toast.LENGTH_SHORT).show()
+                }
             }
         })
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val query = extractShareQuery(intent) ?: return
+        val base = serverUrl ?: prefs.getString(KEY_URL, null)
+        if (base.isNullOrEmpty()) {
+            pendingShareQuery = query
+            Toast.makeText(this, "请先连接服务器，连接后将自动打开手动转存", Toast.LENGTH_SHORT).show()
+        } else {
+            val targetUrl = "$base/#/transfers?$query"
+            val wv = webView
+            if (wv != null) wv.loadUrl(targetUrl) else {
+                pendingShareQuery = query
+                loadPanel(base)
+            }
+        }
+    }
+
+    private fun isSystemDarkMode(): Boolean =
+        (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+
+    private fun extractShareQuery(intent: Intent?): String? {
+        if (intent?.action != Intent.ACTION_SEND) return null
+        if (intent.type?.startsWith("text/") != true) return null
+        val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
+        val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim().orEmpty()
+        if (text.isEmpty() && subject.isEmpty()) return null
+        val parts = mutableListOf<String>()
+        if (subject.isNotEmpty()) parts.add("share_title=${URLEncoder.encode(subject, "UTF-8")}")
+        if (text.isNotEmpty()) parts.add("share_text=${URLEncoder.encode(text, "UTF-8")}")
+        return parts.joinToString("&")
     }
 
     override fun onPause() {
@@ -129,10 +182,12 @@ class MainActivity : ComponentActivity() {
             } catch (_: Exception) { }
         }
         webView = null
-        try {
-            CookieManager.getInstance().removeAllCookies(null)
-            CookieManager.getInstance().flush()
-        } catch (_: Exception) { }
+        val previousUrl = prefs.getString(KEY_URL, null)
+        val isNight = isSystemDarkMode()
+        val bgColor = if (isNight) Color.parseColor("#0d1324") else Color.WHITE
+        val titleColor = if (isNight) Color.parseColor("#f1f5f9") else Color.parseColor("#1e2a44")
+        val subColor = if (isNight) Color.parseColor("#94a3b8") else Color.parseColor("#6b7a99")
+        val inputBg = if (isNight) Color.parseColor("#162038") else Color.parseColor("#f5f7fc")
         val density = resources.displayMetrics.density
         fun dp(v: Int) = (v * density).toInt()
 
@@ -140,19 +195,23 @@ class MainActivity : ComponentActivity() {
             text = getString(R.string.app_name)
             textSize = 24f
             gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#1e2a44"))
+            setTextColor(titleColor)
         }
         val subtitle = TextView(this).apply {
             text = "输入你部署的面板地址\n推荐 HTTPS，如 https://pan.example.com"
             textSize = 14f
             gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#6b7a99"))
+            setTextColor(subColor)
             setPadding(0, dp(8), 0, dp(20))
         }
         val input = EditText(this).apply {
             hint = "https://pan.example.com"
             inputType = InputType.TYPE_TEXT_VARIATION_URI
             setText(prefs.getString(KEY_LAST_INPUT, ""))
+            setTextColor(titleColor)
+            setHintTextColor(subColor)
+            setBackgroundColor(inputBg)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
             setSingleLine()
         }
         val error = TextView(this).apply {
@@ -165,7 +224,7 @@ class MainActivity : ComponentActivity() {
             text = "地址即浏览器访问面板的网址；登录态将保存在本应用内"
             textSize = 13f
             gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#6b7a99"))
+            setTextColor(subColor)
             setPadding(0, dp(16), 0, 0)
         }
         val connect = Button(this).apply {
@@ -182,6 +241,15 @@ class MainActivity : ComponentActivity() {
                     return@setOnClickListener
                 }
                 error.visibility = View.GONE
+                // 仅当确认切换为不同 origin 的新地址时才清理旧站点 Cookie，避免误点「更换地址」丢失登录态
+                val prevOrigin = previousUrl?.let { originOf(Uri.parse(it)) }
+                val newOrigin = originOf(Uri.parse(url))
+                if (prevOrigin != null && newOrigin != prevOrigin) {
+                    try {
+                        CookieManager.getInstance().removeAllCookies(null)
+                        CookieManager.getInstance().flush()
+                    } catch (_: Exception) { }
+                }
                 prefs.edit().putString(KEY_URL, url).putString(KEY_LAST_INPUT, raw).apply()
                 loadPanel(url)
             }
@@ -204,10 +272,10 @@ class MainActivity : ComponentActivity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setPadding(dp(28), dp(24), dp(28), dp(24))
-            setBackgroundColor(Color.WHITE)
+            setBackgroundColor(bgColor)
         }
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
-            val sysBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val sysBars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
             v.setPadding(dp(28), sysBars.top + dp(24), dp(28), sysBars.bottom + dp(24))
             insets
         }
@@ -232,8 +300,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun String.rstrip(c: Char): String = if (endsWith(c)) dropLast(1) else this
-
     // ---------- 面板加载 ----------
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -252,22 +318,6 @@ class MainActivity : ComponentActivity() {
             webChromeClient = PanelChrome()
             setDownloadListener { link, agent, disposition, mime, _ ->
                 download(link, agent, disposition, mime)
-            }
-        }
-        // 挂载深浅色模式通信桥梁，随网页主题切换状态栏字体颜色；仅同源面板可调用
-        class AndroidBridge {
-            @android.webkit.JavascriptInterface
-            fun setDarkMode(isDark: Boolean) {
-                runOnUiThread {
-                    val current = webView?.url ?: return@runOnUiThread
-                    val base = serverUrl ?: return@runOnUiThread
-                    val currentOrigin = originOf(Uri.parse(current)) ?: return@runOnUiThread
-                    val baseOrigin = originOf(Uri.parse(base)) ?: return@runOnUiThread
-                    if (currentOrigin != baseOrigin) return@runOnUiThread
-                    val controller = WindowCompat.getInsetsController(window, window.decorView)
-                    controller.isAppearanceLightStatusBars = !isDark
-                    controller.isAppearanceLightNavigationBars = !isDark
-                }
             }
         }
         wv.addJavascriptInterface(AndroidBridge(), "AndroidBridge")
@@ -297,7 +347,7 @@ class MainActivity : ComponentActivity() {
             ))
         }
 
-        // 实时捕获状态栏 + 摄像头挖孔物理高度，保证真机避让精准
+        // 实时捕获状态栏 + 摄像头挖孔物理高度 + 软键盘 IME 底部高度，保证 Edge-to-Edge 下键盘不遮挡输入框
         ViewCompat.setOnApplyWindowInsetsListener(swipe) { v, insets ->
             val topBars = insets.getInsets(
                 WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout()
@@ -306,13 +356,37 @@ class MainActivity : ComponentActivity() {
                 lastTopInsetPx = topBars.top
                 applyStatusBarSpacing(wv, swipe, topBars.top)
             }
+            val imeInsets = insets.getInsets(WindowInsetsCompat.Type.ime())
+            val navInsets = insets.getInsets(WindowInsetsCompat.Type.navigationBars())
+            val bottomPad = maxOf(imeInsets.bottom, navInsets.bottom)
+            v.setPadding(0, 0, 0, bottomPad)
             insets
         }
 
         webView = wv
         swipeRefreshLayout = swipe
         setContentView(swipe)
-        wv.loadUrl(url)
+        val initialShare = pendingShareQuery
+        pendingShareQuery = null
+        val entryUrl = if (!initialShare.isNullOrEmpty()) "$url/#/transfers?$initialShare" else url
+        wv.loadUrl(entryUrl)
+    }
+
+    // 独立嵌套类，便于 proguard-rules.pro 精准保留防 R8 混淆
+    private inner class AndroidBridge {
+        @android.webkit.JavascriptInterface
+        fun setDarkMode(isDark: Boolean) {
+            runOnUiThread {
+                val current = webView?.url ?: return@runOnUiThread
+                val base = serverUrl ?: return@runOnUiThread
+                val currentOrigin = originOf(Uri.parse(current)) ?: return@runOnUiThread
+                val baseOrigin = originOf(Uri.parse(base)) ?: return@runOnUiThread
+                if (currentOrigin != baseOrigin) return@runOnUiThread
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                controller.isAppearanceLightStatusBars = !isDark
+                controller.isAppearanceLightNavigationBars = !isDark
+            }
+        }
     }
 
     private data class WebOrigin(val scheme: String, val host: String, val port: Int)
@@ -376,8 +450,9 @@ class MainActivity : ComponentActivity() {
                 CookieManager.getInstance().getCookie(link)?.let { addRequestHeader("Cookie", it) }
                 setMimeType(mime)
                 setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                if (disposition.contains("attachment")) {
-                    setTitle(URLUtilGuess(link))
+                val guessedName = URLUtil.guessFileName(link, disposition, mime)
+                if (guessedName.isNotBlank()) {
+                    setTitle(guessedName)
                 }
             }
             (getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(req)
@@ -386,9 +461,6 @@ class MainActivity : ComponentActivity() {
             Toast.makeText(this, "下载失败: ${e.message ?: "未知错误"}", Toast.LENGTH_SHORT).show()
         }
     }
-
-    private fun URLUtilGuess(link: String): String =
-        link.substringAfterLast('/').ifEmpty { "download" }
 
     // ---------- WebView 客户端 ----------
 
@@ -413,8 +485,19 @@ class MainActivity : ComponentActivity() {
             when (target.scheme?.lowercase(Locale.ROOT)) {
                 "autosave115" -> {
                     when (target.host) {
-                        "retry" -> webView?.reload()
-                        "setup" -> prefs.edit().remove(KEY_URL).apply().also { showSetup() }
+                        "retry" -> {
+                            val retryTarget = lastFailedUrl ?: serverUrl
+                            lastFailedUrl = null
+                            if (!retryTarget.isNullOrBlank()) {
+                                webView?.loadUrl(retryTarget)
+                            } else {
+                                webView?.reload()
+                            }
+                        }
+                        "setup" -> {
+                            lastFailedUrl = null
+                            prefs.edit().remove(KEY_URL).apply().also { showSetup() }
+                        }
                     }
                     return true
                 }
@@ -433,9 +516,10 @@ class MainActivity : ComponentActivity() {
             val uri = request.url
             val scheme = uri.scheme?.lowercase(Locale.ROOT)
             if (scheme != "http" && scheme != "ws") return null
-            // 为兼容局域网 HTTP 部署，仅放行已配置面板同源的明文请求；
-            // 页面内其他来源的 HTTP 资源一律阻断，HTTPS 页面也禁止降级混合内容
-            return if (isSameOrigin(uri)) null else blockedResponse()
+            // originOf 仅解析 http/https；对 ws:// 按等价 http:// 校验 host 与端口，
+            // 既放行局域网 HTTP 部署的同源实时日志 WS，又阻止 HTTPS 页面降级走明文 ws://
+            val checkUri = if (scheme == "ws") uri.buildUpon().scheme("http").build() else uri
+            return if (isSameOrigin(checkUri)) null else blockedResponse()
         }
 
         override fun onReceivedError(
@@ -445,7 +529,27 @@ class MainActivity : ComponentActivity() {
         ) {
             if (!request.isForMainFrame) return
             swipeRefreshLayout?.isRefreshing = false
-            showNetError(request.url.toString(), error.description?.toString() ?: "连接失败")
+            val failed = request.url.toString()
+            if (isSameOrigin(request.url)) {
+                lastFailedUrl = failed
+            }
+            showNetError(failed, error.description?.toString() ?: "连接失败")
+        }
+
+        override fun onReceivedSslError(
+            view: WebView,
+            handler: SslErrorHandler,
+            error: SslError
+        ) {
+            // 严禁静默 handler.proceed() 绕过证书校验；取消加载并给出清晰说明页
+            handler.cancel()
+            swipeRefreshLayout?.isRefreshing = false
+            val failed = error.url ?: serverUrl.orEmpty()
+            showNetError(
+                failed,
+                "HTTPS 证书不受信任（代码 ${error.primaryError}）。请检查服务器证书是否有效、未过期，或改用受信任证书 / 局域网 HTTP。",
+                title = "SSL 证书校验失败"
+            )
         }
 
         override fun onPageFinished(view: WebView?, url: String?) {
@@ -464,22 +568,29 @@ class MainActivity : ComponentActivity() {
 
     }
 
-    private fun showNetError(failedUrl: String, reason: String) {
+    private fun showNetError(failedUrl: String, reason: String, title: String = "无法连接服务器") {
+        val escTitle = title.replace("&", "&amp;").replace("<", "&lt;")
         val esc = reason.replace("&", "&amp;").replace("<", "&lt;")
+        val isNight = isSystemDarkMode()
+        val bg = if (isNight) "#0d1324" else "#f2f5fd"
+        val fg = if (isNight) "#f1f5f9" else "#1e2a44"
+        val muted = if (isNight) "#94a3b8" else "#6b7a99"
+        val setupBg = if (isNight) "#1e2a44" else "#e8ecfd"
+        val setupFg = if (isNight) "#a5b4fc" else "#3d54e8"
         val html = """
             <html><head><meta name="viewport" content="width=device-width, initial-scale=1">
             <style>
-              body { font-family: sans-serif; background:#f2f5fd; color:#1e2a44;
+              body { font-family: sans-serif; background:$bg; color:$fg;
                      display:flex; flex-direction:column; justify-content:center;
                      align-items:center; height:92vh; margin:0; padding:0 24px; text-align:center; }
               h3 { margin:0 0 8px; }
-              p { color:#6b7a99; font-size:13px; word-break:break-all; }
+              p { color:$muted; font-size:13px; word-break:break-all; line-height:1.5; }
               a { display:inline-block; margin:10px 6px 0; padding:10px 22px; border-radius:10px;
                   text-decoration:none; font-size:14px; }
               .retry { background:#4f6bff; color:#fff; }
-              .setup { background:#e8ecfd; color:#3d54e8; }
+              .setup { background:$setupBg; color:$setupFg; }
             </style></head><body>
-            <h3>无法连接服务器</h3>
+            <h3>$escTitle</h3>
             <p>$esc</p>
             <p><a class="retry" href="$DEEP_RETRY">重新连接</a>
                <a class="setup" href="$DEEP_SETUP">更换地址</a></p>

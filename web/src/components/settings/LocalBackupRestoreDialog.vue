@@ -15,7 +15,7 @@
         <el-button size="small" :loading="loading" @click="loadList">刷新列表</el-button>
       </div>
 
-      <el-table :data="backups" size="small" stripe max-height="360" style="margin-top: 12px">
+      <el-table :data="backups" size="small" stripe max-height="360" style="margin-top: 12px" class="pc-only-table">
         <template #empty>
           <el-empty :image-size="60" description="暂无本地定时备份（勾选「本地存储」并在定时触发后生成）" />
         </template>
@@ -61,6 +61,24 @@
           </template>
         </el-table-column>
       </el-table>
+
+      <div class="mobile-card-list" style="margin-top: 12px; max-height: 360px; overflow-y: auto">
+        <el-empty v-if="!backups.length" :image-size="56" description="暂无本地定时备份" />
+        <div v-for="row in backups" :key="row.name" class="m-card-item">
+          <div class="m-card-head">
+            <div class="m-card-title">{{ row.name }}</div>
+          </div>
+          <div class="m-card-meta">
+            <span>{{ fmtSize(row.size) }}</span>
+            <span>{{ row.mtime_str || (row.mtime ? fmtTime(row.mtime) : '-') }}</span>
+          </div>
+          <div class="m-card-actions">
+            <el-button type="danger" plain size="small" :loading="restoringFile === row.name" :disabled="!!restoringFile || !!deletingFile" @click="restoreItem(row)">恢复</el-button>
+            <el-button type="primary" text size="small" @click="downloadItem(row)">下载</el-button>
+            <el-button type="danger" text size="small" :loading="deletingFile === row.name" :disabled="!!restoringFile || !!deletingFile" @click="deleteItem(row)">删除</el-button>
+          </div>
+        </div>
+      </div>
 
       <div class="tip-box is-warn" style="margin-top: 12px">
         提示：恢复将覆盖当前全部业务数据（本机登录密码、各类密钥凭据及 115/TG 登录态保留不变；恢复后系统将回到停止状态，需在顶栏手动点开始运行）。

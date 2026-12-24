@@ -179,7 +179,11 @@ html.dark .settings-page .tip-box--warn {
 }
 
 .settings-page .settings-search-input {
-  width: 270px;
+  width: 280px;
+}
+
+.settings-page .settings-search-input .el-input__wrapper {
+  min-height: var(--ctl-h-btn, 32px);
 }
 
 @media (max-width: 768px) {
@@ -198,6 +202,9 @@ html.dark .settings-page .tip-box--warn {
   }
   .settings-page .settings-search-input {
     width: 100%;
+  }
+  .settings-page .settings-search-input .el-input__wrapper {
+    min-height: var(--ctl-h-lg, 36px);
   }
   .settings-page .pc-only-tip {
     display: none;
@@ -269,27 +276,60 @@ html.dark .settings-page .tip-box--warn {
   }
 }
 
-/* 搜索结果项样式 */
+/* 搜索结果项样式（popper 挂载于 body，不加页面根类前缀） */
+.settings-search-popper {
+  max-width: min(440px, calc(100vw - 24px));
+}
+
+.settings-search-popper .el-autocomplete-suggestion__list li {
+  line-height: 1.4;
+  padding: 7px 12px;
+}
+
 .settings-search-popper .search-item {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   width: 100%;
-  padding: 4px 0;
+}
+
+.settings-search-popper .search-item-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
 }
 
 .settings-search-popper .search-label {
   font-size: 13px;
+  font-weight: 500;
   color: var(--saas-text-main);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.settings-search-popper .search-desc {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-search-popper .search-hl {
+  background: rgba(37, 107, 245, 0.16);
+  color: var(--el-color-primary);
+  border-radius: 3px;
+  padding: 0 2px;
+  font-weight: 600;
+}
+
 .settings-search-popper .search-tab-tag {
   flex-shrink: 0;
-  font-size: 11.5px;
+  font-size: 11px;
 }
 
 /* 搜索直达微光高亮动画 */

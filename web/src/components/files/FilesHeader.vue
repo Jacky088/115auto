@@ -14,18 +14,6 @@
           </el-button>
         </el-tooltip>
 
-        <el-tooltip content="返回上一级" placement="top" effect="dark">
-          <el-button
-            text
-            class="nav-btn"
-            aria-label="返回上一级"
-            :disabled="isSearching || path.length <= 1"
-            @click="$emit('go-parent')"
-          >
-            <el-icon :size="16"><Back /></el-icon>
-          </el-button>
-        </el-tooltip>
-
         <template v-if="!isSearching">
           <template v-for="entry in visibleCrumbs" :key="entry.key">
             <span class="crumb-sep">/</span>
@@ -136,7 +124,6 @@ import { alertWarning } from '../../composables/confirmDialog'
 import { useAccountStore } from '../../composables/accountStore'
 import { copyText } from './clipboardUtils'
 import {
-  Back,
   CopyDocument,
   FolderOpened,
   Search,
@@ -171,10 +158,10 @@ const emit = defineEmits([
 
 const searchInput = ref('')
 const crumbsExpanded = ref(false)
-const isNarrow = ref(typeof window !== 'undefined' && window.innerWidth <= 768)
+const isNarrow = ref(typeof window !== 'undefined' && window.innerWidth <= 1024)
 
 const onResize = () => {
-  isNarrow.value = window.innerWidth <= 768
+  isNarrow.value = window.innerWidth <= 1024
 }
 
 onMounted(() => {

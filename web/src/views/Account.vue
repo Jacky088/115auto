@@ -113,28 +113,39 @@
 
       <div class="mobile-card-list">
         <el-empty v-if="!channels.length" :image-size="60" description="还没有监控频道，点击右上角「添加频道」开始添加" />
-        <div v-for="row in channels" :key="row.id" class="mobile-card">
-          <div class="mobile-card-head">
-            <span class="mono">@{{ row.name }}</span>
+        <div v-for="row in channels" :key="row.id" class="m-card-item ch-m-card">
+          <div class="m-card-head ch-m-head">
+            <span class="mono ch-m-name">@{{ row.name }}</span>
             <span :class="row.fail_count > 0 ? 'health-bad' : 'health-ok'">
               {{ row.fail_count > 0 ? `连续失败 ${row.fail_count} 轮` : '抓取正常' }}
             </span>
           </div>
-          <div class="mobile-card-meta">
+          <div class="m-card-meta ch-m-meta">
             <span>消息：{{ row.msg_count }}</span>
             <span>最近：{{ row.last_fetch_at ? fmtTime(row.last_fetch_at) : '-' }}</span>
           </div>
-          <div class="mobile-card-meta">
-            <el-select :model-value="row.type" size="small" style="width: 148px"
-                       :disabled="!row.enabled || isChBusy(row.id)"
-                       @change="(v) => changeType(row, v)">
+          <div class="ch-m-controls">
+            <el-select
+              :model-value="row.type"
+              class="ch-m-select"
+              :disabled="!row.enabled || isChBusy(row.id)"
+              @change="(v) => changeType(row, v)"
+            >
               <el-option label="网页轮询" value="polling" />
               <el-option :label="ubConnected ? 'Userbot' : 'Userbot（未连接）'" value="userbot" :disabled="!ubConnected" />
             </el-select>
-            <el-switch :model-value="!!row.enabled" size="small" active-text="启用" :disabled="isChBusy(row.id)" @change="(v) => toggle(row, v)" />
-            <el-switch :model-value="!!row.sub_only" size="small" active-text="仅订阅" :disabled="!row.enabled || isChBusy(row.id)" @change="(v) => toggleSubOnly(row, v)" />
+            <div class="ch-m-switches">
+              <label class="ch-m-switch-item">
+                <span>启用</span>
+                <el-switch :model-value="!!row.enabled" size="small" :loading="isChBusy(row.id)" :disabled="isChBusy(row.id)" @change="(v) => toggle(row, v)" />
+              </label>
+              <label class="ch-m-switch-item">
+                <span>仅订阅</span>
+                <el-switch :model-value="!!row.sub_only" size="small" :loading="isChBusy(row.id)" :disabled="!row.enabled || isChBusy(row.id)" @change="(v) => toggleSubOnly(row, v)" />
+              </label>
+            </div>
           </div>
-          <div class="mobile-card-actions">
+          <div class="m-card-actions ch-m-actions">
             <el-button size="small" type="primary" text @click="preview(row)">预览</el-button>
             <el-button size="small" type="warning" text :disabled="isChBusy(row.id)" @click="reset(row)">重置进度</el-button>
             <el-button size="small" type="danger" text :disabled="isChBusy(row.id)" @click="del(row)">删除</el-button>
@@ -464,6 +475,35 @@ onUnmounted(() => {
 .msg-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
 .msg-head-right { display: flex; align-items: center; gap: 10px; }
 .msg-body { overflow-wrap: anywhere; word-break: break-word; }
-.health-ok { color: #16a34a; font-size: var(--fs-caption); font-weight: 600; }
-.health-bad { color: #dc2626; font-size: var(--fs-caption); font-weight: 600; }
+.health-ok { color: #16a34a; font-size: var(--fs-caption); font-weight: 600; flex: none; }
+.health-bad { color: #dc2626; font-size: var(--fs-caption); font-weight: 600; flex: none; }
+.ch-m-card { gap: 8px; }
+.ch-m-head { align-items: center; gap: 10px; }
+.ch-m-name {
+  font-weight: 600;
+  color: var(--saas-text-main);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+}
+.ch-m-meta { gap: 6px 14px; }
+.ch-m-controls { display: flex; flex-direction: column; gap: 8px; }
+.ch-m-select { width: 100%; }
+.ch-m-switches {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  flex-wrap: wrap;
+}
+.ch-m-switch-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-caption);
+  color: var(--saas-text-sub);
+  user-select: none;
+}
+.ch-m-actions > .el-button + .el-button { margin-left: 0; }
 </style>

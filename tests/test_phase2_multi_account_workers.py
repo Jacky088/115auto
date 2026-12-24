@@ -71,9 +71,7 @@ def test_pipeline_and_rules_isolated_per_account(tmp_path: Path):
             assert r1_ok["queued"] == 1
             assert r1_ok["duplicates"] == 0
         finally:
-            if getattr(db, "_conn", None) is not None:
-                db._conn.close()
-                db._conn = None
+            db.close_conn()
 
 
 def test_queue_worker_skips_cooling_account_and_picks_healthy_account(tmp_path: Path):
@@ -111,9 +109,7 @@ def test_queue_worker_skips_cooling_account_and_picks_healthy_account(tmp_path: 
             pan_mgr.reset_all_runtimes()
             pan_mgr._runtimes.clear()
             transfer_gate.reset_for_tests()
-            if getattr(db, "_conn", None) is not None:
-                db._conn.close()
-                db._conn = None
+            db.close_conn()
 
 
 def test_strm_openlist_settings_and_logs_isolated_per_account(tmp_path: Path):
@@ -148,9 +144,7 @@ def test_strm_openlist_settings_and_logs_isolated_per_account(tmp_path: Path):
             assert len(db.query("SELECT * FROM logs WHERE account_id=1 AND message='log_acc1'")) == 1
             assert len(db.query("SELECT * FROM logs WHERE account_id=? AND message='log_acc1'", (aid2,))) == 0
         finally:
-            if getattr(db, "_conn", None) is not None:
-                db._conn.close()
-                db._conn = None
+            db.close_conn()
 
 
 def test_auto_move_switch_isolated_per_workspace(tmp_path: Path):
@@ -188,9 +182,7 @@ def test_auto_move_switch_isolated_per_workspace(tmp_path: Path):
             assert rows and all(int(r["account_id"]) == 0 for r in rows)
             assert any("分流小号" in r["message"] for r in rows)
         finally:
-            if getattr(db, "_conn", None) is not None:
-                db._conn.close()
-                db._conn = None
+            db.close_conn()
 
 
 def test_async_log_keeps_account_attribution(tmp_path: Path):
@@ -214,6 +206,4 @@ def test_async_log_keeps_account_attribution(tmp_path: Path):
             assert len(rows) == 1
             assert int(rows[0]["account_id"]) == aid2
         finally:
-            if getattr(db, "_conn", None) is not None:
-                db._conn.close()
-                db._conn = None
+            db.close_conn()

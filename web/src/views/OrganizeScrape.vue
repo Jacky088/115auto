@@ -65,7 +65,11 @@
 
         <el-tab-pane name="strm">
           <template #label>
-            <span class="tab-label"><el-icon><StrmIcon /></el-icon><span>STRM 生成</span></span>
+            <span class="tab-label">
+              <el-icon><StrmIcon /></el-icon>
+              <span>STRM 生成</span>
+              <el-badge v-if="status.strm_rebuild_needed" is-dot class="tab-badge" />
+            </span>
           </template>
           <StrmTab ref="strmTabRef" />
         </el-tab-pane>

@@ -89,7 +89,7 @@
         </el-table>
         <div class="mobile-card-list">
           <el-empty v-if="!recent.length" :image-size="56" description="暂无转存记录" />
-          <div v-for="row in recent" :key="row.id || row.created_at + row.title" class="m-card-item">
+          <div v-for="row in mobileRecent" :key="row.id || row.created_at + row.title" class="m-card-item">
             <div class="m-card-head">
               <div class="m-card-title">{{ row.title || '-' }}</div>
               <el-tag :type="statusTag(row.status)" size="small">{{ statusLabel[row.status] || row.status }}</el-tag>
@@ -104,26 +104,35 @@
             </div>
             <div v-if="row.target_dir" class="m-card-sub">目录：{{ row.target_dir }}</div>
           </div>
+          <div v-if="recent.length > MOBILE_RECENT_LIMIT" class="m-recent-toggle">
+            <el-button text type="primary" size="small" @click="showAllRecent = !showAllRecent">
+              {{ showAllRecent ? `收起（仅显示最新 ${MOBILE_RECENT_LIMIT} 条）` : `展开全部（共 ${recent.length} 条）` }}
+            </el-button>
+          </div>
         </div>
       </template>
     </el-card>
 
     <el-card shadow="never" class="page-card">
       <template #header>
-        <div class="toolbar dash-toolbar">
-          <span>实时日志</span>
-          <el-button @click="autoScroll = !autoScroll">{{ autoScroll ? '暂停滚动' : '自动滚动' }}</el-button>
-          <el-tooltip content="仅清空当前窗口，不影响「系统日志」中的历史记录" placement="top" effect="dark">
-            <el-button @click="lines = []; modFilter = ''">清屏</el-button>
-          </el-tooltip>
-          <el-tag size="small" :type="wsOk ? 'success' : 'danger'">{{ wsOk ? '已连接' : '未连接' }}</el-tag>
-          <el-button text type="primary" class="dash-head-link" @click="$router.push('/history')">
+        <div class="toolbar dash-toolbar dash-log-toolbar">
+          <div class="dash-log-title-group">
+            <span>实时日志</span>
+            <el-tag size="small" :type="wsOk ? 'success' : 'danger'">{{ wsOk ? '已连接' : '未连接' }}</el-tag>
+          </div>
+          <div class="dash-log-controls">
+            <el-button @click="autoScroll = !autoScroll">{{ autoScroll ? '暂停滚动' : '自动滚动' }}</el-button>
+            <el-tooltip content="仅清空当前窗口，不影响「系统日志」中的历史记录" placement="top" effect="dark">
+              <el-button @click="lines = []; modFilter = ''">清屏</el-button>
+            </el-tooltip>
+          </div>
+          <el-button text type="primary" class="dash-head-link dash-log-link" @click="$router.push('/history')">
             系统日志 →
           </el-button>
         </div>
       </template>
       <!-- 模块筛选：从日志流中动态收集出现过的 module，点击切换「全部/某模块」 -->
-      <div class="module-chips">
+      <ScrollStrip class="module-chips-strip">
         <el-tooltip content="开启后显示全部工作区的实时日志，关闭时仅显示当前工作区与系统日志" placement="top" effect="dark">
           <span class="m-chip" :class="{ active: includeAllWorkspaces }" role="button" tabindex="0"
                 :aria-pressed="includeAllWorkspaces"
@@ -135,7 +144,7 @@
         <span v-for="m in scopedModules" :key="m" class="m-chip" :class="{ active: modFilter === m }"
               role="button" tabindex="0" :aria-pressed="modFilter === m" :aria-label="'只看 ' + moduleLabel(m) + ' 模块日志'"
               @click="modFilter = m" @keydown.enter="modFilter = m" @keydown.space.prevent="modFilter = m">{{ moduleLabel(m) }}</span>
-      </div>
+      </ScrollStrip>
       <div class="log-window" ref="logBox" @scroll.passive="onLogScroll">
         <div v-if="!shownLines.length" class="log-empty">
           {{ wsOk ? '暂无实时日志，系统运行事件将在此实时滚动展示' : '日志流连接中…' }}
@@ -161,6 +170,7 @@ import { usePolling } from '../composables/usePolling'
 import { useAccountStore } from '../composables/accountStore'
 import { moduleLabel, LOG_LEVEL_LABELS } from '../utils/logModules'
 import RiskCooldownCard from '../components/dashboard/RiskCooldownCard.vue'
+import ScrollStrip from '../components/ScrollStrip.vue'
 
 // ECharts 体积较大：异步拆包加载，并提供轻量骨架避免图表面板加载期间留白
 const OverviewSkeleton = {
@@ -186,6 +196,11 @@ const stats = ref({})
 const space = ref({ total: 0, use: 0, free: 0, ratio: 0 })
 const spaceLoaded = ref(false)
 const recent = ref([])
+const MOBILE_RECENT_LIMIT = 5
+const showAllRecent = ref(false)
+const mobileRecent = computed(() => (
+  showAllRecent.value ? recent.value : recent.value.slice(0, MOBILE_RECENT_LIMIT)
+))
 const lines = ref([])
 const wsOk = ref(false)
 const autoScroll = ref(true)
@@ -577,10 +592,21 @@ html.dark .stat-badge.is-info { color: #8cb3fa; background: rgba(37, 107, 245, .
   border-radius: var(--r-pill);
   transition: width .45s cubic-bezier(.22, 1, .36, 1);
 }
-.module-chips { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.module-chips-strip { margin-bottom: 10px; }
 .dash-err-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
 .dash-toolbar { margin-bottom: 0; }
-.dash-head-link { margin-left: auto; }
+.dash-log-title-group { display: inline-flex; align-items: center; gap: 8px; flex: none; }
+.dash-log-controls { display: inline-flex; align-items: center; gap: 8px; flex: none; }
+.dash-head-link { margin-left: auto; flex: none; }
+.m-recent-toggle { display: flex; justify-content: center; padding-top: 2px; }
 .log-ts { color: var(--text-muted); }
 .log-empty { color: var(--text-muted); font-size: var(--fs-caption); padding: 14px 6px; text-align: center; }
+@media (max-width: 768px) {
+  .dash-log-toolbar { row-gap: 8px; }
+  .dash-log-title-group { order: 1; }
+  .dash-log-link { order: 2; margin-left: auto; }
+  .dash-log-controls { order: 3; width: 100%; }
+  .dash-log-controls > .el-button { flex: 0 0 auto; }
+  .dash-log-controls > .el-button + .el-button { margin-left: 0; }
+}
 </style>

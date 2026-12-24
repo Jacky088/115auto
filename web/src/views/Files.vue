@@ -159,6 +159,7 @@ import { useFileContextMenu } from '../components/files/useFileContextMenu'
 import { useFileShortcuts } from '../components/files/useFileShortcuts'
 import { useFileNavigation } from '../components/files/useFileNavigation'
 import '../components/files/files.css'
+import '../components/files/files-mobile.css'
 const SORT_KEY = 'files_sort_by'
 const ORDER_KEY = 'files_sort_order'
 const VALID_SORTS = ['name', 'mtime', 'ptime']

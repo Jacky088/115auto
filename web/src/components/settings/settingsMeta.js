@@ -40,55 +40,229 @@ export const TRANSFER_PRESETS = [
 
 export const SETTINGS_SEARCH_INDEX = [
   // 转存控制 (transfer)
-  { value: '转存总开关与云下载总开关', tab: 'transfer', keywords: ['开关', '转存', '离线', '云下载', 'ed2k', '磁力'] },
-  { value: 'Telegram 监听模式 (网页轮询 / Userbot)', tab: 'transfer', keywords: ['tg', '监听', '轮询', 'userbot', '模式', '频道'] },
-  { value: '网络代理设置 (HTTP / SOCKS5)', tab: 'transfer', keywords: ['代理', 'proxy', 'socks5', 'http', '梯子'] },
-  { value: '轮询检索间隔', tab: 'transfer', keywords: ['轮询', '间隔', '秒', '分钟', '频控'] },
-  { value: '转存与云下载执行间隔', tab: 'transfer', keywords: ['转存', '云下载', '执行', '延迟', '间隔', '频控'] },
-  { value: '失败重试', tab: 'transfer', keywords: ['重试', '失败', '退避', '报错', '间隔'] },
-  { value: '115 空间不足自动暂停', tab: 'transfer', keywords: ['空间', '暂停', '空间保护', '空间预警', '熔断', 'gb', 'tb', '容量'] },
-  { value: '每日转存上限 (1~50 笔/天)', tab: 'transfer', keywords: ['每日', '限额', '上限', '额度', '50'] },
-  { value: '分享体积下限 (过滤微小资源)', tab: 'transfer', keywords: ['体积', '下限', '过滤', '小文件', 'gb'] },
-  { value: '拟人化连存小憩 (防风控休息)', tab: 'schedule', keywords: ['小憩', '休息', '连存', '防风控', '笔数', '时间'] },
+  { value: '转存总开关与云下载总开关', tab: 'transfer', desc: '控制分享转存与磁力/ed2k 云下载是否启用', hot: true, keywords: ['开关', '转存', '离线', '云下载', 'ed2k', '磁力', '暂停'] },
+  { value: 'Telegram 监听模式 (网页轮询 / Userbot)', tab: 'transfer', desc: '切换频道消息采集方式', keywords: ['tg', 'telegram', '监听', '轮询', 'userbot', '模式', '频道', '飞机'] },
+  { value: '网络代理设置 (HTTP / SOCKS5)', tab: 'transfer', desc: '用于连接 Telegram 或 TMDB 的网络代理', hot: true, keywords: ['代理', 'proxy', 'socks5', 'http', '梯子', 'clash', '节点'] },
+  { value: '轮询检索间隔', tab: 'transfer', desc: '频道抓取频率与预设档位', keywords: ['轮询', '间隔', '秒', '分钟', '频控', '抓'] },
+  { value: '转存与云下载执行间隔', tab: 'transfer', desc: '两次转存操作之间的随机等待间隔', keywords: ['转存', '云下载', '执行', '延迟', '间隔', '频控'] },
+  { value: '失败重试', tab: 'transfer', desc: '失败任务退避重试策略与间隔', keywords: ['重试', '失败', '退避', '报错', '间隔'] },
+  { value: '115 空间不足自动暂停', tab: 'transfer', desc: '低于剩余容量阈值时自动保护暂停', keywords: ['空间', '暂停', '空间保护', '空间预警', '熔断', 'gb', 'tb', '容量', '满'] },
+  { value: '每日转存上限 (1~50 笔/天)', tab: 'transfer', desc: '按工作区独立限制单日转存笔数', hot: true, keywords: ['每日', '限额', '上限', '额度', '50', '次数'] },
+  { value: '分享体积下限 (过滤微小资源)', tab: 'transfer', desc: '自动跳过体积过小的分享资源', keywords: ['体积', '下限', '过滤', '小文件', 'gb', 'mb'] },
+  { value: '分享追更模式 (同一链接增量转存)', tab: 'transfer', desc: '同一剧集分享链接更新时增量转存', keywords: ['追更', '增量', '分享', '同链接', '集数', '加更'] },
+  { value: '按文件名去重', tab: 'transfer', desc: '避免重复转存同名文件', keywords: ['去重', '同名', '查重', '文件名', '重复'] },
 
   // 消息通知 (notify)
-  { value: 'Telegram Bot 推送与测试', tab: 'notify', keywords: ['tg', 'telegram', 'bot', 'token', 'chat_id', '通知', '推送', '测试'] },
-  { value: 'Bark (iOS) 苹果设备通知', tab: 'notify', keywords: ['bark', 'ios', '苹果', 'iphone', '推送', 'key', '设备'] },
-  { value: 'PushPlus (推送加) 微信通知', tab: 'notify', keywords: ['pushplus', '推送加', '微信', 'token'] },
-  { value: 'ntfy 自建/公共主题推送', tab: 'notify', keywords: ['ntfy', 'topic', '自建', '主题', '推送'] },
-  { value: '通用 Webhook 推送 (企业微信 / 钉钉 / 飞书)', tab: 'notify', keywords: ['webhook', '企业微信', '钉钉', '飞书', '推送', '模板'] },
-  { value: '每日转存摘要报告 (日报推送时间)', tab: 'notify', keywords: ['每日', '摘要', '日报', '统计', '定时', '推送时间'] },
+  { value: 'Telegram Bot 推送与测试', tab: 'notify', desc: '配置机器人 Token 与 Chat ID 接收通知', hot: true, keywords: ['tg', 'telegram', 'bot', 'token', 'chat_id', '通知', '推送', '测试', '飞机'] },
+  { value: 'Bark (iOS) 苹果设备通知', tab: 'notify', desc: '向 iPhone/iPad 发送原生推送提醒', keywords: ['bark', 'ios', '苹果', 'iphone', '推送', 'key', '设备', '通知'] },
+  { value: 'PushPlus (推送加) 微信通知', tab: 'notify', desc: '通过微信接收任务结果提醒', keywords: ['pushplus', '推送加', '微信', 'token', '通知', '推送'] },
+  { value: 'ntfy 自建/公共主题推送', tab: 'notify', desc: '订阅 ntfy 主题获取实时通知', keywords: ['ntfy', 'topic', '自建', '主题', '推送', '通知'] },
+  { value: '通用 Webhook 推送 (企业微信 / 钉钉 / 飞书)', tab: 'notify', desc: '自定义消息模板推送至群机器人', keywords: ['webhook', '企业微信', '钉钉', '飞书', '推送', '模板', '通知'] },
+  { value: '每日转存摘要报告 (日报推送时间)', tab: 'notify', desc: '每天定时汇总转存统计并推送', keywords: ['每日', '摘要', '日报', '统计', '定时', '推送时间', '通知'] },
 
   // 风控管理 (schedule)
-  { value: '定时计划（允许执行时段）', tab: 'schedule', keywords: ['定时', '计划', '避让', '深夜', '时间段', '起止', '跨零点'] },
-  { value: '开工随机扰动 (随机微差)', tab: 'schedule', keywords: ['扰动', '随机', 'jitter', '微差', '防封'] },
-  { value: '后台健康巡检周期 (115 Cookie 与 TG 通道检测)', tab: 'schedule', keywords: ['健康', '巡检', 'cookie', 'tg', '检查', '间隔'] },
-  { value: '查重缓存 (秒)', tab: 'schedule', keywords: ['去重', '查重', '缓存', 'ttl', '秒'] },
+  { value: '拟人化连存小憩 (防风控休息)', tab: 'schedule', desc: '连续转存若干笔后短暂休息降低风控概率', keywords: ['小憩', '休息', '连存', '防风控', '笔数', '时间', '风控'] },
+  { value: '定时计划（允许执行时段）', tab: 'schedule', desc: '限制自动转存仅在指定时间窗内运行', keywords: ['定时', '计划', '避让', '深夜', '时间段', '起止', '跨零点', '休眠'] },
+  { value: '开工随机扰动 (随机微差)', tab: 'schedule', desc: '在计划开始前随机微调启动时间', keywords: ['扰动', '随机', 'jitter', '微差', '防封', '风控'] },
+  { value: '后台健康巡检周期 (115 Cookie 与 TG 通道检测)', tab: 'schedule', desc: '定时检查登录态与频道连通性', keywords: ['健康', '巡检', 'cookie', 'tg', '检查', '间隔', '登录', '过期'] },
+  { value: '查重缓存 (秒)', tab: 'schedule', desc: '近期资源查重结果的内存缓存时长', keywords: ['去重', '查重', '缓存', 'ttl', '秒'] },
 
-  // 追更洗版 (wash)
-  { value: '分享追更模式 (同一链接增量转存)', tab: 'transfer', keywords: ['追更', '增量', '分享', '同链接', '集数', '加更'] },
-  { value: '按文件名去重', tab: 'transfer', keywords: ['去重', '同名', '查重', '文件名'] },
-  { value: '智能画质洗版升级 (高画质替换低画质)', tab: 'wash', keywords: ['洗版', '画质', '4k', '1080p', '升级', '替换', '优质'] },
-  { value: '旧版归档目录（升级/替换时移入，不删除）', tab: 'wash', keywords: ['旧版', '归档', '回收站', '删除', '目录', '还原'] },
+  // 洗版升级 (wash)
+  { value: '智能画质洗版升级 (高画质替换低画质)', tab: 'wash', desc: '发现更高画质版本时自动升级替换', hot: true, keywords: ['洗版', '画质', '4k', '2160p', '1080p', '升级', '替换', '优质', 'hdr'] },
+  { value: '旧版归档目录（升级/替换时移入，不删除）', tab: 'wash', desc: '设置洗版替换后旧文件的安全存放位置', keywords: ['旧版', '归档', '回收站', '删除', '目录', '还原', '洗版'] },
 
   // 备份恢复 (backup)
-  { value: '定时自动备份（Telegram Bot / WebDAV / 本地存储）', tab: 'backup', keywords: ['自动备份', '定时', '计划', '天数', '时间', 'bot', '本地'] },
-  { value: 'WebDAV 云端备份与恢复', tab: 'backup', keywords: ['webdav', '云端', '坚果云', 'alist', '备份', '恢复'] },
-  { value: '导出数据备份 (.json)', tab: 'backup', keywords: ['导出', '配置', '备份', 'json', '下载'] },
-  { value: '导出迁移包 (.zip，含媒体刮削与操作账本)', tab: 'backup', keywords: ['全量', '迁移包', '导出', '换机', '换服务器', 'bundle'] },
-  { value: '恢复历史备份或全量迁移包', tab: 'backup', keywords: ['恢复', '还原', '导入', '上传', '覆盖'] },
+  { value: '定时自动备份（Telegram Bot / WebDAV / 本地存储）', tab: 'backup', desc: '按周期自动导出并保存系统数据备份', keywords: ['自动备份', '定时', '计划', '天数', '时间', 'bot', '本地', '备份'] },
+  { value: 'WebDAV 云端备份与恢复', tab: 'backup', desc: '连接坚果云 / Alist 等 WebDAV 空间', keywords: ['webdav', '云端', '坚果云', 'alist', '备份', '恢复'] },
+  { value: '导出数据备份 (.json)', tab: 'backup', desc: '下载轻量配置与规则备份文件', keywords: ['导出', '配置', '备份', 'json', '下载'] },
+  { value: '导出迁移包 (.zip，含媒体刮削与操作账本)', tab: 'backup', desc: '整机迁移换服务器专用全量压缩包', hot: true, keywords: ['全量', '迁移包', '导出', '换机', '换服务器', 'bundle', 'zip', '备份'] },
+  { value: '恢复历史备份或全量迁移包', tab: 'backup', desc: '从历史快照或上传文件还原配置与数据', keywords: ['恢复', '还原', '导入', '上传', '覆盖', '备份'] },
 
   // 媒体服务 (media)
   {
     value: 'OpenList 服务连接与管理员凭据',
     tab: 'media',
     anchor: '#settings-openlist-service',
-    keywords: ['openlist', '只读', '直链', '302', '播放', '5244', '账号', '密码', '凭据'],
+    desc: '管理内置/外部 OpenList 服务地址与登录凭据',
+    keywords: ['openlist', '只读', '直链', '302', '播放', '5244', '账号', '密码', '凭据', '挂载'],
   },
 
   // 接口与服务 (api)
-  { value: '对外 API Token (开放转存接口)', tab: 'api', keywords: ['api', 'token', '开放', '接口', '外部', '密钥', '第三方', '调用'] },
+  { value: '对外 API Token (开放转存接口)', tab: 'api', desc: '供外部脚本或第三方应用调用转存接口', keywords: ['api', 'token', '开放', '接口', '外部', '密钥', '第三方', '调用'] },
+
+  // 跨页直达：媒体中心（策略与设置）
+  {
+    value: 'STRM 直链与内置 302 播放网关',
+    route: '/media',
+    tab: 'settings',
+    pageLabel: '媒体中心',
+    anchor: '#media-strm-card',
+    desc: '配置 302 网关模式、播放地址、密钥轮换与国内/海外隔离',
+    hot: true,
+    keywords: ['strm', '302', '直链', '网关', '播放', '密钥', 'secret', '轮换', '国内', '海外', '隔离', '媒体'],
+  },
+  {
+    value: '播放客户端访问控制（防刷 / 防转码）',
+    route: '/media',
+    tab: 'settings',
+    pageLabel: '媒体中心',
+    desc: '勾选预设播放器/下载器规则、自定义拦截或查看近期客户端观测',
+    hot: true,
+    keywords: ['客户端', 'acl', '封禁', '拦截', '白名单', '黑名单', '防刷', '防转码', '播放器', '下载器', 'ua', '观测', 'strm', '302'],
+  },
+  {
+    value: '外挂字幕同步与 Emby 联动刷新',
+    route: '/media',
+    tab: 'settings',
+    pageLabel: '媒体中心',
+    desc: '同步网盘外挂字幕并触发 Emby/Jellyfin 局部入库刷新',
+    keywords: ['字幕', 'emby', 'jellyfin', '刷新', '局部', '入库', '联动', 'srt', 'ass', '媒体'],
+  },
+  {
+    value: '媒体中心 · STRM 生成任务',
+    route: '/media',
+    tab: 'strm',
+    pageLabel: '媒体中心',
+    desc: '查看 STRM 索引、立即执行生成任务或清理失效条目',
+    keywords: ['strm', '生成', '索引', '扫描', '直链', '清理', '媒体'],
+  },
 ]
+
+// 常见中文/英文同义词组：用户输入任一词都会自动关联同组词汇
+const SEARCH_SYNONYM_GROUPS = [
+  ['tg', 'telegram', '飞机', '电报'],
+  ['4k', '2160p', 'uhd', '洗版', '画质', '清晰度'],
+  ['cookie', '登录', '扫码', '凭据', '会话'],
+  ['302', 'strm', '直链', '网关', '播放'],
+  ['代理', 'proxy', 'socks5', 'clash', '梯子', '节点'],
+  ['通知', '推送', '提醒', 'bark', 'pushplus', 'ntfy', 'webhook'],
+  ['备份', '迁移', '还原', '恢复', '导出', 'webdav'],
+  ['拦截', '封禁', '黑名单', '白名单', 'acl', '客户端', '防刷'],
+  ['emby', 'jellyfin', '字幕', '刮削', '海报', 'nfo'],
+]
+
+function expandQueryTokens(rawQuery) {
+  const cleaned = String(rawQuery || '').trim().toLowerCase()
+  if (!cleaned) return { raw: '', tokens: [], expanded: [] }
+  const tokens = cleaned.split(/[\s,，/、;；]+/).filter(Boolean)
+  const expanded = tokens.map((tok) => {
+    const group = new Set([tok])
+    for (const grp of SEARCH_SYNONYM_GROUPS) {
+      if (grp.some((w) => w === tok || (tok.length >= 2 && w.includes(tok)))) {
+        for (const w of grp) group.add(w)
+      }
+    }
+    return Array.from(group)
+  })
+  return { raw: cleaned, tokens, expanded }
+}
+
+function isSubsequence(needle, haystack) {
+  if (!needle || needle.length < 2) return false
+  let i = 0
+  for (let j = 0; j < haystack.length && i < needle.length; j += 1) {
+    if (haystack[j] === needle[i]) i += 1
+  }
+  return i === needle.length
+}
+
+/**
+ * 多词分词 + 同义词扩展 + 相关度打分；空输入时返回热门快捷项。
+ */
+export function searchSettingsIndex(queryString) {
+  const { raw, tokens, expanded } = expandQueryTokens(queryString)
+  if (!raw) {
+    return SETTINGS_SEARCH_INDEX.filter((item) => item.hot)
+  }
+
+  const scored = []
+  for (const item of SETTINGS_SEARCH_INDEX) {
+    const title = String(item.value || '').toLowerCase()
+    const desc = String(item.desc || '').toLowerCase()
+    const kws = (item.keywords || []).map((k) => String(k).toLowerCase())
+    const page = String(item.pageLabel || '').toLowerCase()
+    const haystack = `${title} ${desc} ${page} ${kws.join(' ')}`
+
+    let allMatched = true
+    let score = 0
+
+    if (title === raw) score += 200
+    else if (title.startsWith(raw)) score += 120
+    else if (title.includes(raw)) score += 85
+
+    for (let idx = 0; idx < tokens.length; idx += 1) {
+      const tok = tokens[idx]
+      const syns = expanded[idx]
+      let tokenScore = 0
+
+      if (title.includes(tok)) tokenScore = Math.max(tokenScore, 60)
+      if (kws.some((k) => k === tok)) tokenScore = Math.max(tokenScore, 55)
+      if (kws.some((k) => k.startsWith(tok))) tokenScore = Math.max(tokenScore, 42)
+      if (kws.some((k) => k.includes(tok))) tokenScore = Math.max(tokenScore, 32)
+      if (desc.includes(tok)) tokenScore = Math.max(tokenScore, 24)
+      if (page.includes(tok)) tokenScore = Math.max(tokenScore, 20)
+
+      if (tokenScore === 0) {
+        for (const s of syns) {
+          if (s === tok) continue
+          if (title.includes(s)) tokenScore = Math.max(tokenScore, 26)
+          else if (kws.some((k) => k === s || k.includes(s))) tokenScore = Math.max(tokenScore, 20)
+          else if (desc.includes(s)) tokenScore = Math.max(tokenScore, 14)
+        }
+      }
+
+      if (tokenScore === 0 && isSubsequence(tok, title)) {
+        tokenScore = 10
+      }
+
+      if (tokenScore === 0 && !haystack.includes(tok)) {
+        allMatched = false
+        break
+      }
+      score += tokenScore
+    }
+
+    if (allMatched && score > 0) {
+      if (item.hot) score += 3
+      scored.push({ item, score })
+    }
+  }
+
+  scored.sort((a, b) => b.score - a.score)
+  return scored.slice(0, 12).map((s) => s.item)
+}
+
+/**
+ * 将标题拆分为安全的高亮片段数组（避免使用 v-html）。
+ */
+export function splitHighlightParts(text, rawQuery) {
+  const src = String(text || '')
+  const { tokens } = expandQueryTokens(rawQuery)
+  if (!tokens.length || !src) return [{ text: src, hit: false }]
+
+  const escaped = tokens
+    .filter((t) => t.length >= 1)
+    .sort((a, b) => b.length - a.length)
+    .map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+  if (!escaped.length) return [{ text: src, hit: false }]
+
+  const re = new RegExp(`(${escaped.join('|')})`, 'gi')
+  const parts = []
+  let lastIndex = 0
+  let m
+  while ((m = re.exec(src)) !== null) {
+    if (m.index > lastIndex) {
+      parts.push({ text: src.slice(lastIndex, m.index), hit: false })
+    }
+    parts.push({ text: m[0], hit: true })
+    lastIndex = re.lastIndex
+    if (m[0].length === 0) re.lastIndex += 1
+  }
+  if (lastIndex < src.length) {
+    parts.push({ text: src.slice(lastIndex), hit: false })
+  }
+  return parts.length ? parts : [{ text: src, hit: false }]
+}
 
 function toStrictNumber(raw) {
   if (raw === null || raw === undefined || typeof raw === 'boolean') return NaN

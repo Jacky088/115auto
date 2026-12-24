@@ -18,8 +18,8 @@
       <el-button size="small" type="warning" plain @click="loadDays()">重新加载</el-button>
     </div>
 
-    <!-- 按天选择 -->
-    <div class="day-chips" v-loading="daysLoading">
+    <!-- 按天选择（自适应左右箭头横滑条） -->
+    <ScrollStrip ref="dayStripRef" class="day-chips-strip" v-loading="daysLoading">
       <div v-for="d in days" :key="d.d" class="day-chip" :class="{ active: d.d === selDate }"
            role="button" tabindex="0" :aria-pressed="d.d === selDate"
            @click="pickDay(d.d)" @keydown.enter="pickDay(d.d)" @keydown.space.prevent="pickDay(d.d)">
@@ -34,7 +34,7 @@
         </div>
       </div>
       <el-empty v-if="!daysLoading && !days.length" description="暂无日志" :image-size="60" />
-    </div>
+    </ScrollStrip>
 
     <!-- 筛选 -->
     <div class="toolbar filter-toolbar" style="margin-top: 14px">
@@ -120,6 +120,7 @@ import { Search } from '@element-plus/icons-vue'
 import { api, errMsg, fmtDateTimeSec } from '../api'
 import { useAccountStore } from '../composables/accountStore'
 import { moduleLabel, LOG_LEVEL_LABELS } from '../utils/logModules'
+import ScrollStrip from '../components/ScrollStrip.vue'
 
 const { accounts } = useAccountStore()
 const accountLabel = (id) => {
@@ -128,6 +129,10 @@ const accountLabel = (id) => {
 }
 
 const days = ref([])
+const dayStripRef = ref(null)
+const centerActiveDay = (smooth = true) => {
+  dayStripRef.value?.centerSelector?.('.day-chip.active', smooth)
+}
 const daysLoading = ref(false)
 const daysError = ref('')
 const selDate = ref('')
@@ -179,6 +184,7 @@ const loadDays = async (silent = false) => {
     if (!selDate.value || !list.some((x) => x.d === selDate.value)) {
       selDate.value = list[0]?.d || ''
     }
+    centerActiveDay(false)
     return true
   } catch (e) {
     if (seq !== daysSeq) return false
@@ -215,6 +221,7 @@ const toggleIncludeAll = async () => {
 const pickDay = (d) => {
   selDate.value = d
   page.value = 1
+  centerActiveDay(true)
   load()
   loadDays(true)
 }
@@ -294,9 +301,9 @@ onMounted(async () => {
 .title-with-badge { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .card-title { font-weight: 700; font-size: var(--fs-title); color: var(--saas-text-main); }
 .tip { color: var(--saas-text-sub); font-size: var(--fs-caption); font-weight: 400; }
-.day-chips { display: flex; gap: 10px; flex-wrap: wrap; }
+.day-chips-strip { width: 100%; }
 .day-chip {
-  flex: 1; min-width: 150px; padding: 12px 16px; border-radius: var(--r-md); cursor: pointer;
+  flex: 1 0 142px; min-width: 142px; padding: 12px 16px; border-radius: var(--r-md); cursor: pointer;
   border: 1px solid var(--saas-line); background: var(--glass-bg-strong); color: var(--saas-text-main); transition: all .15s ease;
 }
 .day-chip:hover {
@@ -333,7 +340,26 @@ onMounted(async () => {
 .filter-count { white-space: nowrap; }
 
 @media (max-width: 768px) {
-  .day-chip { padding: 10px 12px; }
+  .day-chip {
+    flex: 0 0 auto;
+    min-width: 84px;
+    padding: 8px 12px;
+  }
+  .day-chip.active {
+    background: var(--el-color-primary, #256bf5);
+    border-color: transparent;
+    color: #fff;
+    box-shadow: 0 2px 6px rgba(37, 107, 245, 0.25);
+  }
+  .day-chip.active .d-name,
+  .day-chip.active .d-label,
+  .day-chip.active .d-count {
+    color: #fff;
+  }
+  .day-chip.active .d-badge.okdot {
+    background: rgba(255, 255, 255, 0.85);
+  }
+  .day-chip .d-sub { margin-top: 3px; }
   .filter-toolbar { flex-direction: column; align-items: stretch; gap: 8px; }
   .filter-selects { width: 100%; display: flex; gap: 8px; }
   .filter-level { flex: 1; min-width: 0; width: auto; }

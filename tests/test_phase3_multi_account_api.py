@@ -75,9 +75,7 @@ def test_accounts_crud_and_clone_config(tmp_path: Path):
             rdel_last = tc.delete("/api/accounts/1", headers=_authed_headers())
             assert rdel_last.status_code == 400
         finally:
-            if getattr(db, "_conn", None) is not None:
-                db._conn.close()
-                db._conn = None
+            db.close_conn()
 
 
 def test_workspace_routes_isolated_by_x_account_id(tmp_path: Path):
@@ -197,6 +195,4 @@ def test_workspace_routes_isolated_by_x_account_id(tmp_path: Path):
             t_res = _clf.test_text("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567", account_id=aid2)
             assert t_res["offline_target_dir"] == "/待整理"
         finally:
-            if getattr(db, "_conn", None) is not None:
-                db._conn.close()
-                db._conn = None
+            db.close_conn()

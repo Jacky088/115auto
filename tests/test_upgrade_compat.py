@@ -25,11 +25,7 @@ def legacy_db(monkeypatch, tmp_path):
     shared_db_path = str(db.config.DB_PATH)  # 记录共享套件路径，teardown 恢复
     test_db = tmp_path / "legacy_app.db"
     monkeypatch.setattr(db.config, "DB_PATH", str(test_db))
-    if db._conn is not None:
-        try:
-            db._conn.close()
-        except Exception:
-            pass
+    db.close_conn()
     conn = db._conn = sqlite3.connect(str(test_db), check_same_thread=False)
     conn.row_factory = db.sqlite3.Row
     conn.executescript(db.SCHEMA)

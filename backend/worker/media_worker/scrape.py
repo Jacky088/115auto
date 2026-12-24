@@ -140,6 +140,7 @@ async def _execute_scrape_inner(
     total = 0
     removed_dirs = 0
     auto_items: list[dict] = []
+    changed_meta_dirs: list[str] = []
     pending_map: dict[int, dict] = {}
     fail_items: list[tuple[str, str]] = []
     outcome = "done"
@@ -155,6 +156,14 @@ async def _execute_scrape_inner(
             if drained is False:
                 raise MediaCancelled("排空阶段收到中断或停止信号，媒体刮削安全中止")
             await asyncio.to_thread(_check_not_cancelled)
+
+            # 刮削联动生成 STRM：整批仅做一次前置校验，避免海外隔离/未配地址时逐集重复刷屏告警
+            if settings.get("media_strm_enabled") and settings.get("media_strm_auto_on_scrape"):
+                from . import strm
+                strm_prereq_err = await asyncio.to_thread(strm.check_strm_prerequisites, settings)
+                if strm_prereq_err:
+                    logstream.warn("strm", f"刮削联动写入 .strm 已跳过（前置条件未满足）：{strm_prereq_err}", account_id=aid)
+                    settings = {**settings, "media_strm_auto_on_scrape": False}
 
             dest_root_cache: dict[str, int] = {}
             subdir_cache: dict[tuple[int, str], int] = {}
@@ -245,6 +254,7 @@ async def _execute_scrape_inner(
                             "orig_path": it["orig_path"],
                             "size": it["size"],
                             "sha1": it["sha1"],
+                            "pick_code": str(it.get("pick_code") or ""),
                             "is_bdmv": bool(pm.is_bdmv),
                             "subtitles": it["subtitles"],
                             "parsed": pm.to_dict(),
@@ -277,6 +287,7 @@ async def _execute_scrape_inner(
                         parsed_snap["_parent_cid"] = it["parent_cid"]
                         parsed_snap["_size"] = it["size"]
                         parsed_snap["_sha1"] = it["sha1"]
+                        parsed_snap["_pick_code"] = str(it.get("pick_code") or "")
                         parsed_snap["_subtitles"] = it["subtitles"]
                         if show_group_key:
                             parsed_snap["_grouped_items"] = [item_snap]
@@ -345,6 +356,9 @@ async def _execute_scrape_inner(
                                         auto_cnt += 1
                                         write_ops += 1
                                         auto_items.append(_placed_to_report_item(placed, it["orig_name"]))
+                                        _md = str(placed.get("local_meta_dir") or "").strip()
+                                        if _md and _md not in changed_meta_dirs:
+                                            changed_meta_dirs.append(_md)
                                     await asyncio.to_thread(
                                         db.execute,
                                         "UPDATE media_tasks SET confidence=?, candidates_json=? WHERE id=?",
@@ -473,6 +487,9 @@ async def _execute_scrape_inner(
                             auto_cnt += 1
                             write_ops += 1
                             auto_items.append(_placed_to_report_item(placed, str(qr.get("orig_name") or "")))
+                            _md = str(placed.get("local_meta_dir") or "").strip()
+                            if _md and _md not in changed_meta_dirs:
+                                changed_meta_dirs.append(_md)
                             await _pacing_sleep(settings)
                             await _interruptible_batch_rest(settings, write_ops, "scrape")
                     except _RiskCircuitBreak:
@@ -520,7 +537,9 @@ async def _execute_scrape_inner(
                 if settings.get("media_emby_auto_refresh"):
                     if auto_cnt > 0 or gc_changed:
                         from . import strm
-                        emby_res = await asyncio.to_thread(strm.notify_emby_refresh, settings)
+                        # 有 GC 删除旧目录时走全库刷新确保移除旧条目；常规增量刮削优先局部刷新
+                        target_dirs = None if gc_changed else (changed_meta_dirs or None)
+                        emby_res = await asyncio.to_thread(strm.notify_emby_refresh, settings, target_dirs)
                         emby_status = "notified" if emby_res.get("ok") else ("skipped" if emby_res.get("skipped") else "failed")
                     else:
                         emby_status = "skipped"

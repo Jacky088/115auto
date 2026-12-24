@@ -795,4 +795,29 @@ def test_local_backup_preview_zip_bundle():
             target.unlink()
 
 
+def test_restore_lock_excludes_web_and_bot():
+    """Web 恢复门闸与 TG Bot 同步恢复必须共用互斥锁，任一侧持锁时另一侧被拒绝。"""
+    from backend.api.manage._common import RESTORE_THREAD_LOCK
+
+    token = auth.make_token("admin")
+    headers = {"Authorization": f"Bearer {token}"}
+    client.cookies.set("sa_auth", token)
+    payload = db.backup_payload()
+
+    bot_commands._RESTORE_PENDING["lock_test_chat"] = (payload, time.time())
+    assert RESTORE_THREAD_LOCK.acquire(blocking=False)
+    try:
+        # Bot 同步入口应被互斥拒绝且不丢弃待确认缓存
+        reply = bot_commands._do_restore("lock_test_chat")
+        assert "正在执行" in reply
+        assert "lock_test_chat" in bot_commands._RESTORE_PENDING
+        # Web 异步入口同样应返回 409
+        r = client.post("/api/backup/restore", json=payload, headers=headers)
+        assert r.status_code == 409
+    finally:
+        RESTORE_THREAD_LOCK.release()
+        bot_commands._RESTORE_PENDING.pop("lock_test_chat", None)
+
+
+
 

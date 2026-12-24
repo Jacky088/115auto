@@ -120,9 +120,7 @@ def test_p0_1_delete_account_active_guard_and_full_teardown(tmp_path: Path):
         finally:
             pan_mgr.reset_all_runtimes()
             transfer_gate.reset_for_tests()
-            if getattr(db, "_conn", None) is not None:
-                db._conn.close()
-                db._conn = None
+            db.close_conn()
 
 
 def test_p0_2_stop_cancels_all_workspace_gates_and_stall_check_global(tmp_path: Path):
@@ -167,9 +165,7 @@ def test_p0_2_stop_cancels_all_workspace_gates_and_stall_check_global(tmp_path: 
             assert transfer_gate.for_account(aid2).cancel_requested is True
         finally:
             transfer_gate.reset_for_tests()
-            if getattr(db, "_conn", None) is not None:
-                db._conn.close()
-                db._conn = None
+            db.close_conn()
 
 
 def test_p1_1_notify_detail_propagates_account_context_and_space_alert_scope(tmp_path: Path):
@@ -202,9 +198,7 @@ def test_p1_1_notify_detail_propagates_account_context_and_space_alert_scope(tmp
                 notify_job.check_space_alert("测试触发", account_id=aid2)
             assert notify_seen == [aid2]
         finally:
-            if getattr(db, "_conn", None) is not None:
-                db._conn.close()
-                db._conn = None
+            db.close_conn()
 
 
 def test_p1_2_qr_session_bound_to_workspace_and_p1_5_uid_sync(tmp_path: Path):
@@ -289,9 +283,7 @@ def test_p1_2_qr_session_bound_to_workspace_and_p1_5_uid_sync(tmp_path: Path):
                 assert db.get_account_setting(aid2, "pan_name") == "导入小号名"
         finally:
             pan_mgr.reset_all_runtimes()
-            if getattr(db, "_conn", None) is not None:
-                db._conn.close()
-                db._conn = None
+            db.close_conn()
 
 
 def test_p1_3_backup_idle_guard_multi_workspace_and_bundle_multi_meta(tmp_path: Path):
@@ -342,9 +334,7 @@ def test_p1_3_backup_idle_guard_multi_workspace_and_bundle_multi_meta(tmp_path: 
             transfer_gate.release_exclusive("organize", account_id=aid2)
         finally:
             transfer_gate.reset_for_tests()
-            if getattr(db, "_conn", None) is not None:
-                db._conn.close()
-                db._conn = None
+            db.close_conn()
 
 
 def test_p1_4_default_account_invariants_and_clone_from_non_default(tmp_path: Path):
@@ -398,9 +388,7 @@ def test_p1_4_default_account_invariants_and_clone_from_non_default(tmp_path: Pa
                 assert rc.status_code == 200
                 assert db.get_account_setting(aid3, "daily_limit") == 33
         finally:
-            if getattr(db, "_conn", None) is not None:
-                db._conn.close()
-                db._conn = None
+            db.close_conn()
 
 
 def test_p1_6_auto_move_result_and_lock_isolated_per_account(tmp_path: Path):
@@ -421,9 +409,7 @@ def test_p1_6_auto_move_result_and_lock_isolated_per_account(tmp_path: Path):
             assert am_job._get_auto_move_lock(1) is not am_job._get_auto_move_lock(aid2)
         finally:
             am_job.clear_auto_move_runtime(1)
-            if getattr(db, "_conn", None) is not None:
-                db._conn.close()
-                db._conn = None
+            db.close_conn()
 
 
 def test_p1_7_meta_gc_and_rules_task_isolation(tmp_path: Path):
@@ -461,9 +447,7 @@ def test_p1_7_meta_gc_and_rules_task_isolation(tmp_path: Path):
             finally:
                 media_worker._ACTIVE_TASK_REF.pop("organize", None)
         finally:
-            if getattr(db, "_conn", None) is not None:
-                db._conn.close()
-                db._conn = None
+            db.close_conn()
 
 
 def test_p1_8_userbot_chat_matching_and_global_auto_stop_clear(tmp_path: Path):
@@ -499,9 +483,7 @@ def test_p1_8_userbot_chat_matching_and_global_auto_stop_clear(tmp_path: Path):
             assert "Cookie 均已失效" in st["auto_stop_reason"]
         finally:
             pan_mgr.reset_all_runtimes()
-            if getattr(db, "_conn", None) is not None:
-                db._conn.close()
-                db._conn = None
+            db.close_conn()
 
 
 def test_p2_scan_context_scope_backfill_budget_and_strm_rate_limit(tmp_path: Path):
@@ -541,6 +523,4 @@ def test_p2_scan_context_scope_backfill_budget_and_strm_rate_limit(tmp_path: Pat
             logstream._log_q.join()
             assert classifier is not None
         finally:
-            if getattr(db, "_conn", None) is not None:
-                db._conn.close()
-                db._conn = None
+            db.close_conn()

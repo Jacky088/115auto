@@ -2,7 +2,7 @@
 import os
 from pathlib import Path
 
-APP_VERSION = "3.0.1"  # 展示于网页页脚与 /api/version，随发行包更新
+APP_VERSION = "3.1.0"  # 展示于网页页脚与 /api/version，随发行包更新
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 BACKEND_DIR = Path(__file__).resolve().parent
@@ -15,6 +15,8 @@ MEDIA_META_DIR = DATA_DIR / "media_meta"
 TG_SESSION_FILE = DATA_DIR / "tg_session"
 SECRET_FILE = DATA_DIR / "secret.key"
 OPENLIST_ADMIN_FILE = DATA_DIR / "openlist_admin.txt"
+STRM_PLAY_SECRET_FILE = DATA_DIR / "strm_play_secret.key"
+STRM_SECRETS_DIR = DATA_DIR / "strm_secrets"
 
 WEB_USERNAME = os.environ.get("WEB_USERNAME", "admin")
 WEB_PASSWORD = os.environ.get("WEB_PASSWORD", "admin123")

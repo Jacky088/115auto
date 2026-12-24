@@ -18,12 +18,12 @@ from ...core import logstream, migration_bundle, webdav
 from ...core.executors import run_ext_thread
 from ..deps import require_user
 from ._common import (
-    RESTORE_LOCK,
     _check_restore_password,
     _client_ip,
     _issue_session_after_restore,
     _parse_bool,
     _restore_password_from_request,
+    restore_lock_guard,
 )
 
 router = APIRouter(prefix="/backup/webdav")
@@ -346,9 +346,7 @@ async def restore_apply_from_webdav(
     if not client:
         raise HTTPException(400, "尚未配置有效的 WebDAV 服务器")
 
-    if RESTORE_LOCK.locked():
-        raise HTTPException(409, "已有备份恢复任务正在执行，请等待完成后再试")
-    async with RESTORE_LOCK:
+    async with restore_lock_guard():
         try:
             await asyncio.to_thread(db.ensure_restore_idle_guard)
         except ValueError as e:

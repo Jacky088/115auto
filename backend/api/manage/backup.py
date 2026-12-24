@@ -9,12 +9,12 @@ from ... import auth, config, database as db
 from ...core import logstream
 from ..deps import require_user
 from ._common import (
-    RESTORE_LOCK,
     _check_restore_password,
     _client_ip,
     _issue_session_after_restore,
     _parse_bool,
     _restore_password_from_request,
+    restore_lock_guard,
 )
 
 router = APIRouter()
@@ -71,9 +71,7 @@ async def backup_restore(request: Request, _=Depends(require_user)):
     同时支持直接 POST 备份 JSON 以及原始 .json.gz / .zip 字节流；恢复在事务内完成，
     失败自动回滚；恢复后系统回到停止状态，需手动点「开始运行」。
     """
-    if RESTORE_LOCK.locked():
-        raise HTTPException(409, "已有备份恢复任务正在执行，请等待完成后再试")
-    async with RESTORE_LOCK:
+    async with restore_lock_guard():
         data = await _read_backup_request(request)
         try:
             stats = await asyncio.to_thread(db.restore_payload, data)
@@ -199,9 +197,7 @@ async def backup_local_restore(
     _=Depends(require_user),
 ):
     """从本地备份文件恢复业务数据（整体覆盖）。"""
-    if RESTORE_LOCK.locked():
-        raise HTTPException(409, "已有备份恢复任务正在执行，请等待完成后再试")
-    async with RESTORE_LOCK:
+    async with restore_lock_guard():
         try:
             await asyncio.to_thread(db.ensure_restore_idle_guard)
         except ValueError as e:
@@ -396,9 +392,7 @@ async def backup_bundle_restore(
     if restore_credentials:
         _check_restore_password(request, _restore_password_from_request(request))
 
-    if RESTORE_LOCK.locked():
-        raise HTTPException(409, "已有备份恢复任务正在执行，请等待完成后再试")
-    async with RESTORE_LOCK:
+    async with restore_lock_guard():
         try:
             db.ensure_restore_idle_guard()
         except ValueError as e:

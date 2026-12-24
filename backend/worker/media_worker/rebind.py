@@ -198,7 +198,8 @@ async def rebind_scraped_task(task_id: int, tmdb_id: int, kind: str = "movie") -
 
             if settings.get("media_emby_auto_refresh"):
                 from . import strm
-                await asyncio.to_thread(strm.notify_emby_refresh, settings)
+                changed_dirs = [d for d in (old_meta_dir, new_meta_dir) if d]
+                await asyncio.to_thread(strm.notify_emby_refresh, settings, changed_dirs or None)
 
             logstream.info("scrape", f"✏️ 已手动纠偏改绑：{task_row.get('selected_title') or os.path.basename(work_task['orig_path'])} → {placed.get('title')}")
             return {"ok": True, "msg": f"已纠偏改绑为「{placed.get('title')}」", "task": placed}

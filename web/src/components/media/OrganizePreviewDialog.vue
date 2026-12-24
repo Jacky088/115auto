@@ -69,7 +69,7 @@
       </span>
     </div>
 
-    <el-table :data="orgPagedRows" size="small" stripe max-height="44vh">
+    <el-table :data="orgPagedRows" size="small" stripe max-height="44vh" class="pc-only-table">
       <template #empty><el-empty :image-size="60" description="无匹配条目" /></template>
       <el-table-column width="50" align="center">
         <template #header>
@@ -106,6 +106,27 @@
         </template>
       </el-table-column>
     </el-table>
+
+    <div class="mobile-card-list" style="max-height: 44vh; overflow-y: auto">
+      <el-empty v-if="!orgPagedRows.length" :image-size="56" description="无匹配条目" />
+      <div v-for="row in orgPagedRows" :key="row.file_id" class="m-card-item">
+        <div class="m-card-head">
+          <div style="display: flex; align-items: flex-start; gap: 8px; flex: 1; min-width: 0">
+            <el-checkbox v-model="orgSelected[row.file_id]" />
+            <div class="m-card-title">{{ row.orig_name }}</div>
+          </div>
+          <el-tag size="small" :type="row.media_type === 'tv' ? 'success' : 'primary'">
+            {{ row.media_type === 'tv' ? '剧' : '影' }}
+          </el-tag>
+        </div>
+        <div class="m-card-meta">
+          <span>{{ orgParsedLabel(row) }}</span>
+          <el-tag v-if="row.is_bdmv" size="small" type="info">原盘</el-tag>
+        </div>
+        <div class="m-card-sub">原：{{ row.orig_path }}</div>
+        <div class="m-card-sub">新：{{ row.target_path }}/{{ row.target_name }}</div>
+      </div>
+    </div>
 
     <el-pagination v-if="orgPageCount > 1"
                    style="margin-top: 12px; justify-content: flex-end"

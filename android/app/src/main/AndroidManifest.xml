@@ -8,6 +8,7 @@
     <application
         android:label="@string/app_name"
         android:icon="@drawable/ic_app"
+        android:roundIcon="@drawable/ic_app"
         android:usesCleartextTraffic="true"
         android:allowBackup="false"
         android:theme="@style/Theme.Autosave115">
@@ -16,11 +17,18 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- 支持从 Telegram 等应用系统分享「文本/链接」直接拉起手动转存 -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
     </application>

@@ -4,7 +4,6 @@
 
   <!-- 节点 1：整理规则 -->
   <div class="pipe-node">
-    <div class="pipe-dot">1</div>
     <div class="pipe-box">
       <div class="pipe-head has-body">
         <div class="pipe-title">整理规则</div>
@@ -14,7 +13,7 @@
       </div>
 
     <div v-if="organizeRules.length" class="active-rules-table">
-      <el-table :data="organizeRules" size="small" stripe>
+      <el-table :data="organizeRules" size="small" stripe class="pc-only-table">
         <el-table-column prop="name" label="规则名称" min-width="120" />
         <el-table-column prop="source_dir" label="源扫描目录（杂乱文件）" min-width="180" />
         <el-table-column label="目标整理目录（规范存放）" min-width="180">
@@ -43,6 +42,25 @@
           </template>
         </el-table-column>
       </el-table>
+      <div class="mobile-card-list">
+        <div v-for="row in organizeRules" :key="row.id" class="m-card-item">
+          <div class="m-card-head">
+            <div class="m-card-title">{{ row.name }}</div>
+            <el-switch :model-value="!!row.enabled" size="small" @change="(v) => toggleRuleEnabled(row, v)" />
+          </div>
+          <div class="m-card-meta">
+            <el-tag v-if="row.media_type === 'movie'" size="small" type="primary" effect="plain">仅电影</el-tag>
+            <el-tag v-else-if="row.media_type === 'tv'" size="small" type="success" effect="plain">仅剧集/动漫</el-tag>
+            <el-tag v-else size="small" type="info" effect="plain">全部处理</el-tag>
+          </div>
+          <div class="m-card-sub">源：{{ row.source_dir }}</div>
+          <div class="m-card-sub">目标：{{ row.target_dir || (row.source_dir + '（源目录整理）') }}</div>
+          <div class="m-card-actions">
+            <el-button text type="primary" size="small" @click="openOrganizeRuleDialog(row)">编辑</el-button>
+            <el-button text type="danger" size="small" @click="confirmDelRule(row.id)">删除</el-button>
+          </div>
+        </div>
+      </div>
     </div>
     <div v-else class="empty-rules-box">
       <span>当前暂无整理规则。请点击右上角「+ 添加整理规则」配置杂乱源目录与归档目标目录。</span>
@@ -52,7 +70,6 @@
 
   <!-- 节点 2：执行控制 -->
   <div class="pipe-node">
-    <div class="pipe-dot">2</div>
     <div class="pipe-box">
       <div class="pipe-head">
         <div class="pipe-title">执行控制</div>
@@ -120,7 +137,6 @@
 
   <!-- 节点 3：最近一轮整理战报 -->
   <div class="pipe-node">
-    <div class="pipe-dot">3</div>
     <div class="pipe-box pipe-ledger">
       <div class="pipe-head has-body">
         <div class="pipe-title">最近一轮整理战报</div>
@@ -166,7 +182,7 @@
           </div>
         </div>
 
-        <el-table v-if="latestReport.groups && latestReport.groups.length" :data="latestReport.groups" stripe size="small">
+        <el-table v-if="latestReport.groups && latestReport.groups.length" :data="latestReport.groups" stripe size="small" class="pc-only-table">
           <el-table-column label="作品 / 剧集" min-width="200" show-overflow-tooltip>
             <template #default="{ row }">
               <span>{{ row.media_type === 'tv' ? '📺' : '🎬' }} {{ row.title }}</span>
@@ -181,6 +197,15 @@
           </el-table-column>
           <el-table-column prop="target_disp" label="目标规范路径" min-width="240" show-overflow-tooltip />
         </el-table>
+        <div v-if="latestReport.groups && latestReport.groups.length" class="mobile-card-list">
+          <div v-for="(row, idx) in latestReport.groups" :key="row.target_disp || idx" class="m-card-item">
+            <div class="m-card-head">
+              <div class="m-card-title">{{ row.media_type === 'tv' ? '📺' : '🎬' }} {{ row.title }}<span v-if="row.year" class="step-meta"> ({{ row.year }})</span></div>
+              <el-tag size="small" effect="plain">{{ row.count }} {{ row.media_type === 'tv' ? '集' : (row.is_bdmv ? '套' : '部') }}</el-tag>
+            </div>
+            <div class="m-card-sub">目标：{{ row.target_disp }}<span v-if="row.sub_count > 0">（含 {{ row.sub_count }} 字幕）</span></div>
+          </div>
+        </div>
         <div v-else class="empty-box">
           本轮无新移动文件（已全部达标或跳过）。
         </div>
@@ -224,7 +249,7 @@
       </el-radio-group>
       <span class="step-meta">匹配 {{ drawerFilteredItems.length }} 条</span>
     </div>
-    <el-table :data="drawerPagedItems" size="small" stripe max-height="66vh">
+    <el-table :data="drawerPagedItems" size="small" stripe max-height="66vh" class="pc-only-table">
       <template #empty><el-empty :image-size="60" description="无匹配条目" /></template>
       <el-table-column type="index" :index="(i) => (drawerPage - 1) * drawerPageSize + i + 1" label="#" width="55" />
       <el-table-column prop="orig_path" label="当前 115 路径" min-width="230" show-overflow-tooltip />
@@ -243,6 +268,22 @@
         </template>
       </el-table-column>
     </el-table>
+    <div class="mobile-card-list">
+      <el-empty v-if="!drawerPagedItems.length" :image-size="60" description="无匹配条目" />
+      <div v-for="(row, i) in drawerPagedItems" :key="row.orig_path || i" class="m-card-item">
+        <div class="m-card-head">
+          <div class="m-card-meta">
+            <el-tag size="small">{{ row.media_type === 'tv' ? '剧集' : '电影' }}</el-tag>
+            <span v-if="row.subtitle_count">字幕 {{ row.subtitle_count }}</span>
+          </div>
+          <el-tag size="small" :type="row.already_ok ? 'success' : 'warning'">
+            {{ row.already_ok ? '已规范跳过' : '待重命名/移动' }}
+          </el-tag>
+        </div>
+        <div class="m-card-sub">原：{{ row.orig_path }}</div>
+        <div class="m-card-sub">新：{{ row.target_path }}/{{ row.target_name }}</div>
+      </div>
+    </div>
     <el-pagination
       v-if="drawerPageCount > 1"
       style="margin-top: 12px; justify-content: flex-end"

@@ -192,6 +192,86 @@ def _migrate(conn=None):
         except sqlite3.Error:
             pass
 
+    # scan_entries 幂等补 pick_code 列（内置 302 网关全链路透传）
+    se_cols = {r["name"] for r in conn.execute("PRAGMA table_info(scan_entries)")}
+    if se_cols and "pick_code" not in se_cols:
+        conn.execute("ALTER TABLE scan_entries ADD COLUMN pick_code TEXT NOT NULL DEFAULT ''")
+
+    # 老库幂等创建 media_strm_index 索引表
+    conn.execute("""
+    CREATE TABLE IF NOT EXISTS media_strm_index(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id INTEGER NOT NULL DEFAULT 1,
+        task_id INTEGER NOT NULL DEFAULT 0,
+        file_id TEXT NOT NULL DEFAULT '',
+        pick_code TEXT NOT NULL DEFAULT '',
+        sha1 TEXT NOT NULL DEFAULT '',
+        size INTEGER NOT NULL DEFAULT 0,
+        pan_path TEXT NOT NULL DEFAULT '',
+        local_meta_dir TEXT NOT NULL DEFAULT '',
+        local_strm_path TEXT NOT NULL DEFAULT '',
+        local_sub_paths_json TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL DEFAULT 'active',
+        updated_at REAL NOT NULL DEFAULT 0
+    )""")
+    for idx_sql in (
+        "CREATE INDEX IF NOT EXISTS idx_strm_index_acc_pc ON media_strm_index(account_id, pick_code)",
+        "CREATE INDEX IF NOT EXISTS idx_strm_index_acc_path ON media_strm_index(account_id, local_strm_path)",
+        "CREATE INDEX IF NOT EXISTS idx_strm_index_acc_task ON media_strm_index(account_id, task_id)",
+        "CREATE INDEX IF NOT EXISTS idx_strm_index_acc_fid ON media_strm_index(account_id, file_id)",
+    ):
+        try:
+            conn.execute(idx_sql)
+        except sqlite3.Error:
+            pass
+
+    # 按工作区独立迁移：已开启 STRM 且具备 OpenList /d/ 配置的老账户自动保持 openlist 兼容模式
+    try:
+        def _json_bool(raw_val) -> bool:
+            try:
+                return bool(json.loads(raw_val))
+            except Exception:
+                return str(raw_val or "").strip().lower() in ("1", "true", "yes", "on")
+
+        def _json_str(raw_val) -> str:
+            try:
+                v = json.loads(raw_val)
+                return str(v or "").strip()
+            except Exception:
+                return str(raw_val or "").strip()
+
+        g_ol_url_row = conn.execute("SELECT value FROM settings WHERE key='media_strm_openlist_url'").fetchone()
+        g_ol_url = _json_str(g_ol_url_row[0]) if g_ol_url_row else ""
+        for acc_row in conn.execute("SELECT id FROM accounts").fetchall():
+            aid = int(acc_row[0])
+            mode_exists = conn.execute(
+                "SELECT 1 FROM account_settings WHERE account_id=? AND key='media_strm_mode'", (aid,)
+            ).fetchone()
+            if mode_exists:
+                continue
+            kv = {
+                r[0]: r[1]
+                for r in conn.execute(
+                    "SELECT key, value FROM account_settings WHERE account_id=? AND key IN "
+                    "('media_strm_enabled','media_strm_openlist_url','media_strm_openlist_mount')",
+                    (aid,),
+                ).fetchall()
+            }
+            eff_on = _json_bool(kv["media_strm_enabled"]) if "media_strm_enabled" in kv else False
+            eff_url = _json_str(kv["media_strm_openlist_url"]) if "media_strm_openlist_url" in kv else g_ol_url
+            eff_mount = _json_str(kv["media_strm_openlist_mount"]) if "media_strm_openlist_mount" in kv else ""
+            if eff_on and eff_url and eff_mount:
+                conn.execute(
+                    "INSERT OR IGNORE INTO account_settings(account_id,key,value) VALUES(?,?,?)",
+                    (aid, "media_strm_mode", json.dumps("openlist")),
+                )
+                conn.execute(
+                    "INSERT OR IGNORE INTO account_settings(account_id,key,value) VALUES(?,?,?)",
+                    (aid, "media_strm_link_channel", json.dumps("openlist")),
+                )
+    except Exception:
+        pass
+
     return _warnings
 
 

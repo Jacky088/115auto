@@ -332,15 +332,20 @@ html.dark .header { background: rgba(18, 20, 28, 0.82); }
 
 /* 移动端防重叠适配 */
 @media (max-width: 768px) {
-  .menu-btn { display: inline-flex; padding: 4px; margin-right: -2px; flex-shrink: 0; }
-  /* 仅覆写左右内边距，保留顶部安全区 padding-top 避让系统状态栏 */
-  .header { padding-left: 8px; padding-right: 8px; gap: 6px; }
-  .header-left { gap: 6px; min-width: 0; flex: 1 1 auto; overflow: hidden; }
-  .header-title { font-size: var(--fs-title); gap: 6px; min-width: 0; flex: 0 1 auto; overflow: hidden; }
+  .menu-btn { display: inline-flex; width: 34px; height: 34px; padding: 4px; margin-right: -2px; flex-shrink: 0; }
+  /* 提升移动端顶栏舒适高度至 58px，仅覆写左右内边距，保留顶部安全区避让 */
+  .header {
+    height: calc(58px + var(--header-safe-top)) !important;
+    padding-left: 10px;
+    padding-right: 10px;
+    gap: 6px;
+  }
+  .header-left { gap: 7px; min-width: 0; flex: 1 1 auto; overflow: hidden; }
+  .header-title { font-size: var(--fs-title); gap: 7px; min-width: 0; flex: 0 1 auto; overflow: hidden; }
   .header-title .title-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: none; }
   .mobile-status-btn {
     display: inline-flex; align-items: center; gap: 5px;
-    height: 26px; padding: 0 9px; border-radius: 999px;
+    height: 28px; padding: 0 10px; border-radius: 999px;
     font-size: 12px; font-weight: 600; white-space: nowrap;
     cursor: pointer; flex-shrink: 0;
     border: 1px solid var(--glass-border); background: var(--saas-hover); color: var(--saas-text-main);
@@ -352,25 +357,25 @@ html.dark .header { background: rgba(18, 20, 28, 0.82); }
   .mobile-status-btn.is-space { background: rgba(239, 68, 68, 0.12); border-color: rgba(239, 68, 68, 0.38); color: #dc2626; }
   .mobile-status-caret { font-size: 10px; opacity: 0.75; }
   .user-name { display: none; }
-  .user-chip { padding: 1px 2px; gap: 0; }
+  .user-chip { padding: 2px; gap: 0; }
   .user-chip .el-icon { display: none !important; }
-  .header-right { gap: 3px; flex-shrink: 0; margin-left: auto; }
-  .theme-btn { width: 28px; height: 28px; padding: 2px; flex-shrink: 0; }
-  .avatar { width: 26px; height: 26px; font-size: var(--fs-caption); }
-  .acc-switch-name { max-width: 58px; }
-  .acc-switch-btn { padding: 0 7px; gap: 4px; margin-right: 2px; height: 28px; font-size: 12px; }
+  .header-right { gap: 4px; flex-shrink: 0; margin-left: auto; }
+  .theme-btn { width: 32px; height: 32px; padding: 2px; flex-shrink: 0; }
+  .avatar { width: 28px; height: 28px; font-size: var(--fs-caption); }
+  .acc-switch-name { max-width: 64px; }
+  .acc-switch-btn { padding: 0 9px; gap: 5px; margin-right: 2px; height: 30px; font-size: 12px; }
 }
 @media (max-width: 390px) {
-  .header { padding-left: 6px; padding-right: 6px; gap: 4px; }
-  .header-left { gap: 4px; }
+  .header { padding-left: 8px; padding-right: 8px; gap: 4px; }
+  .header-left { gap: 5px; }
   .header-title { gap: 5px; }
-  .header-title .title-text { font-size: 13.5px; }
-  .mobile-status-btn { height: 24px; padding: 0 6px; font-size: 11.5px; }
+  .header-title .title-text { font-size: 14px; }
+  .mobile-status-btn { height: 26px; padding: 0 7px; font-size: 11.5px; }
   .header-right { gap: 2px; }
-  .theme-btn { width: 26px; height: 26px; }
-  .avatar { width: 25px; height: 25px; }
-  .acc-switch-name { max-width: 48px; }
-  .acc-switch-btn { padding: 0 6px; margin-right: 1px; }
+  .theme-btn { width: 30px; height: 30px; }
+  .avatar { width: 27px; height: 27px; }
+  .acc-switch-name { max-width: 52px; }
+  .acc-switch-btn { padding: 0 7px; margin-right: 1px; height: 28px; }
 }
 @media (max-width: 330px) {
   .header-title .title-text { max-width: 48px; }

@@ -360,8 +360,8 @@ def _entry_row(e: dict, cid: int, path: str, aid: int | None = None) -> tuple:
     full = f"{path.rstrip('/')}/{name}"
     return (
         account_id, cid, str(e.get("id") or ""), name, 1 if e.get("is_dir") else 0,
-        int(e.get("size") or 0), str(e.get("sha1") or ""), str(cid), full,
-        float(e.get("uptime") or 0), time.time(),
+        int(e.get("size") or 0), str(e.get("sha1") or ""), str(e.get("pick_code") or ""),
+        str(cid), full, float(e.get("uptime") or 0), time.time(),
     )
 
 
@@ -376,10 +376,11 @@ def _persist_entries(cid: int, path: str, entries: list[dict], mark_gone: bool =
             if not fid or not name:
                 continue
             conn.execute(
-                "INSERT INTO scan_entries(account_id,cid,file_id,name,is_dir,size,sha1,parent_cid,path,"
-                "uptime,seen_at,gone_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL) "
+                "INSERT INTO scan_entries(account_id,cid,file_id,name,is_dir,size,sha1,pick_code,parent_cid,path,"
+                "uptime,seen_at,gone_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,NULL) "
                 "ON CONFLICT(account_id,cid,file_id) DO UPDATE SET name=excluded.name,"
                 "is_dir=excluded.is_dir,size=excluded.size,sha1=excluded.sha1,"
+                "pick_code=CASE WHEN excluded.pick_code!='' THEN excluded.pick_code ELSE scan_entries.pick_code END,"
                 "parent_cid=excluded.parent_cid,path=excluded.path,"
                 "uptime=excluded.uptime,seen_at=excluded.seen_at,gone_at=NULL",
                 _entry_row(e, cid, path, aid),
@@ -395,10 +396,11 @@ def _persist_entries(cid: int, path: str, entries: list[dict], mark_gone: bool =
 def _read_index(cid: int, account_id: int | None = None) -> list[dict]:
     aid = _pan_mgr.resolve_account_id(account_id)
     rows = db.query(
-        "SELECT file_id,name,is_dir,size,sha1,uptime FROM scan_entries "
+        "SELECT file_id,name,is_dir,size,sha1,pick_code,uptime FROM scan_entries "
         "WHERE account_id=? AND cid=? AND gone_at IS NULL ORDER BY uptime DESC, file_id ASC", (aid, int(cid)))
     return [{"id": r["file_id"], "name": r["name"], "is_dir": bool(r["is_dir"]),
              "size": int(r["size"] or 0), "sha1": r["sha1"] or "",
+             "pick_code": r["pick_code"] or "",
              "uptime": float(r["uptime"] or 0)} for r in rows]
 
 

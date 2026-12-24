@@ -120,6 +120,7 @@ def _credential_file_map() -> dict[str, Path]:
         "115_cookie.txt": config.COOKIE_FILE,
         "secret.key": config.SECRET_FILE,
         "openlist_admin.txt": config.OPENLIST_ADMIN_FILE,
+        "strm_play_secret.key": config.STRM_PLAY_SECRET_FILE,
         "initial_password.txt": auth.INITIAL_PASSWORD_FILE,
         "tg_session.session": config.TG_SESSION_FILE.with_name(config.TG_SESSION_FILE.name + ".session"),
         "tg_session.session-journal": config.TG_SESSION_FILE.with_name(config.TG_SESSION_FILE.name + ".session-journal"),
@@ -129,6 +130,11 @@ def _credential_file_map() -> dict[str, Path]:
         for cf in sorted(cookies_dir.glob("account_*.txt")):
             if cf.is_file() and not cf.is_symlink() and re.fullmatch(r"account_\d+\.txt", cf.name):
                 cmap[f"cookie_{cf.name}"] = cf
+    strm_dir = config.STRM_SECRETS_DIR
+    if strm_dir.exists() and strm_dir.is_dir():
+        for sf in sorted(strm_dir.glob("account_*.key")):
+            if sf.is_file() and not sf.is_symlink() and re.fullmatch(r"account_\d+\.key", sf.name):
+                cmap[f"strm_secret_{sf.name}"] = sf
     return cmap
 
 

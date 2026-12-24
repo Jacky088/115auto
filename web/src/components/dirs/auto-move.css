@@ -182,4 +182,69 @@ html.dark .dirs-page .capsule-seg.is-active {
   .dirs-page .capsule-toggle {
     width: 100%;
   }
+  .dirs-page .am-m-card {
+    gap: 8px;
+  }
+  .dirs-page .am-m-head {
+    align-items: center;
+    gap: 8px;
+  }
+  .dirs-page .am-m-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    flex: 1;
+    min-width: 0;
+  }
+  .dirs-page .am-m-paths {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    min-width: 0;
+  }
+  .dirs-page .am-m-dir-btn {
+    flex: 1 1 0;
+    min-width: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 6px 8px;
+    border: 1px solid var(--saas-line);
+    border-radius: var(--r-sm);
+    background: var(--glass-bg-strong);
+    color: var(--saas-text-main);
+    font-size: var(--fs-caption);
+    cursor: pointer;
+    text-align: left;
+  }
+  .dirs-page .am-m-dir-btn > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+  .dirs-page .am-m-arrow {
+    flex: none;
+    color: var(--text-muted);
+    font-size: 12px;
+  }
+  .dirs-page .am-m-warn {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11.5px;
+    color: var(--text-warn, #d97706);
+    background: rgba(217, 119, 6, 0.08);
+    border: 1px dashed rgba(217, 119, 6, 0.28);
+    border-radius: var(--r-sm);
+    padding: 5px 8px;
+  }
+  .dirs-page .am-m-flag {
+    color: var(--el-color-primary);
+    font-weight: 500;
+  }
+  .dirs-page .am-m-actions > .el-button + .el-button {
+    margin-left: 0;
+  }
 }

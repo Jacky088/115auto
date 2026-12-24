@@ -48,7 +48,7 @@
         <span class="bl-count">共 {{ filteredItems.length }} 条</span>
       </div>
 
-      <el-table :data="pagedItems" size="small" empty-text="暂无条目">
+      <el-table :data="pagedItems" size="small" class="pc-only-table" empty-text="暂无条目">
         <el-table-column prop="value" label="内容" min-width="300" show-overflow-tooltip>
           <template #default="{ row }">
             <span :class="{ mono: blTab === 'file_pattern' }">{{ row.value }}</span>
@@ -63,6 +63,16 @@
           </template>
         </el-table-column>
       </el-table>
+      <div class="mobile-card-list">
+        <el-empty v-if="!pagedItems.length" :image-size="56" description="暂无条目" />
+        <div v-for="row in pagedItems" :key="row.id || row.value" class="m-card-item">
+          <div class="m-card-head">
+            <div class="m-card-title" :class="{ mono: blTab === 'file_pattern' }">{{ row.value }}</div>
+            <el-button type="danger" text size="small" @click="delBlacklistItem(row)">删除</el-button>
+          </div>
+          <div class="m-card-meta"><span>添加：{{ fmtTime(row.created_at) }}</span></div>
+        </div>
+      </div>
       <div v-if="filteredItems.length > PAGE_SIZE" class="bl-pager">
         <el-pagination
           v-model:current-page="blPage"
@@ -86,7 +96,7 @@
       <p class="tip-box is-neutral">
         被黑名单拦截的消息记录。点击内容可查看完整消息（分享链接已高亮）；若确认为误拦，可点击「放行」重新处理。
       </p>
-      <el-table :data="pagedHits" size="small" empty-text="暂无拦截记录" v-loading="blHitsLoading">
+      <el-table :data="pagedHits" size="small" class="pc-only-table" empty-text="暂无拦截记录" v-loading="blHitsLoading">
         <el-table-column prop="created_at" label="时间" width="150">
           <template #default="{ row }">{{ fmtTime(row.created_at) }}</template>
         </el-table-column>
@@ -134,6 +144,25 @@
           </template>
         </el-table-column>
       </el-table>
+      <div class="mobile-card-list" v-loading="blHitsLoading">
+        <el-empty v-if="!pagedHits.length" :image-size="56" description="暂无拦截记录" />
+        <div v-for="row in pagedHits" :key="row.id || row.created_at + row.channel" class="m-card-item">
+          <div class="m-card-head">
+            <div class="m-card-meta" style="gap: 6px">
+              <el-tag size="small" :type="stageTag(row.stage)">{{ stageLabel(row.stage) }}</el-tag>
+              <el-tag size="small" type="danger" effect="plain">{{ row.rule_value || ruleTypeLabel(row.rule_type) }}</el-tag>
+            </div>
+            <span class="m-card-meta mono">@{{ row.channel }}</span>
+          </div>
+          <div class="m-card-sub" @click="openDetail(row)">{{ (row.text || '（无文本）').slice(0, 120) }}</div>
+          <div class="m-card-meta"><span>{{ fmtTime(row.created_at) }}</span></div>
+          <div class="m-card-actions">
+            <el-button text type="primary" size="small" @click="openDetail(row)">详情</el-button>
+            <el-button text type="primary" size="small" @click="releaseHit(row, false)">放行</el-button>
+            <el-button v-if="canRemoveRule(row)" text type="warning" size="small" @click="releaseHit(row, true)">放行并移除</el-button>
+          </div>
+        </div>
+      </div>
       <div v-if="filteredHits.length > PAGE_SIZE" class="bl-pager">
         <el-pagination
           v-model:current-page="hitPage"

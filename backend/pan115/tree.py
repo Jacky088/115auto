@@ -126,6 +126,7 @@ def walk_media_tree(root_cid: int, root_path: str, max_depth: int = 4, max_dirs:
                     "name": e["name"],
                     "size": int(e.get("size") or 0),
                     "sha1": e.get("sha1") or "",
+                    "pick_code": str(e.get("pick_code") or ""),
                     "parent_cid": str(cur_cid),
                     "dir_path": cur_path,
                     "parent_dirs": list(rel_parents),

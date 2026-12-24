@@ -71,7 +71,7 @@ def record_strm_log(
                 str(action or "generate")[:32],
                 str(title or "")[:200],
                 str(strm_path or "")[:500],
-                str(strm_url or "")[:1000],
+                _redact_strm_sig(str(strm_url or ""))[:1000],
                 str(emby_status or "")[:80],
                 str(detail or "")[:300],
                 time.time(),
@@ -83,8 +83,30 @@ def record_strm_log(
         pass
 
 
+def _redact_strm_sig(url: str) -> str:
+    from . import strm_index
+    return strm_index.redact_strm_url_sig(url)
+
+
 def normalize_openlist_url(raw: str) -> str:
     return str(raw or "").strip().rstrip("/")
+
+
+def normalize_gateway_url(raw: str) -> str:
+    return str(raw or "").strip().rstrip("/")
+
+
+def resolve_strm_mode(settings: dict) -> str:
+    """解析当前生效模式：`gateway`（内置 302 网关）或 `openlist`（/d/ 兼容）。
+
+    兼容性兜底：调用方未显式传入 `media_strm_mode` 且仅配置了 OpenList `/d/` 参数时，自动按 `openlist` 处理。
+    """
+    raw = str(settings.get("media_strm_mode") or "").strip().lower()
+    if raw in ("gateway", "openlist"):
+        return raw
+    if normalize_openlist_url(settings.get("media_strm_openlist_url") or "") and normalize_mount_prefix(settings.get("media_strm_openlist_mount") or "") and not normalize_gateway_url(settings.get("media_strm_gateway_url") or ""):
+        return "openlist"
+    return "gateway"
 
 
 def normalize_mount_prefix(raw: str) -> str:
@@ -101,6 +123,24 @@ def normalize_pan_root(raw: str) -> str:
 
 def check_strm_prerequisites(settings: dict) -> str:
     """返回阻止 STRM 生成的用户可读原因；空串表示前置条件已满足。"""
+    mode = resolve_strm_mode(settings)
+    if mode == "gateway":
+        gw = normalize_gateway_url(settings.get("media_strm_gateway_url") or "")
+        if not gw:
+            return "尚未配置内置 302 网关外部访问地址，请先在「STRM 直链与 Emby 联动」中填写并保存"
+        region = str(settings.get("media_strm_deploy_region") or db.get_setting("media_strm_deploy_region", "domestic") or "domestic").strip().lower()
+        channel = str(settings.get("media_strm_link_channel") or "p115_cookie").strip().lower()
+        if region == "overseas":
+            if channel == "p115_cookie":
+                return "海外隔离模式下禁止使用 Cookie 302 取链，请先将取链通道切换为「OpenList 内网代取」"
+            if channel == "openlist":
+                from ... import openlist as ol
+                ol_cfg = ol.get_openlist_settings()
+                if not ol_cfg.get("enabled") or not ol.read_admin_password():
+                    return "海外隔离模式需先启用 OpenList 服务并配置内网管理员凭据（保护主 Cookie，严禁回退）"
+                if not str(settings.get("media_openlist_fs_mount") or "").strip():
+                    return "当前工作区尚未绑定 OpenList 存储挂载映射，请先完成映射校验后再生成 STRM"
+        return ""
     if not normalize_openlist_url(settings.get("media_strm_openlist_url") or ""):
         return "尚未配置 OpenList 访问地址，请先在「STRM 直链与 Emby 联动」中填写并保存"
     if not normalize_mount_prefix(settings.get("media_strm_openlist_mount") or ""):
@@ -109,8 +149,8 @@ def check_strm_prerequisites(settings: dict) -> str:
 
 
 def strm_mapping_warning(settings: dict, service_enabled: bool) -> str:
-    """OpenList 服务已启用但账户未映射时返回非阻断提示（不阻止 STRM 生成）。"""
-    if not service_enabled:
+    """OpenList 服务已启用但账户未映射时返回非阻断提示（不阻止 OpenList 兼容模式 STRM 生成）。"""
+    if not service_enabled or resolve_strm_mode(settings) == "gateway":
         return ""
     st_id = str(settings.get("media_openlist_storage_id") or "").strip()
     fs_m = str(settings.get("media_openlist_fs_mount") or "").strip()
@@ -120,6 +160,17 @@ def strm_mapping_warning(settings: dict, service_enabled: bool) -> str:
         "当前账户尚未完成 OpenList 挂载映射，建议先到「媒体中心 → 策略与设置」"
         "执行映射校验；本次仍会按已保存的 STRM 地址生成。"
     )
+
+
+def build_gateway_strm_url(account_id: int, pick_code: str, filename: str, settings: dict) -> str:
+    """构造内置 302 网关签名地址（`filename` 仅作后缀语义提示，不参与 HMAC 计算）。"""
+    from . import strm_index
+    base = normalize_gateway_url(settings.get("media_strm_gateway_url") or "")
+    pc = str(pick_code or "").strip()
+    clean_name = str(filename or "video.mkv").replace("/", "_").replace("\\", "_").strip() or "video.mkv"
+    enc_name = quote(clean_name, safe="")
+    sig = strm_index.sign_strm_play(account_id, pc)
+    return f"{base}/api/strm/play/{int(account_id)}/{pc}/{enc_name}?sig={sig}"
 
 
 def build_strm_url(pan_full_path: str, settings: dict) -> str:
@@ -147,27 +198,54 @@ def write_strm_files(
     settings: dict,
     action: str = "generate",
     stats_out: dict | None = None,
+    cancel_cb=None,
 ) -> list[str]:
-    """在本地元数据目录同级位置写出 `.strm` 文件（与 `.nfo` 同名对齐）。"""
+    """在本地元数据目录同级位置写出 `.strm` 文件（兼容内置 302 网关与 OpenList `/d/` 双模式）。"""
     if not settings.get("media_strm_enabled"):
         return []
-    base = normalize_openlist_url(settings.get("media_strm_openlist_url") or "")
-    mount = normalize_mount_prefix(settings.get("media_strm_openlist_mount") or "")
-    if not base or not mount:
-        return []
+    mode = resolve_strm_mode(settings)
+    aid = _pan_mgr.resolve_account_id(settings.get("account_id"))
+    if mode == "gateway":
+        if not normalize_gateway_url(settings.get("media_strm_gateway_url") or ""):
+            return []
+    else:
+        if not normalize_openlist_url(settings.get("media_strm_openlist_url") or "") or not normalize_mount_prefix(settings.get("media_strm_openlist_mount") or ""):
+            return []
 
+    from . import strm_index, strm_sync
     meta_dir.mkdir(parents=True, exist_ok=True)
     meta_root_resolved = meta_dir.resolve()
-    aid = _pan_mgr.resolve_account_id(settings.get("account_id"))
+    items = placed_items or []
+    sync_subs = (mode == "gateway") and bool(settings.get("media_strm_sync_subtitles", True))
+    if mode == "gateway":
+        items = strm_index.enrich_items_pick_code_and_subs(
+            items,
+            account_id=aid,
+            sync_subtitles=sync_subs,
+            dir_cache=stats_out.get("_dir_cache") if isinstance(stats_out, dict) else None,
+            cancel_cb=cancel_cb,
+        )
+
     written: list[str] = []
     unchanged = 0
-    for item in placed_items or []:
+    skipped_no_pick_code = 0
+    for item in items:
+        if cancel_cb and cancel_cb():
+            break
         dest_path = str(item.get("dest_path") or "").strip().rstrip("/")
         dest_name = str(item.get("dest_name") or "").strip()
         if not dest_path or not dest_name:
             continue
         pan_full = f"{dest_path}/{dest_name}" if dest_path != "/" else f"/{dest_name}"
-        url = build_strm_url(pan_full, settings)
+        pc = str(item.get("pick_code") or "").strip()
+        if mode == "gateway":
+            if not strm_index.is_valid_pick_code(pc):
+                skipped_no_pick_code += 1
+                logstream.warn("strm", f"跳过生成 .strm（缺少有效 pick_code）：{dest_name}", account_id=aid)
+                continue
+            url = build_gateway_strm_url(aid, pc, dest_name, settings)
+        else:
+            url = build_strm_url(pan_full, settings)
         if kind == "tv":
             sn = int(item.get("season") if item.get("season") is not None else 1)
             s_dir = meta_dir / f"Season {sn:02d}"
@@ -181,6 +259,35 @@ def write_strm_files(
             strm_path = (meta_dir / f"{safe_stem}.strm").resolve()
         if not strm_path.is_relative_to(meta_root_resolved):
             continue
+
+        synced_subs: list[str] = []
+        if sync_subs and item.get("subtitles"):
+            synced_subs = strm_sync.sync_subtitles_for_item(
+                account_id=aid,
+                target_dir=strm_path.parent,
+                video_stem=safe_stem,
+                subtitles=list(item.get("subtitles") or []),
+                settings=settings,
+                video_pan_dir=dest_path,
+            )
+
+        if mode == "gateway" or pc:
+            try:
+                strm_index.upsert_strm_index(
+                    account_id=aid,
+                    task_id=int(item.get("task_id") or 0),
+                    file_id=str(item.get("file_id") or ""),
+                    pick_code=pc,
+                    sha1=str(item.get("sha1") or ""),
+                    size=int(item.get("size") or 0),
+                    pan_path=pan_full,
+                    local_meta_dir=str(meta_root_resolved),
+                    local_strm_path=str(strm_path),
+                    local_sub_paths=synced_subs if sync_subs else None,
+                )
+            except Exception as ie:
+                logstream.warn("strm", f"写入 STRM 索引失败（{dest_name}）：{ie}", account_id=aid)
+
         content = url + "\n"
         try:
             if strm_path.exists() and strm_path.read_text(encoding="utf-8") == content:
@@ -195,6 +302,7 @@ def write_strm_files(
                         account_id=aid, prune=False)
     if stats_out is not None:
         stats_out["unchanged"] = int(stats_out.get("unchanged") or 0) + unchanged
+        stats_out["skipped_no_pick_code"] = int(stats_out.get("skipped_no_pick_code") or 0) + skipped_no_pick_code
     if written:
         _prune_strm_logs(aid)
         logstream.info("strm", f"🎞 已写入 {len(written)} 个 .strm 文件：{meta_dir.name}", account_id=aid)
@@ -263,6 +371,8 @@ def _infer_grouped_tv_items(task_row: dict, meta_dir: Path, account_id: int | No
         if (sn, stem) not in seen_stems:
             seen_stems.add((sn, stem))
             real_placed.append({
+                "task_id": int(task_row.get("id") or 0),
+                "file_id": fid,
                 "dest_path": eff_dp,
                 "dest_name": dn,
                 "season": sn,
@@ -297,15 +407,14 @@ def _infer_grouped_tv_items(task_row: dict, meta_dir: Path, account_id: int | No
 
 
 def rebuild_all_strm(settings: dict, progress_cb=None, cancel_cb=None, account_id: int | None = None) -> dict:
-    """依据已刮削完成记录批量补全或重写本地 `.strm` 文件（零 TMDB / 零 115 请求）。"""
+    """依据已刮削完成记录批量补全或重写本地 `.strm` 文件（网关模式支持按父目录批量回填 `pick_code`）。"""
     aid = _pan_mgr.resolve_account_id(account_id if account_id is not None else settings.get("account_id"))
-    base = normalize_openlist_url(settings.get("media_strm_openlist_url") or "")
-    mount = normalize_mount_prefix(settings.get("media_strm_openlist_mount") or "")
-    if not base or not mount:
-        raise ValueError("请先配置并保存 OpenList 公网地址与挂载路径前缀")
+    blocked = check_strm_prerequisites(settings)
+    if blocked:
+        raise ValueError(blocked)
 
     rows = db.query(
-        "SELECT id, media_type, target_path, target_name, selected_title, selected_year, selected_tmdb_id, "
+        "SELECT id, file_id, media_type, target_path, target_name, selected_title, selected_year, selected_tmdb_id, "
         "local_meta_dir, parsed_json "
         "FROM media_tasks WHERE account_id=? AND status='done' AND local_meta_dir!='' AND target_path!=''",
         (aid,),
@@ -319,7 +428,9 @@ def rebuild_all_strm(settings: dict, progress_cb=None, cancel_cb=None, account_i
     files_written = 0
     files_unchanged = 0
     skipped_outside = 0
+    skipped_no_pick_code = 0
     groups_map: dict[str, dict] = {}
+    dir_cache: dict[str, dict] = {}
     cancelled = False
     for idx, raw_row in enumerate(rows, 1):
         if cancel_cb and cancel_cb():
@@ -362,6 +473,11 @@ def rebuild_all_strm(settings: dict, progress_cb=None, cancel_cb=None, account_i
             base_sn = parse_season_number(posixpath.basename(tpath)) if tpath else None
             sn = base_sn if base_sn is not None else 1
             placed = [{
+                "task_id": int(row.get("id") or 0),
+                "file_id": str(row.get("file_id") or ""),
+                "pick_code": str(p_obj.get("_pick_code") or ""),
+                "sha1": str(p_obj.get("_sha1") or ""),
+                "size": int(p_obj.get("_size") or 0),
                 "dest_path": tpath,
                 "dest_name": clean_name,
                 "season": sn,
@@ -369,9 +485,10 @@ def rebuild_all_strm(settings: dict, progress_cb=None, cancel_cb=None, account_i
                 "title": str(row.get("selected_title") or ""),
             }]
 
-        w_stats: dict = {}
-        written = write_strm_files(meta_dir, kind, placed, local_settings, action="rebuild", stats_out=w_stats)
+        w_stats: dict = {"_dir_cache": dir_cache}
+        written = write_strm_files(meta_dir, kind, placed, local_settings, action="rebuild", stats_out=w_stats, cancel_cb=cancel_cb)
         files_unchanged += int(w_stats.get("unchanged") or 0)
+        skipped_no_pick_code += int(w_stats.get("skipped_no_pick_code") or 0)
         if written:
             tasks_ok += 1
             files_written += len(written)
@@ -397,11 +514,15 @@ def rebuild_all_strm(settings: dict, progress_cb=None, cancel_cb=None, account_i
             account_id=aid,
         )
     if cancelled:
-        logstream.warn("strm", f"⏸ STRM 生成已安全中断：中断前共扫描 {min(idx, total)} 个任务，写入 {files_written} 个（已最新 {files_unchanged} 个）", account_id=aid)
-    elif files_written == 0 and files_unchanged > 0:
-        logstream.info("strm", f"🔄 STRM 检查完成：共检查 {total} 个任务，全部 {files_unchanged} 个 .strm 已是最新无需改写", account_id=aid)
+        logstream.warn("strm", f"⏸ STRM 生成已安全中断：中断前共扫描 {min(idx, total)} 个任务，写入 {files_written} 个（已最新 {files_unchanged} 个，缺 pick_code 跳过 {skipped_no_pick_code} 个）", account_id=aid)
     else:
-        logstream.info("strm", f"🔄 批量重建 .strm 完成：共扫描 {total} 个任务，生成 {tasks_ok} 个影视目录、写入 {files_written} 个（已最新 {files_unchanged} 个）", account_id=aid)
+        from . import strm_audit
+        strm_audit.clear_strm_rebuild_needed(aid)
+        skip_note = f"，缺 pick_code 跳过 {skipped_no_pick_code} 个" if skipped_no_pick_code else ""
+        if files_written == 0 and files_unchanged > 0 and not skipped_no_pick_code:
+            logstream.info("strm", f"🔄 STRM 检查完成：共检查 {total} 个任务，全部 {files_unchanged} 个 .strm 已是最新无需改写", account_id=aid)
+        else:
+            logstream.info("strm", f"🔄 批量重建 .strm 完成：共扫描 {total} 个任务，生成 {tasks_ok} 个影视目录、写入 {files_written} 个（已最新 {files_unchanged} 个{skip_note}）", account_id=aid)
     return {
         "ok": not cancelled,
         "cancelled": cancelled,
@@ -409,6 +530,7 @@ def rebuild_all_strm(settings: dict, progress_cb=None, cancel_cb=None, account_i
         "files": files_written,
         "unchanged": files_unchanged,
         "skipped_outside": skipped_outside,
+        "skipped_no_pick_code": skipped_no_pick_code,
         "total_groups": len(groups_list),
         "groups": groups_list[:20],
     }
@@ -493,7 +615,8 @@ async def _execute_strm_queue_scoped(aid: int, trigger: str) -> dict:
             if res.get("cancelled"):
                 outcome = "cancelled"
             if (files_written > 0 or (trigger == "manual" and files_unchanged > 0)) and settings.get("media_emby_auto_refresh"):
-                emby_res = await asyncio.to_thread(notify_emby_refresh, settings)
+                changed_dirs = [str(g.get("meta_dir") or "") for g in (res.get("groups") or []) if g.get("meta_dir")]
+                emby_res = await asyncio.to_thread(notify_emby_refresh, settings, changed_dirs)
                 emby_notified = bool(emby_res.get("ok"))
                 emby_status = "notified" if emby_notified else ("skipped" if emby_res.get("skipped") else "failed")
             elif settings.get("media_emby_auto_refresh"):
@@ -524,6 +647,9 @@ async def _execute_strm_queue_scoped(aid: int, trigger: str) -> dict:
     import uuid
     if res.get("skipped_outside"):
         warnings.append(f"已跳过 {res['skipped_outside']} 个不在当前本地元数据根目录下的历史刮削任务")
+    skipped_no_pc = int(res.get("skipped_no_pick_code") or 0)
+    if skipped_no_pc:
+        warnings.append(f"有 {skipped_no_pc} 个文件因缺少有效 pick_code 被跳过，请确认是否已在 115 删除或移出原目录（详见系统日志）")
     elapsed_sec = int(round(time.monotonic() - started_at))
     latest_report = {
         "batch_id": f"strm_{uuid.uuid4().hex[:8]}",
@@ -534,6 +660,7 @@ async def _execute_strm_queue_scoped(aid: int, trigger: str) -> dict:
         "tasks_ok": tasks_ok,
         "files_written": files_written,
         "files_unchanged": files_unchanged,
+        "skipped_no_pick_code": skipped_no_pc,
         "emby_status": emby_status,
         "total_groups": int(res.get("total_groups") or 0),
         "groups": list(res.get("groups") or [])[:20],
@@ -560,14 +687,43 @@ async def _execute_strm_queue_scoped(aid: int, trigger: str) -> dict:
     return result_payload
 
 
-def notify_emby_refresh(settings: dict) -> dict:
-    """通知 Emby 刷新媒体库（失败仅记录日志，不中断刮削主流程）。"""
+def _map_local_dir_to_emby(local_dir: str, settings: dict) -> str:
+    lp = str(settings.get("media_strm_emby_local_prefix") or "").strip().rstrip("/")
+    cp = str(settings.get("media_strm_emby_container_prefix") or "").strip().rstrip("/")
+    if not lp or not cp:
+        return ""
+    norm_d = str(local_dir or "").strip().replace("\\", "/")
+    norm_lp = lp.replace("\\", "/")
+    if norm_d == norm_lp or norm_d.startswith(norm_lp + "/"):
+        rel = norm_d[len(norm_lp):].lstrip("/")
+        return f"{cp}/{rel}" if rel else cp
+    return ""
+
+
+def notify_emby_refresh(settings: dict, changed_dirs: list[str] | None = None) -> dict:
+    """通知 Emby 刷新媒体库：配置了路径映射且目录 <= 20 个时优先精准局部刷新，否则回退全库刷新。"""
     emby_url = str(settings.get("media_emby_url") or "").strip().rstrip("/")
     api_key = str(settings.get("media_emby_api_key") or "").strip()
     aid = _pan_mgr.resolve_account_id(settings.get("account_id"))
     if not emby_url or not api_key:
         return {"ok": False, "skipped": True, "msg": "未配置 Emby 地址或 API Key"}
+    mapped: list[str] = []
+    for d in (changed_dirs or []):
+        mp = _map_local_dir_to_emby(d, settings)
+        if mp and mp not in mapped:
+            mapped.append(mp)
     try:
+        if mapped and len(mapped) <= 20:
+            payload = {"Updates": [{"Path": p, "UpdateType": "Created"} for p in mapped]}
+            rp = httpx.post(
+                f"{emby_url}/emby/Library/Media/Updated",
+                json=payload,
+                headers={"X-Emby-Token": api_key},
+                timeout=8.0,
+            )
+            if rp.status_code in (200, 204):
+                logstream.info("strm", f"📺 已精准通知 Emby 局部刷新 {len(mapped)} 个媒体目录", account_id=aid)
+                return {"ok": True, "partial": True, "count": len(mapped)}
         # 优先使用请求头传递 API Key，避免出现在 URL/访问日志/代理日志中
         resp = httpx.post(
             f"{emby_url}/emby/Library/Refresh",

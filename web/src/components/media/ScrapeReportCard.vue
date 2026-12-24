@@ -1,6 +1,5 @@
 <template>
   <div class="pipe-node">
-    <div class="pipe-dot">4</div>
     <div class="pipe-box pipe-ledger">
       <div class="pipe-head has-body">
         <div class="pipe-title">最近一轮刮削战报</div>
@@ -36,7 +35,7 @@
           </div>
         </div>
 
-        <el-table v-if="report.groups && report.groups.length" :data="report.groups" stripe size="small">
+        <el-table v-if="report.groups && report.groups.length" :data="report.groups" stripe size="small" class="pc-only-table">
           <el-table-column label="作品 / 剧集" min-width="220" show-overflow-tooltip>
             <template #default="{ row }">
               <span>{{ row.media_type === 'tv' ? '📺' : '🎬' }} {{ row.title }}</span>
@@ -64,6 +63,21 @@
           </el-table-column>
           <el-table-column prop="target_disp" label="目标规范路径" min-width="230" show-overflow-tooltip />
         </el-table>
+        <div v-if="report.groups && report.groups.length" class="mobile-card-list">
+          <div v-for="(row, idx) in report.groups" :key="row.target_disp || idx" class="m-card-item">
+            <div class="m-card-head">
+              <div class="m-card-title">{{ row.media_type === 'tv' ? '📺' : '🎬' }} {{ row.title }}<span v-if="row.year" class="step-meta"> ({{ row.year }})</span></div>
+              <el-tag size="small" effect="plain">{{ row.count }} {{ row.media_type === 'tv' ? '集' : (row.is_bdmv ? '套' : '部') }}</el-tag>
+            </div>
+            <div class="m-card-meta">
+              <el-tag v-if="row.tmdb_id" size="small" effect="plain">TMDB {{ row.tmdb_id }}</el-tag>
+              <el-tag v-if="row.has_nfo" size="small" type="success" effect="plain">NFO</el-tag>
+              <el-tag v-if="row.has_poster" size="small" type="success" effect="plain">海报</el-tag>
+              <el-tag v-if="row.has_strm" size="small" type="primary" effect="plain">STRM</el-tag>
+            </div>
+            <div class="m-card-sub">目标：{{ row.target_disp }}<span v-if="row.sub_count > 0">（含 {{ row.sub_count }} 字幕）</span></div>
+          </div>
+        </div>
         <div v-else class="empty-box">
           本轮无新落盘作品（{{ (report.need_confirm || 0) > 0 ? '请先在上方「待核对与提交队列」选片确认' : '已全部达标或跳过' }}）。
         </div>

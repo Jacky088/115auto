@@ -244,6 +244,7 @@ def _scan_rules_sync(
                             "name": sub_fn,
                             "size": int(s_entry.get("size") or 0),
                             "sha1": s_entry.get("sha1") or "",
+                            "pick_code": str(s_entry.get("pick_code") or ""),
                             "lang_tag": lang_tag,
                             "ext": os.path.splitext(strip_duplicate_suffix(sub_fn)[0])[1].lower(),
                         })
@@ -269,6 +270,7 @@ def _scan_rules_sync(
                 "parent_dirs": pdirs,
                 "size": int(f.get("size") or 0),
                 "sha1": f.get("sha1") or "",
+                "pick_code": str(f.get("pick_code") or ""),
                 "is_bdmv": False,
                 "parsed": pm,
                 "subtitles": matched_subs,

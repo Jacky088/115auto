@@ -29,7 +29,7 @@
       <el-button link type="primary" size="small" @click="$router.push('/files')">前往网盘文件 →</el-button>
     </div>
 
-    <el-table :data="rows" size="small" v-loading="loading" stripe style="width: 100%" empty-text="暂无重复清理记录">
+    <el-table :data="rows" size="small" v-loading="loading" stripe style="width: 100%" class="pc-only-table" empty-text="暂无重复清理记录">
       <el-table-column label="清理时间" width="150">
         <template #default="{ row }">{{ fmtTime(row.created_at) }}</template>
       </el-table-column>
@@ -53,6 +53,26 @@
         <template #default="{ row }">{{ row.note || row.error || '—' }}</template>
       </el-table-column>
     </el-table>
+
+    <div class="mobile-card-list" v-loading="loading">
+      <el-empty v-if="!loading && !rows.length" :image-size="56" description="暂无重复清理记录" />
+      <div v-for="row in rows" :key="row.id || row.file_path + row.created_at" class="m-card-item">
+        <div class="m-card-head">
+          <div class="m-card-title">{{ row.file_name }}</div>
+          <el-tag :type="row.status === 'deleted' ? 'success' : 'danger'" size="small">
+            {{ row.status === 'deleted' ? '已入回收站' : '失败' }}
+          </el-tag>
+        </div>
+        <div class="m-card-meta">
+          <span>{{ row.size ? fmtSize(row.size) : '-' }}</span>
+          <span v-if="row.batch_id">#{{ row.batch_id }}</span>
+          <span>{{ fmtTime(row.created_at) }}</span>
+        </div>
+        <div class="m-card-sub">原路径：{{ row.file_path }}</div>
+        <div v-if="row.sha1" class="m-card-meta mono">SHA1：{{ row.sha1.slice(0, 12) }}</div>
+        <div v-if="row.note || row.error" :class="row.error ? 'm-card-err' : 'm-card-sub'">{{ row.note || row.error }}</div>
+      </div>
+    </div>
 
     <el-pagination
       v-if="total > 0"

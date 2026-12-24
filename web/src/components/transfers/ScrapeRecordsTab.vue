@@ -21,7 +21,7 @@
       <el-button :loading="loading" @click="load">刷新</el-button>
     </div>
 
-    <el-table :data="rows" size="small" v-loading="loading" stripe style="width: 100%" empty-text="暂无媒体刮削记录">
+    <el-table :data="rows" size="small" v-loading="loading" stripe style="width: 100%" class="pc-only-table" empty-text="暂无媒体刮削记录">
       <el-table-column label="时间" width="150">
         <template #default="{ row }">{{ fmtTime(row.finished_at || row.updated_at || row.created_at) }}</template>
       </el-table-column>
@@ -85,6 +85,29 @@
         </template>
       </el-table-column>
     </el-table>
+
+    <div class="mobile-card-list" v-loading="loading">
+      <el-empty v-if="!loading && !rows.length" :image-size="56" description="暂无媒体刮削记录" />
+      <div v-for="row in rows" :key="row.id" class="m-card-item">
+        <div class="m-card-head">
+          <div class="m-card-title">{{ row.selected_title || row.orig_name }}<span v-if="row.selected_year"> ({{ row.selected_year }})</span></div>
+          <el-tag :type="statusType(row.status)" size="small">{{ statusLabel(row.status) }}</el-tag>
+        </div>
+        <div class="m-card-meta">
+          <span v-if="row.selected_tmdb_id" class="mono">TMDB {{ row.selected_tmdb_id }}</span>
+          <el-tag v-if="row.local_meta_dir" type="success" effect="plain" size="small">元数据已落盘</el-tag>
+          <span>{{ fmtTime(row.finished_at || row.updated_at || row.created_at) }}</span>
+        </div>
+        <div class="m-card-sub">原名：{{ row.orig_name }}</div>
+        <div v-if="row.target_path" class="m-card-sub">目标：{{ row.target_path }}</div>
+        <div v-if="reasonText(row) && reasonText(row) !== '—'" :class="row.error ? 'm-card-err' : 'm-card-sub'">{{ reasonText(row) }}</div>
+        <div v-if="(row.status === 'done' && row.local_meta_dir) || row.status === 'done' || row.status === 'skipped' || row.status === 'failed' || row.status === 'need_confirm' || row.status === 'staged'" class="m-card-actions">
+          <el-button v-if="row.status === 'done' && row.local_meta_dir" text type="primary" size="small" @click="openMetaModal(row)">查看元数据</el-button>
+          <el-button v-if="row.status === 'done' || row.status === 'skipped'" text type="warning" size="small" @click="manualDialogRef?.open(row, 'rebind')">纠偏改绑</el-button>
+          <el-button v-else-if="row.status === 'failed' || row.status === 'need_confirm' || row.status === 'staged'" text type="primary" size="small" @click="goProcessTask(row)">前往处理</el-button>
+        </div>
+      </div>
+    </div>
 
     <ScrapeMetaDialog v-model="metaDialog.open" :task-id="metaDialog.taskId" :data="metaDialog.data" />
     <ScrapeManualDialog ref="manualDialogRef" @done="load" />

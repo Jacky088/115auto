@@ -1,20 +1,31 @@
-.files-page .files-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: space-between; }
-.files-page .crumbs { display: flex; align-items: center; gap: 2px; flex-wrap: wrap; min-width: 0; flex: 1; }
-.files-page .nav-btn { padding: 4px 6px; height: 28px; color: var(--el-color-primary); }
-.files-page .crumb-icon-btn { padding: 4px 6px; height: 26px; color: var(--saas-text-sub); margin-left: 2px; }
+.files-page .files-head { display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; justify-content: space-between; }
+.files-page .crumbs {
+  display: flex; align-items: center; gap: 2px; flex-wrap: nowrap;
+  min-width: 0; flex: 1 1 280px; overflow-x: auto; scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+.files-page .crumbs::-webkit-scrollbar { display: none; }
+.files-page .crumbs > * { flex-shrink: 0; }
+.files-page .nav-btn { padding: 4px 6px; height: 28px; color: var(--el-color-primary); flex-shrink: 0; }
+.files-page .crumb-icon-btn { padding: 4px 6px; height: 26px; color: var(--saas-text-sub); margin-left: 2px; flex-shrink: 0; }
 .files-page .crumb-icon-btn:hover { color: var(--el-color-primary); }
 .files-page .crumb-icon-btn.is-starred { color: #f0a020; }
 .files-page .crumb {
   border: 0; background: none; color: var(--saas-text-sub); font-size: var(--fs-body);
   padding: 4px 7px; border-radius: var(--r-sm); cursor: pointer; max-width: 220px;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex-shrink: 0;
 }
 .files-page .crumb:hover { color: var(--el-color-primary); background: var(--el-color-primary-light-9); }
 .files-page .crumb.current { color: var(--saas-text-main); font-weight: 600; cursor: default; }
 .files-page .crumb-ellipsis { padding: 4px 6px; font-weight: 600; }
 .files-page .search-title { max-width: 360px; }
 .files-page .crumb-sep { color: #c0cbe3; font-size: var(--fs-caption); }
-.files-page .head-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.files-page .head-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; flex: 0 0 auto; max-width: 100%; }
+@media (max-width: 1180px) {
+  .files-page .crumbs { flex: 1 1 100%; }
+  .files-page .head-actions { width: 100%; }
+  .files-page .head-actions .search-input { flex: 1 1 180px; width: auto; }
+}
 .files-page .scope-select { width: 102px; }
 .files-page .search-input { width: 240px; }
 .files-page .bookmark-bar {
@@ -640,4 +651,5 @@ html.dark .file-ctx-menu {
   opacity: 0;
   transform: scale(0.97);
 }
+
 

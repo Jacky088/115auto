@@ -4,7 +4,6 @@
 
   <!-- 节点 1：清理规则 -->
   <div class="pipe-node">
-    <div class="pipe-dot">1</div>
     <div class="pipe-box">
       <div class="pipe-head has-body">
         <div class="pipe-title">清理规则（按 SHA1 查重）</div>
@@ -14,7 +13,7 @@
       </div>
 
     <div v-if="dedupeRules.length" class="active-rules-table">
-      <el-table :data="dedupeRules" size="small" stripe>
+      <el-table :data="dedupeRules" size="small" stripe class="pc-only-table">
         <el-table-column prop="name" label="规则名称" min-width="120" />
         <el-table-column prop="source_dir" label="扫描目录" min-width="190" />
         <el-table-column label="扫描范围" width="105" align="center">
@@ -40,6 +39,26 @@
           </template>
         </el-table-column>
       </el-table>
+      <div class="mobile-card-list">
+        <div v-for="row in dedupeRules" :key="row.id" class="m-card-item">
+          <div class="m-card-head">
+            <div class="m-card-title">{{ row.name }}</div>
+            <el-switch :model-value="!!row.enabled" size="small" @change="(v) => toggleDedupeRule(row, v)" />
+          </div>
+          <div class="m-card-meta">
+            <el-tag size="small" effect="plain" :type="row.include_subdirs ? 'primary' : 'info'">
+              {{ row.include_subdirs ? '含子目录' : '仅当前层' }}
+            </el-tag>
+            <span>忽略小于：{{ row.min_size_mb ? `${row.min_size_mb} MB` : '不过滤' }}</span>
+          </div>
+          <div class="m-card-sub">目录：{{ row.source_dir }}</div>
+          <div class="m-card-actions">
+            <el-button text type="primary" size="small" :disabled="!row.enabled || !dedupeEnabled || !status.running || isBusy || dedupePreviewing" @click="previewDedupeRule(row)">扫描预览</el-button>
+            <el-button text type="primary" size="small" @click="ruleDialogRef?.open(row)">编辑</el-button>
+            <el-button text type="danger" size="small" @click="delDedupeRule(row.id)">删除</el-button>
+          </div>
+        </div>
+      </div>
     </div>
     <div v-else class="empty-rules-box">
       <span>当前暂无清理规则。请点击右上角「+ 添加清理规则」配置需要扫描重复文件的目录。</span>
@@ -49,7 +68,6 @@
 
   <!-- 节点 2：执行控制 -->
   <div class="pipe-node">
-    <div class="pipe-dot">2</div>
     <div class="pipe-box">
       <div class="pipe-head">
         <div class="pipe-title">执行控制</div>
@@ -100,7 +118,6 @@
 
   <!-- 节点 3：最近一轮清理战报 -->
   <div class="pipe-node">
-    <div class="pipe-dot">3</div>
     <div class="pipe-box pipe-ledger">
       <div class="pipe-head has-body">
         <div class="pipe-title">最近一轮清理战报</div>
@@ -129,7 +146,7 @@
           </div>
         </div>
 
-        <el-table v-if="latestReport.items && latestReport.items.length" :data="latestReport.items" size="small" stripe max-height="420">
+        <el-table v-if="latestReport.items && latestReport.items.length" :data="latestReport.items" size="small" stripe max-height="420" class="pc-only-table">
           <el-table-column prop="file_name" label="文件名" min-width="190" show-overflow-tooltip />
           <el-table-column prop="file_path" label="原路径" min-width="220" show-overflow-tooltip />
           <el-table-column label="大小" width="95">
@@ -146,6 +163,19 @@
             <template #default="{ row }">{{ row.note || row.error || '—' }}</template>
           </el-table-column>
         </el-table>
+        <div v-if="latestReport.items && latestReport.items.length" class="mobile-card-list">
+          <div v-for="(row, idx) in latestReport.items" :key="row.file_path || idx" class="m-card-item">
+            <div class="m-card-head">
+              <div class="m-card-title">{{ row.file_name }}</div>
+              <el-tag size="small" :type="row.status === 'deleted' ? 'success' : 'danger'">
+                {{ row.status === 'deleted' ? '已入回收站' : '失败' }}
+              </el-tag>
+            </div>
+            <div class="m-card-meta"><span>{{ fmtSizeMb(row.size) || '0 MB' }}</span></div>
+            <div class="m-card-sub">原路径：{{ row.file_path }}</div>
+            <div v-if="row.note || row.error" :class="row.error ? 'm-card-err' : 'm-card-sub'">{{ row.note || row.error }}</div>
+          </div>
+        </div>
         <div v-if="(latestReport.total || 0) > (latestReport.items?.length || 0)" class="tip-block mt8">
           … 其余 {{ latestReport.total - latestReport.items.length }} 项未展开，完整清理明细与按批次/文件名检索请前往「记录查询 → 清理记录」。
         </div>

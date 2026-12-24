@@ -38,6 +38,7 @@ _ACCOUNT_SCOPED_TABLES = (
     "media_tasks",
     "organized_records",
     "media_strm_logs",
+    "media_strm_index",
     "dedupe_rules",
     "dedupe_records",
     "routes",
@@ -60,9 +61,25 @@ ACCOUNT_SETTING_KEYS = frozenset({
     "cookie_ok",
     "media_strm_enabled",
     "media_strm_auto_on_scrape",
+    "media_strm_mode",
+    "media_strm_gateway_url",
+    "media_strm_gateway_allow_loopback",
+    "media_strm_link_channel",
+    "media_strm_cache_ttl_min",
+    "media_strm_cookie_app",
+    "media_strm_sync_subtitles",
     "media_strm_openlist_url",
     "media_strm_openlist_mount",
     "media_strm_pan_root",
+    "media_strm_acl_mode",
+    "media_strm_acl_block_empty_ua",
+    "media_strm_acl_preset_downloaders",
+    "media_strm_acl_preset_browsers",
+    "media_strm_acl_preset_probes",
+    "media_strm_acl_selected_presets",
+    "media_strm_acl_rules",
+    "media_strm_emby_local_prefix",
+    "media_strm_emby_container_prefix",
     "media_openlist_storage_id",
     "media_openlist_fs_mount",
     "media_local_meta_dir",
@@ -85,6 +102,7 @@ INHERIT_GLOBAL_SETTING_KEYS = frozenset({
     "offline_min_valid_mb",
     "unclassified_action",
     "media_strm_openlist_url",
+    "media_strm_gateway_url",
     "media_emby_url",
     "media_emby_api_key",
 })
@@ -528,6 +546,16 @@ def delete_account(account_id: int) -> bool:
         with episode_backfill._persist_lock:
             episode_backfill._searched_min = None
             episode_backfill._searched_ceil = None
+    except Exception:
+        pass
+    try:
+        secret_p = Path(config.STRM_SECRETS_DIR) / f"account_{aid}.key"
+        secret_p.unlink(missing_ok=True)
+    except OSError:
+        pass
+    try:
+        from ..pan115 import direct_link
+        direct_link.reset_account_state(aid)
     except Exception:
         pass
     return True

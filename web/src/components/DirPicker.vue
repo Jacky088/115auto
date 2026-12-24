@@ -81,6 +81,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Search } from '@element-plus/icons-vue'
 import { api, errMsg } from '../api'
+import { alertWarning } from '../composables/confirmDialog'
 import { validateEntryName } from './files/clipboardUtils'
 
 const props = defineProps({
@@ -210,7 +211,7 @@ const _resetPick = () => { selectedPath.value = ''; selectedNode.value = null }
 
 const select = (d) => {
   if (isBlocked(d.id)) {
-    ElMessage.warning('不能选择待移动的源目录或其子目录')
+    alertWarning({ title: '目录不可选择', message: '不能选择待移动的源目录或其子目录。' })
     return
   }
   selectedPath.value = rowPath(d)
@@ -223,7 +224,7 @@ const select = (d) => {
 }
 const enter = (d) => {
   if (isBlocked(d.id)) {
-    ElMessage.warning('不能进入待移动的源目录')
+    alertWarning({ title: '目录不可进入', message: '不能进入待移动的源目录。' })
     return
   }
   crumbs.value = [...crumbs.value, { id: d.id, name: d.name }]

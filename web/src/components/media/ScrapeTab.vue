@@ -4,7 +4,6 @@
 
   <!-- 节点 1：刮削媒体目录 -->
   <div class="pipe-node">
-    <div class="pipe-dot">1</div>
     <div class="pipe-box">
       <div class="pipe-head has-body">
         <div class="pipe-title">刮削媒体目录</div>
@@ -30,7 +29,7 @@
       </div>
 
     <div v-if="scrapeRules.length" class="active-rules-table">
-      <el-table :data="scrapeRules" size="small" stripe>
+      <el-table :data="scrapeRules" size="small" stripe class="pc-only-table">
         <el-table-column prop="name" label="规则名称" min-width="120" />
         <el-table-column label="刮削媒体目录（已整理媒体库）" min-width="260">
           <template #default="{ row }">{{ row.target_dir || row.source_dir }}</template>
@@ -47,6 +46,19 @@
           </template>
         </el-table-column>
       </el-table>
+      <div class="mobile-card-list">
+        <div v-for="row in scrapeRules" :key="row.id" class="m-card-item">
+          <div class="m-card-head">
+            <div class="m-card-title">{{ row.name }}</div>
+            <el-switch :model-value="!!row.enabled" size="small" @change="(v) => toggleRuleEnabled(row, v)" />
+          </div>
+          <div class="m-card-sub">目录：{{ row.target_dir || row.source_dir }}</div>
+          <div class="m-card-actions">
+            <el-button text type="primary" size="small" @click="openScrapeRuleDialog(row)">编辑</el-button>
+            <el-button text type="danger" size="small" @click="confirmDelRule(row.id)">删除</el-button>
+          </div>
+        </div>
+      </div>
     </div>
     <div v-else class="empty-rules-box">
       <span>当前暂无刮削媒体目录。请点击右上角「+ 添加刮削目录」选择已整理好的影视库目录。</span>
@@ -56,7 +68,6 @@
 
   <!-- 节点 2：执行控制 -->
   <div class="pipe-node">
-    <div class="pipe-dot">2</div>
     <div class="pipe-box">
       <div class="pipe-head">
         <div class="pipe-title">执行控制</div>
@@ -122,7 +133,6 @@
 
   <!-- 节点 3：待核对与提交队列 -->
   <div class="pipe-node">
-    <div class="pipe-dot">3</div>
     <div class="pipe-box pipe-ledger">
       <div class="pipe-head has-body">
         <div class="pipe-title">待核对与提交队列</div>

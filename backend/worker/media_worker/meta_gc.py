@@ -62,9 +62,9 @@ def _remove_task_meta_files(
                 ep_strm = season_dir / f"{old_stem}.strm"
                 if ep_strm.is_file():
                     try:
-                        ep_strm.unlink()
-                        from . import strm
-                        strm.record_strm_log("clean", old_dir.name, str(ep_strm), detail="洗版/1:1清理旧单集")
+                        from . import strm, strm_sync
+                        strm_sync.cleanup_strm_and_companions(ep_strm, account_id=task_aid)
+                        strm.record_strm_log("clean", old_dir.name, str(ep_strm), detail="洗版/1:1清理旧单集", account_id=task_aid)
                     except Exception:
                         pass
                 try:
@@ -78,9 +78,9 @@ def _remove_task_meta_files(
             mv_strm = old_dir / f"{old_stem}.strm"
             if mv_strm.is_file():
                 try:
-                    mv_strm.unlink()
-                    from . import strm
-                    strm.record_strm_log("clean", old_dir.name, str(mv_strm), detail="电影洗版替换清理")
+                    from . import strm, strm_sync
+                    strm_sync.cleanup_strm_and_companions(mv_strm, account_id=task_aid)
+                    strm.record_strm_log("clean", old_dir.name, str(mv_strm), detail="电影洗版替换清理", account_id=task_aid)
                 except Exception:
                     pass
 
@@ -164,8 +164,8 @@ def _remove_single_episode_meta(old_dir: Path, ep_stem: str) -> int:
         ep_strm = season_dir / f"{ep_stem}.strm"
         if ep_strm.is_file():
             try:
-                ep_strm.unlink()
-                from . import strm
+                from . import strm, strm_sync
+                strm_sync.cleanup_strm_and_companions(ep_strm)
                 strm.record_strm_log("clean", old_dir.name, str(ep_strm), detail="1:1对账清理缺失单集")
             except Exception:
                 pass

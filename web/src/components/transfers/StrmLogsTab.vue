@@ -17,7 +17,7 @@
       <el-button :loading="loading" @click="load">刷新</el-button>
     </div>
 
-    <el-table :data="rows" size="small" v-loading="loading" stripe style="width: 100%" empty-text="暂无 STRM 生成或清理记录">
+    <el-table :data="rows" size="small" v-loading="loading" stripe style="width: 100%" class="pc-only-table" empty-text="暂无 STRM 生成或清理记录">
       <el-table-column label="时间" width="150">
         <template #default="{ row }">{{ fmtTime(row.created_at) }}</template>
       </el-table-column>
@@ -36,6 +36,23 @@
         </template>
       </el-table-column>
     </el-table>
+
+    <div class="mobile-card-list" v-loading="loading">
+      <el-empty v-if="!loading && !rows.length" :image-size="56" description="暂无 STRM 生成或清理记录" />
+      <div v-for="row in rows" :key="row.id || row.strm_path + row.created_at" class="m-card-item">
+        <div class="m-card-head">
+          <div class="m-card-title">{{ row.title || row.strm_path }}</div>
+          <el-tag :type="actionType(row.action)" size="small">{{ actionLabel(row.action) }}</el-tag>
+        </div>
+        <div class="m-card-meta"><span>{{ fmtTime(row.created_at) }}</span></div>
+        <div v-if="row.strm_path" class="m-card-sub">.strm：{{ row.strm_path }}</div>
+        <div v-if="row.strm_url" class="m-card-sub mono" style="word-break: break-all">{{ row.strm_url }}</div>
+        <div v-if="row.detail" class="m-card-sub">{{ row.detail }}</div>
+        <div v-if="row.strm_url" class="m-card-actions">
+          <el-button text type="primary" size="small" @click="copyUrl(row.strm_url)">复制链接</el-button>
+        </div>
+      </div>
+    </div>
 
     <el-pagination
       v-if="total > 0"

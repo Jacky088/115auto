@@ -69,6 +69,7 @@ async def _finalize_scraped_task(
             "orig_path": task_row["orig_path"],
             "size": int(parsed_dict.get("_size") or 0),
             "sha1": str(parsed_dict.get("_sha1") or ""),
+            "pick_code": str(parsed_dict.get("_pick_code") or ""),
             "is_bdmv": bool(pm.is_bdmv),
             "subtitles": parsed_dict.get("_subtitles") or [],
             "parsed": parsed_dict,
@@ -114,6 +115,7 @@ async def _finalize_scraped_task(
         item_payload.setdefault("parent_cid", parsed_dict.get("_parent_cid") or task_row["source_cid"])
         item_payload.setdefault("size", int(parsed_dict.get("_size") or 0))
         item_payload.setdefault("sha1", str(parsed_dict.get("_sha1") or ""))
+        item_payload.setdefault("pick_code", str(parsed_dict.get("_pick_code") or ""))
         item_payload.setdefault("is_bdmv", bool(g_pm.is_bdmv))
         item_payload.setdefault("subtitles", [])
         item_payload["parsed"] = g_pm
@@ -186,11 +188,17 @@ async def _finalize_scraped_task(
         if (placement.get("status") == "done" or placement.get("in_place")) and placement.get("dest_path") and not g_pm.is_bdmv:
             dname = placement.get("dest_name") or target_name
             placed_strm_items.append({
+                "task_id": int(task_row["id"]),
+                "file_id": str(item_payload.get("file_id") or ""),
+                "pick_code": str(item_payload.get("pick_code") or ""),
+                "sha1": str(item_payload.get("sha1") or ""),
+                "size": int(item_payload.get("size") or 0),
                 "dest_path": str(placement.get("dest_path") or ""),
                 "dest_name": dname,
                 "season": season_num,
                 "ep_stem": os.path.splitext(dname)[0],
                 "title": title,
+                "subtitles": list(item_payload.get("subtitles") or []),
             })
 
         if g_idx + 1 < len(work_items) and placement.get("status") == "done":
@@ -230,10 +238,18 @@ async def _finalize_scraped_task(
         )
         if strm_auto_on and placed_strm_items:
             from . import strm
-            written_strms = await asyncio.to_thread(strm.write_strm_files, meta_dir, kind, placed_strm_items, settings)
-            has_strm = bool(written_strms)
-            if not local_dir_str:
-                local_dir_str = str(meta_dir)
+            strm_prereq_err = await asyncio.to_thread(strm.check_strm_prerequisites, settings)
+            if strm_prereq_err:
+                logstream.warn(
+                    "strm",
+                    f"刮削联动写入 .strm 已跳过（前置条件未满足）：{strm_prereq_err}",
+                    account_id=task_row.get("account_id"),
+                )
+            else:
+                written_strms = await asyncio.to_thread(strm.write_strm_files, meta_dir, kind, placed_strm_items, settings)
+                has_strm = bool(written_strms)
+                if not local_dir_str:
+                    local_dir_str = str(meta_dir)
 
     if replaced_file_ids:
         from . import meta_gc

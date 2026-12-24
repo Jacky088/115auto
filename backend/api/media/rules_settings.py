@@ -38,12 +38,13 @@ def media_status():
         (aid,),
         one=True,
     )["c"]
-    ol_url = str(db.get_account_setting(aid, "media_strm_openlist_url", "") or "").strip()
-    ol_mount = str(db.get_account_setting(aid, "media_strm_openlist_mount", "") or "").strip()
+    from ...worker.media_worker import strm as media_strm, strm_audit
+    strm_ready = not bool(media_strm.check_strm_prerequisites(media_worker.get_media_settings(account_id=aid)))
     return {
         "running": media_worker.is_system_running(),
         "tmdb_configured": bool(str(db.get_setting("tmdb_api_key", "") or "").strip()),
-        "strm_configured": bool(ol_url.startswith(("http://", "https://")) and ol_mount),
+        "strm_configured": strm_ready,
+        "strm_rebuild_needed": strm_audit.get_strm_rebuild_needed(aid),
         "enabled": {
             "organize": bool(db.get_setting("media_organize_enabled", False)),
             "scrape": bool(db.get_setting("media_scrape_enabled", False)),
@@ -239,10 +240,15 @@ def delete_rule(rule_id: int):
 @router.get("/settings")
 def get_settings():
     from ...pan115 import manager as _pan_mgr
+    from ...worker.media_worker import strm_audit, strm_index
     aid = _pan_mgr.resolve_account_id(None)
     s = media_worker.get_media_settings(account_id=aid)
     s["tmdb_configured"] = bool(str(s.pop("tmdb_api_key", "") or "").strip())
     s["media_emby_api_key_configured"] = bool(str(s.pop("media_emby_api_key", "") or "").strip())
+    s["media_strm_play_secret_configured"] = strm_index.is_play_secret_configured(aid)
+    s["media_strm_deploy_region"] = str(db.get_setting("media_strm_deploy_region", "domestic") or "domestic")
+    s["strm_rebuild_needed"] = strm_audit.get_strm_rebuild_needed(aid)
+    s["pan115_login_risk_flag"] = db.get_setting("pan115_login_risk_flag", None)
     s["next_runs"] = media_worker.compute_media_organize_next_runs()
     return s
 
@@ -367,8 +373,11 @@ def save_settings(body: MediaSettingsIn):
         else:
             data["media_local_meta_dir"] = ""
 
-    validate_and_normalize_strm_settings(data, account_id=aid)
+    from ...worker.media_worker import strm_audit
+    old_settings = media_worker.get_media_settings(account_id=aid)
+    strm_warnings = validate_and_normalize_strm_settings(data, account_id=aid) or []
     validate_media_schedule_settings(data, account_id=aid)
+    change_info = strm_audit.detect_strm_config_change(old_settings, data)
     if pending_meta_dir is not None:
         pending_meta_dir.mkdir(parents=True, exist_ok=True)
     with db.transaction() as conn:
@@ -387,9 +396,15 @@ def save_settings(body: MediaSettingsIn):
                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                     (k, raw_v),
                 )
+    rebuild_triggered = False
+    if change_info is not None:
+        reason, label = change_info
+        marked = strm_audit.mark_strm_rebuild_needed(aid, reason, label)
+        rebuild_triggered = marked is not None
     normalized = {
         k: data[k]
         for k in (
+            "media_strm_gateway_url",
             "media_strm_openlist_url",
             "media_strm_openlist_mount",
             "media_strm_pan_root",
@@ -398,8 +413,13 @@ def save_settings(body: MediaSettingsIn):
         )
         if k in data
     }
-    return {
+    resp_out = {
         "ok": True,
         "next_runs": media_worker.compute_media_organize_next_runs(),
         "normalized": normalized,
+        "strm_rebuild_needed": strm_audit.get_strm_rebuild_needed(aid),
+        "strm_rebuild_triggered": rebuild_triggered,
     }
+    if strm_warnings:
+        resp_out["warnings"] = strm_warnings
+    return resp_out

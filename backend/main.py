@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import auth, config, database as db, pan115  # noqa: F401
-from .api import account, accounts_manage, dedupe, ext, files, manage, media, metrics, ws
+from .api import account, accounts_manage, dedupe, ext, files, manage, media, metrics, strm_gateway, ws
 from .core import logstream
 from .tg import episode_backfill, polling, userbot
 from .worker import bot_commands, jobs, queue_worker
@@ -48,6 +48,9 @@ def _harden_credential_files():
     cookies_dir = config.DATA_DIR / "cookies"
     if cookies_dir.is_dir():
         candidates.extend(cookies_dir.glob("*.txt"))
+    candidates.append(config.STRM_PLAY_SECRET_FILE)
+    if config.STRM_SECRETS_DIR.is_dir():
+        candidates.extend(config.STRM_SECRETS_DIR.glob("*.key"))
     backups_dir = config.DATA_DIR / "backups"
     if backups_dir.is_dir():
         candidates.extend(backups_dir.glob("*"))
@@ -235,6 +238,7 @@ async def security_headers(request, call_next):
 app.include_router(manage.router)
 app.include_router(media.router)
 app.include_router(media.poster_router)
+app.include_router(strm_gateway.play_router)
 app.include_router(dedupe.router)
 app.include_router(ext.router)
 app.include_router(account.router)

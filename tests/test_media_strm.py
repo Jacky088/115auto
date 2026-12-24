@@ -593,9 +593,12 @@ def test_organize_latest_report_api(isolated_env):
 
 
 def test_strm_prerequisites_require_openlist_config():
-    """STRM 生成前置条件只依赖真正的 OpenList 地址与挂载前缀。"""
-    assert "OpenList 访问地址" in strm.check_strm_prerequisites({})
+    """STRM 生成前置条件：默认校验内置 302 网关地址，兼容模式校验 OpenList 地址与挂载前缀。"""
+    assert "网关外部访问地址" in strm.check_strm_prerequisites({})
+    assert strm.check_strm_prerequisites({"media_strm_gateway_url": "https://gw.example.com"}) == ""
+    assert "OpenList 访问地址" in strm.check_strm_prerequisites({"media_strm_mode": "openlist"})
     assert "挂载前缀" in strm.check_strm_prerequisites({
+        "media_strm_mode": "openlist",
         "media_strm_openlist_url": "https://ol.example.com",
     })
     assert strm.check_strm_prerequisites({

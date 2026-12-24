@@ -160,12 +160,14 @@ class OpenListClient:
         password: str = "",
         timeout: int = 8,
         verify_tls: bool = True,
+        min_interval: float = 1.0,
     ) -> None:
         self.base_url = validate_internal_url(base_url)
         self.username = str(username or "admin").strip()
         self._password = str(password or "")
         self.timeout = max(3, min(30, int(timeout or 8)))
         self.verify_tls = bool(verify_tls)
+        self.min_interval = max(0.05, min(5.0, float(min_interval if min_interval is not None else 1.0)))
         self._lock = threading.Lock()
         self._io_lock = threading.Lock()  # 串行化共享 httpx.Client 的网络 I/O，避免多线程连接池竞争
         self._token = ""
@@ -195,7 +197,7 @@ class OpenListClient:
         now = time.monotonic()
         with self._lock:
             backoff_wait = max(0.0, self._backoff_until - now)
-            interval_wait = max(0.0, 1.0 - (now - self._last_call_at))
+            interval_wait = max(0.0, self.min_interval - (now - self._last_call_at))
             wait = max(min(2.0, backoff_wait), interval_wait)
             self._last_call_at = now + wait
         if wait > 0:

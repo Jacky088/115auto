@@ -25,17 +25,33 @@
             <el-autocomplete
               v-model="searchQuery"
               :fetch-suggestions="querySearch"
-              placeholder="🔍 搜索设置项（如 Bark、重试、备份...）"
+              :trigger-on-focus="true"
+              placeholder="搜索设置、302、客户端拦截、Bark..."
               clearable
-              size="small"
               class="settings-search-input"
               popper-class="settings-search-popper"
               @select="onSearchSelect"
             >
+              <template #prefix><el-icon><Search /></el-icon></template>
               <template #default="scope">
                 <div v-if="scope && scope.item" class="search-item">
-                  <span class="search-label">{{ scope.item.value }}</span>
-                  <el-tag size="small" effect="light" class="search-tab-tag">{{ tabLabel(scope.item.tab) }}</el-tag>
+                  <div class="search-item-main">
+                    <span class="search-label">
+                      <template v-for="(part, idx) in splitHighlightParts(scope.item.value, searchQuery)" :key="idx">
+                        <mark v-if="part.hit" class="search-hl">{{ part.text }}</mark>
+                        <template v-else>{{ part.text }}</template>
+                      </template>
+                    </span>
+                    <span v-if="scope.item.desc" class="search-desc">{{ scope.item.desc }}</span>
+                  </div>
+                  <el-tag
+                    size="small"
+                    :type="scope.item.route ? 'warning' : 'info'"
+                    effect="plain"
+                    class="search-tab-tag"
+                  >
+                    {{ scope.item.route ? `${scope.item.pageLabel || '跳转'} →` : tabLabel(scope.item.tab) }}
+                  </el-tag>
                 </div>
               </template>
             </el-autocomplete>
@@ -124,7 +140,7 @@
         </el-tag>
         <span class="tip">{{ doctorSummary }}</span>
       </div>
-      <el-table v-loading="doctorLoading" :data="doctor ? doctor.checks : []" size="small" max-height="420">
+      <el-table v-loading="doctorLoading" :data="doctor ? doctor.checks : []" size="small" max-height="420" class="pc-only-table">
         <el-table-column prop="name" label="检查项" width="150" />
         <el-table-column label="状态" width="88">
           <template #default="{ row }">
@@ -133,6 +149,15 @@
         </el-table-column>
         <el-table-column prop="detail" label="结果" min-width="260" show-overflow-tooltip />
       </el-table>
+      <div v-loading="doctorLoading" class="mobile-card-list" style="max-height: 420px; overflow-y: auto">
+        <div v-for="(row, idx) in (doctor ? doctor.checks : [])" :key="row.name || idx" class="m-card-item">
+          <div class="m-card-head">
+            <div class="m-card-title">{{ row.name }}</div>
+            <el-tag :type="doctorTagType(row.status)" size="small">{{ doctorTagText(row.status) }}</el-tag>
+          </div>
+          <div class="m-card-sub">{{ row.detail }}</div>
+        </div>
+      </div>
       <template #footer>
         <el-button :disabled="!doctor" @click="copyDoctor">复制报告</el-button>
         <el-button type="primary" :loading="doctorLoading" @click="executeDoctor">重新检查</el-button>
@@ -149,6 +174,7 @@ import { api, errMsg, saveOk, SECRET_MASK } from '../api'
 import { confirmAction } from '../composables/confirmDialog'
 import { useUnsavedGuard } from '../composables/unsavedGuard'
 import { usePersistedTab } from '../composables/usePersistedTab'
+import { scheduleCenterElTab } from '../composables/useAutoCenterTab'
 import SaveDock from '../components/SaveDock.vue'
 import TransferSettings from '../components/settings/TransferSettings.vue'
 import ScheduleSettings from '../components/settings/ScheduleSettings.vue'
@@ -162,9 +188,10 @@ import {
   POLL_PRESETS,
   RETRY_PRESETS,
   SETTINGS_SAVE_HINTS,
-  SETTINGS_SEARCH_INDEX,
   SETTINGS_TAB_LABELS,
   TRANSFER_PRESETS,
+  searchSettingsIndex,
+  splitHighlightParts,
   validateSettingsForm,
 } from '../components/settings/settingsMeta'
 import { copyText } from '../components/files/clipboardUtils'
@@ -195,25 +222,32 @@ const dirty = ref(false)
 let suppressWatch = false
 
 const querySearch = (queryString, cb) => {
-  if (!queryString || !queryString.trim()) {
-    cb([])
-    return
-  }
-  const q = queryString.trim().toLowerCase()
-  const results = SETTINGS_SEARCH_INDEX.filter((item) => {
-    return (
-      item.value.toLowerCase().includes(q) ||
-      item.keywords.some((kw) => kw.includes(q))
-    )
-  })
-  cb(results)
+  cb(searchSettingsIndex(queryString))
 }
 
 const onSearchSelect = (item) => {
   if (!item) return
+  searchQuery.value = ''
+  if (item.route) {
+    router.push({
+      path: item.route,
+      query: item.tab ? { tab: item.tab } : undefined,
+    }).catch(() => {})
+    if (item.anchor) {
+      window.setTimeout(() => {
+        const el = document.querySelector(item.anchor)
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+          el.classList.add('setting-highlight-flash')
+          setTimeout(() => el.classList.remove('setting-highlight-flash'), 1800)
+        }
+      }, 420)
+    }
+    return
+  }
   activeTab.value = item.tab
   nextTick(() => {
-    searchQuery.value = ''
+    scheduleCenterElTab(() => document.querySelector('.settings-page'), true)
     const anchor = item.anchor
       ? document.querySelector(`.settings-page ${item.anchor}`)
       : null
@@ -390,6 +424,7 @@ const load = async () => {
 
     loaded.value = true
     await nextTick()
+    scheduleCenterElTab(() => document.querySelector('.settings-page'), false)
     // 挂载稳定后锁定基准快照
     baselineSnapshot = takeSnapshot()
     dirty.value = false

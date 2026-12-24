@@ -15,8 +15,8 @@
       </div>
     </div>
 
-    <!-- 规则表格 -->
-    <div class="table-responsive-wrapper">
+    <!-- 规则表格（桌面端） -->
+    <div class="table-responsive-wrapper pc-only-table">
       <el-table :data="rules" size="small">
         <template #empty>
           <div class="rules-empty-box">
@@ -222,10 +222,145 @@
         </el-table-column>
       </el-table>
     </div>
+
+    <!-- 规则卡片列表（移动端 <=768px） -->
+    <div class="mobile-card-list">
+      <div v-if="!rules.length" class="rules-empty-box">
+        <p>暂无归档规则，点击下方或上方「添加归档规则」配置对应关系</p>
+        <el-button type="primary" plain size="small" style="margin-top: 6px" @click="$emit('add')">
+          <el-icon><Plus /></el-icon>
+          <span>添加归档规则</span>
+        </el-button>
+      </div>
+      <div v-for="row in rules" :key="row.id" class="m-card-item am-m-card">
+        <div class="m-card-head am-m-head">
+          <div class="am-m-tags">
+            <el-tag :type="isLibraryMode(row) ? 'success' : 'primary'" effect="plain" size="small">
+              {{ isLibraryMode(row) ? '总库智能分流' : '一对一匹配' }}
+            </el-tag>
+            <el-tag v-if="row.category" size="small" :type="isStaleCategory(row) ? 'warning' : 'info'" effect="plain">
+              {{ row.category }}{{ isStaleCategory(row) ? '（已失效）' : '' }}
+            </el-tag>
+            <el-tag v-if="row.media_type && row.media_type !== 'auto'" size="small" effect="plain">
+              {{ row.media_type === 'movie' ? '电影库' : '剧集库' }}
+            </el-tag>
+            <el-tag v-if="!isLibraryMode(row)" size="small" type="primary" effect="plain">
+              {{ row.keyword || extractKeyword(row.target_dir) || '未设定' }}
+            </el-tag>
+          </div>
+          <el-switch
+            v-model="row.enabled"
+            size="small"
+            :active-value="1"
+            :inactive-value="0"
+            :disabled="!!(row.dir_match && !cloudValid(row) && !row.enabled)"
+            @change="$emit('save-rule', row)"
+          />
+        </div>
+
+        <div class="am-m-paths">
+          <button type="button" class="am-m-dir-btn" @click="$emit('pick-dir', { row, kind: 'move_source' })">
+            <el-icon><FolderOpened /></el-icon>
+            <span>{{ row.source_dir || '选择源目录' }}</span>
+          </button>
+          <span class="am-m-arrow" aria-hidden="true">→</span>
+          <button type="button" class="am-m-dir-btn" @click="$emit('pick-dir', { row, kind: 'move_target' })">
+            <el-icon><FolderOpened /></el-icon>
+            <span>{{ row.target_dir || '选择目标目录' }}</span>
+          </button>
+        </div>
+
+        <div v-if="!sourceInRoutes(row) || isStaleCategory(row) || (row.dir_match && !cloudValid(row))" class="am-m-warn">
+          <el-icon><WarningFilled /></el-icon>
+          <span v-if="row.dir_match && !cloudValid(row)">源目录已不是云下载目录，云下载模式未生效</span>
+          <span v-else-if="isStaleCategory(row)">分类「{{ row.category }}」已不在分类路由中</span>
+          <span v-else>源目录不是任何分类的转存/云下载目录</span>
+        </div>
+
+        <div class="m-card-meta">
+          <span v-if="row.last_run_at">
+            上次：{{ row.last_moved_count > 0 ? `移动 ${row.last_moved_count} 个文件` : '无新匹配文件' }}
+          </span>
+          <span v-else>上次：尚未执行</span>
+          <span v-if="row.dir_match" class="am-m-flag">云下载模式</span>
+          <span v-if="row.allow_english" class="am-m-flag">含英文片名</span>
+        </div>
+
+        <div class="m-card-actions am-m-actions">
+          <el-button size="small" plain @click="openMobileConfig(row)">配置选项</el-button>
+          <el-button size="small" type="primary" text :disabled="!row.enabled || !canPreview" @click="$emit('preview-rule', row)">
+            预览
+          </el-button>
+          <el-button size="small" type="danger" text @click="$emit('delete-rule', row.id)">删除</el-button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 移动端规则细项配置弹窗 -->
+    <el-dialog
+      v-model="cfgDialogVisible"
+      title="规则匹配选项"
+      width="min(460px, calc(100vw - 36px))"
+      align-center
+      destroy-on-close
+    >
+      <el-form v-if="cfgRow" label-position="top">
+        <el-form-item label="转存分类">
+          <el-select
+            v-model="cfgRow.category"
+            clearable
+            placeholder="不限分类"
+            style="width: 100%"
+            @change="$emit('save-rule', cfgRow)"
+          >
+            <el-option v-for="c in categories" :key="c" :label="c" :value="c" />
+            <el-option v-if="isStaleCategory(cfgRow)" :label="`${cfgRow.category}（已失效）`" :value="cfgRow.category" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="媒体类型">
+          <el-select v-model="cfgRow.media_type" style="width: 100%" @change="$emit('save-rule', cfgRow)">
+            <el-option label="自动" value="auto" />
+            <el-option label="电影库" value="movie" />
+            <el-option label="剧集库" value="tv" />
+          </el-select>
+        </el-form-item>
+        <div class="feature-switches-grid">
+          <div class="feature-switch-pill" :class="{ 'is-active': !!cfgRow.dir_match, 'is-disabled': !cfgRow.dir_match && !cloudValid(cfgRow) }">
+            <div class="feature-meta">
+              <div class="feature-name">云下载目录模式</div>
+              <div class="feature-hint">按任务子目录名匹配并过滤广告小文件</div>
+            </div>
+            <el-switch
+              v-model="cfgRow.dir_match"
+              :active-value="1"
+              :inactive-value="0"
+              :disabled="!cfgRow.dir_match && !cloudValid(cfgRow)"
+              @change="$emit('toggle-dir-match', cfgRow)"
+            />
+          </div>
+          <div class="feature-switch-pill" :class="{ 'is-active': !!cfgRow.allow_english }">
+            <div class="feature-meta">
+              <div class="feature-name">允许英文片名</div>
+              <div class="feature-hint">允许纯英文文件名及英文库目录参与整理</div>
+            </div>
+            <el-switch
+              v-model="cfgRow.allow_english"
+              :active-value="1"
+              :inactive-value="0"
+              @change="$emit('save-rule', cfgRow)"
+            />
+          </div>
+        </div>
+      </el-form>
+      <template #footer>
+        <el-button type="primary" @click="cfgDialogVisible = false">完成</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
+import { ref } from 'vue'
 import { extractKeyword, normPath } from './autoMoveUtils'
 
 const props = defineProps({
@@ -261,4 +396,11 @@ const isLibraryMode = (row) => row.mode === 'library' || ((!row.mode || row.mode
 const cloudValid = (row) => (props.cloudDirs || []).includes(normPath(row.source_dir))
 const isStaleCategory = (row) => !!row.category && !(props.categories || []).includes(row.category)
 const sourceInRoutes = (row) => !row.source_dir || (props.routeDirs || []).includes(normPath(row.source_dir))
+
+const cfgDialogVisible = ref(false)
+const cfgRow = ref(null)
+const openMobileConfig = (row) => {
+  cfgRow.value = row
+  cfgDialogVisible.value = true
+}
 </script>

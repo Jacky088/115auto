@@ -27,9 +27,7 @@ def isolated_env(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DB_PATH", data_dir / "app.db")
     monkeypatch.setattr(config, "COOKIE_FILE", cookie)
     monkeypatch.setattr(config, "MEDIA_META_DIR", meta_dir)
-    if getattr(db, "_conn", None) is not None:
-        db._conn.close()
-        db._conn = None
+    db.close_conn()
     db.init()
     yield data_dir
 

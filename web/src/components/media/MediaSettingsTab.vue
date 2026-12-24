@@ -87,8 +87,14 @@
       </div>
     </div>
 
-    <!-- STRM 直链与 Emby 联动 -->
+    <!-- STRM 直链、内置 302 网关、ACL 与 Emby 联动 -->
     <MediaStrmCard :cfg="cfg" :dirty="dirty" />
+    <MediaStrmAclCard
+      v-if="(cfg.media_strm_mode || 'gateway') === 'gateway'"
+      :cfg="cfg"
+      @rules-synced="onAclRulesSynced"
+    />
+    <MediaStrmEmbyCard :cfg="cfg" :dirty="dirty" />
     <MediaOpenListMountCard :cfg="cfg" />
 
     <!-- 115 防风控节流 -->
@@ -163,6 +169,8 @@ import { useUnsavedGuard } from '../../composables/unsavedGuard'
 import { useAccountStore } from '../../composables/accountStore'
 import SaveDock from '../SaveDock.vue'
 import MediaStrmCard from './MediaStrmCard.vue'
+import MediaStrmAclCard from './MediaStrmAclCard.vue'
+import MediaStrmEmbyCard from './MediaStrmEmbyCard.vue'
 import MediaOpenListMountCard from './MediaOpenListMountCard.vue'
 import MediaModuleScheduleCard from './MediaModuleScheduleCard.vue'
 import MediaNamingWashCard from './MediaNamingWashCard.vue'
@@ -193,10 +201,14 @@ const scrapeAutoHint = computed(() => {
   return ''
 })
 
-const strmFormReady = computed(() =>
-  /^https?:\/\/\S+/i.test(String(cfg.value.media_strm_openlist_url || '').trim())
-  && !!String(cfg.value.media_strm_openlist_mount || '').trim(),
-)
+const strmFormReady = computed(() => {
+  const mode = String(cfg.value.media_strm_mode || 'gateway')
+  if (mode === 'gateway') {
+    return /^https?:\/\/\S+/i.test(String(cfg.value.media_strm_gateway_url || '').trim())
+  }
+  return /^https?:\/\/\S+/i.test(String(cfg.value.media_strm_openlist_url || '').trim())
+    && !!String(cfg.value.media_strm_openlist_mount || '').trim()
+})
 const canStrmAuto = computed(() =>
   !!cfg.value.media_strm_enabled
   && strmFormReady.value
@@ -206,7 +218,11 @@ const canStrmAuto = computed(() =>
 )
 const strmAutoHint = computed(() => {
   if (!cfg.value.media_strm_enabled) return '需先开启顶部「STRM 生成」总开关'
-  if (!strmFormReady.value) return '需先在下方填写有效的 OpenList 地址与挂载路径'
+  if (!strmFormReady.value) {
+    return (cfg.value.media_strm_mode || 'gateway') === 'gateway'
+      ? '需先在下方填写有效的内置 302 网关外部访问地址'
+      : '需先在下方填写有效的 OpenList 地址与挂载路径'
+  }
   if (!cfg.value.media_scrape_enabled) return '需先开启顶部「媒体刮削」总开关（增量 STRM 跟随刮削触发）'
   if (!status?.value?.tmdb_configured) return '需先在「订阅追剧」配置 TMDB API Key'
   if ((activeScrapeRules?.value?.length || 0) === 0) return '需先在「媒体刮削」添加并启用至少 1 条刮削目录'
@@ -243,13 +259,32 @@ const cfg = ref({
   media_scrape_download_poster: true,
   media_strm_enabled: false,
   media_strm_auto_on_scrape: false,
+  media_strm_deploy_region: 'domestic',
+  media_strm_mode: 'gateway',
+  media_strm_gateway_url: '',
+  media_strm_gateway_allow_loopback: false,
+  media_strm_link_channel: 'p115_cookie',
+  media_strm_cache_ttl_min: 30,
+  media_strm_cookie_app: 'os_windows',
+  media_strm_sync_subtitles: true,
   media_strm_openlist_url: '',
   media_strm_openlist_mount: '',
   media_strm_pan_root: '',
+  media_strm_acl_mode: 'blacklist',
+  media_strm_acl_block_empty_ua: true,
+  media_strm_acl_preset_downloaders: true,
+  media_strm_acl_preset_browsers: false,
+  media_strm_acl_preset_probes: false,
+  media_strm_acl_selected_presets: [],
+  media_strm_acl_rules: [],
+  media_strm_play_secret_configured: false,
+  pan115_login_risk_flag: null,
   media_emby_url: '',
   media_emby_api_key: '',
   media_emby_api_key_configured: false,
   media_emby_auto_refresh: false,
+  media_strm_emby_local_prefix: '',
+  media_strm_emby_container_prefix: '',
   media_scrape_tg_confirm: false,
   media_local_meta_dir: '',
   media_op_delay_min: 0.8,
@@ -277,6 +312,8 @@ const READONLY_SNAPSHOT_KEYS = [
   'risk_jitter_min',
   'risk_batch_rest_enabled',
   'media_emby_api_key_configured',
+  'media_strm_play_secret_configured',
+  'pan115_login_risk_flag',
 ]
 
 function takePolicySnapshot() {
@@ -290,6 +327,23 @@ function takePolicySnapshot() {
 function lockBaseline() {
   baselineSnapshot = takePolicySnapshot()
   dirty.value = false
+}
+
+async function onAclRulesSynced({ rules, mode }) {
+  const wasClean = !dirty.value
+  suppressWatch = wasClean
+  try {
+    cfg.value.media_strm_acl_rules = rules
+    if (mode === 'blacklist' || mode === 'whitelist') {
+      cfg.value.media_strm_acl_mode = mode
+    }
+    if (wasClean) {
+      await nextTick()
+      lockBaseline()
+    }
+  } finally {
+    suppressWatch = false
+  }
 }
 
 watch(cfg, () => {
@@ -404,11 +458,41 @@ async function saveSettings() {
     return
   }
   const scrollToStrm = () => document.getElementById('media-strm-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  const strmMode = String(cfg.value.media_strm_mode || 'gateway')
+  const deployRegion = String(cfg.value.media_strm_deploy_region || 'domestic')
+  const linkChannel = String(cfg.value.media_strm_link_channel || 'p115_cookie')
+  const gwUrl = String(cfg.value.media_strm_gateway_url || '').trim()
   const olUrl = String(cfg.value.media_strm_openlist_url || '').trim()
   const olMount = String(cfg.value.media_strm_openlist_mount || '').trim()
   const panRoot = String(cfg.value.media_strm_pan_root || '').trim()
   const wasStrmEnabled = Boolean(cfg.value.media_strm_enabled)
-  if (cfg.value.media_strm_enabled || olUrl) {
+  if (strmMode === 'gateway' && deployRegion === 'overseas' && linkChannel === 'p115_cookie') {
+    await alertWarning({
+      title: '海外隔离模式已阻断 Cookie 通道',
+      message: '当前处于「海外 VPS 隔离模式」，严禁使用 p115 Cookie 直取作为 302 通道。请将「302 取链通道」改为「OpenList 内网代取」。',
+    })
+    scrollToStrm()
+    return
+  }
+  if (strmMode === 'gateway' && (cfg.value.media_strm_enabled || gwUrl)) {
+    if (!isValidHttpUrl(gwUrl) || isMetadataOrUnspecifiedHost(gwUrl)) {
+      await alertWarning({
+        title: wasStrmEnabled ? '无法开启「STRM 生成」' : '网关地址不合规',
+        message: '请填写有效的内置 302 网关外部访问地址（以 http:// 或 https:// 开头，例如 https://autosave.example.com）。',
+      })
+      scrollToStrm()
+      return
+    }
+    if (!cfg.value.media_strm_gateway_allow_loopback && /^https?:\/\/(127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\])(?::|\/|$)/i.test(gwUrl)) {
+      await alertWarning({
+        title: '网关地址不合规',
+        message: '网关外部访问地址不能填写 127.0.0.1 或 localhost（如仅同机 Docker 内网 Emby 拉取请开启「允许本机回环」开关）。',
+      })
+      scrollToStrm()
+      return
+    }
+  }
+  if ((strmMode === 'openlist' && cfg.value.media_strm_enabled) || olUrl) {
     if (!isValidHttpUrl(olUrl)) {
       await alertWarning({
         title: wasStrmEnabled ? '无法开启「STRM 生成」' : 'OpenList 公网地址不合规',
@@ -450,7 +534,7 @@ async function saveSettings() {
     scrollToStrm()
     return
   }
-  if (cfg.value.media_strm_enabled && !olMount) {
+  if (strmMode === 'openlist' && cfg.value.media_strm_enabled && !olMount) {
     await alertWarning({
       title: '无法开启「STRM 生成」',
       message: '请先在下方「STRM 直链与 Emby 联动」填写 OpenList 挂载路径前缀（如 /d/115媒体库），再保存设置。',
@@ -488,6 +572,9 @@ async function saveSettings() {
       if (data && data.normalized && typeof data.normalized === 'object') {
         Object.assign(cfg.value, data.normalized)
       }
+      if (data && 'strm_rebuild_needed' in data) {
+        cfg.value.strm_rebuild_needed = data.strm_rebuild_needed || null
+      }
       if (data && data.next_runs) {
         nextRuns.value = data.next_runs
       }
@@ -498,7 +585,35 @@ async function saveSettings() {
     }
     clearPreviewCache?.()
     await loadStatus?.()
-    toast.success('策略与设置已保存')
+    if (Array.isArray(data?.warnings) && data.warnings.length) {
+      await alertWarning({
+        title: '设置已保存（含跨工作区提醒）',
+        message: data.warnings.join('\n'),
+      })
+    } else if (data?.strm_rebuild_triggered && data?.strm_rebuild_needed) {
+      toast.success('策略与设置已保存')
+      const canRebuildNow = !!status.value?.running && !!cfg.value.media_strm_enabled && !status.value?.gate?.exclusive_busy
+      const goRebuild = await confirmAction({
+        title: '播放配置已变更，需重建 .strm',
+        message: `${data.strm_rebuild_needed.label}。历史 .strm 不会自动改写，可能出现新旧模式混存导致部分影片无法播放。是否${canRebuildNow ? '立即在后台重建统一' : '前往「STRM 生成」查看'}？`,
+        confirmText: canRebuildNow ? '立即后台重建' : '前往 STRM 页签',
+        cancelText: '稍后处理',
+      })
+      if (goRebuild) {
+        if (canRebuildNow) {
+          try {
+            const { data: rb } = await api.post('/api/media/strm/rebuild')
+            toast.success(rb.msg || '已发起 STRM 生成/重建')
+            await loadStatus?.()
+          } catch (re) {
+            toast.error(errMsg(re))
+          }
+        }
+        switchTab?.('strm')
+      }
+    } else {
+      toast.success('策略与设置已保存')
+    }
   } catch (e) {
     toast.error(errMsg(e))
   } finally {

@@ -32,6 +32,7 @@ BACKUP_EXCLUDE_SETTINGS = {
     "api_token",           # 对外 API Token
     "tmdb_api_key",
     "media_emby_api_key",  # Emby API 密钥（双写全局 settings，排除凭据备份必须隐去）
+    "media_strm_play_secret",  # STRM 播放签名密钥（独立文件存储，双保险排除）
     "tg_admin_id",         # TG Bot 授权用户绑定（auth 类配置，随登录凭据一并保留）
     "notify_chat_id",      # TG 通知目标会话：与 notify_token 同属推送目的地，恢复外来值
                            # 会把自动备份/通知导向未知会话，恢复后保留本机当前值
@@ -51,6 +52,7 @@ BACKUP_LOCAL_STATE_SETTINGS = frozenset({
     "userbot_ok",
     "setup_completed",
     "token_version",  # token 吊销版本号属本机安全状态：恢复外来值可能意外吊销/复活会话
+    "pan115_login_risk_flag",  # 本机登录风控历史只读标记
     "media_local_meta_dir",  # 绑定本机 OS 路径，与 ACCOUNT_KEEP_SETTINGS / restore_db_snapshot 保持一致
 })
 BACKUP_KEEP_SETTINGS = frozenset(BACKUP_EXCLUDE_SETTINGS) | BACKUP_LOCAL_STATE_SETTINGS
@@ -97,6 +99,7 @@ BACKUP_TABLES = (
     "organized_records",
     "dedupe_records",
     "media_strm_logs",
+    "media_strm_index",
     "media_tasks",
 )
 ACCOUNT_KEEP_SETTINGS = BACKUP_KEEP_SETTINGS | frozenset({

@@ -4,6 +4,7 @@
       ref="tableRef"
       :data="items"
       size="small"
+      class="pc-only-table"
       v-loading="loading"
       row-key="id"
       :row-class-name="rowClassName"
@@ -100,6 +101,66 @@
       </el-table-column>
     </el-table>
 
+    <!-- 移动端双行紧凑卡片列表 + 底部操作面板 -->
+    <div class="mobile-card-list files-m-list" v-loading="loading">
+      <el-empty v-if="!loading && !items.length" :image-size="60" :description="emptyDesc" />
+      <div
+        v-for="row in items"
+        :key="row.id"
+        class="fm-card"
+        :class="{ 'is-selected': isMobileSelected(row.id) }"
+      >
+        <div class="fm-check-zone" @click.stop="toggleMobileSelect(row)">
+          <el-checkbox
+            :model-value="isMobileSelected(row.id)"
+            @click.stop
+            @change="() => toggleMobileSelect(row)"
+          />
+        </div>
+        <div
+          class="fm-main"
+          role="button"
+          tabindex="0"
+          :aria-label="(row.is_dir ? '打开目录 ' : '查看详情 ') + row.name"
+          @click="$emit('name-click', row)"
+          @keydown.enter="$emit('name-click', row)"
+          @keydown.space.prevent="$emit('name-click', row)"
+        >
+          <el-icon :size="20" class="fm-icon" :class="rowIconClass(row)">
+            <component :is="rowIconName(row)" />
+          </el-icon>
+          <div class="fm-info">
+            <div class="fm-name">{{ row.name }}</div>
+            <div class="fm-meta">
+              <span v-if="!row.is_dir">{{ fmtSize(row.size) }}</span>
+              <span v-else-if="dirStats[row.id]">{{ formatDirStatSize(dirStats[row.id]) }}</span>
+              <span v-else class="fm-dir-lbl">目录</span>
+              <span v-if="row.mtime">· {{ fmtTime(row.mtime) }}</span>
+            </div>
+          </div>
+        </div>
+        <button
+          type="button"
+          class="fm-more-btn"
+          aria-label="更多操作"
+          @click.stop="openSheet(row)"
+        >
+          <el-icon :size="18"><MoreFilled /></el-icon>
+        </button>
+      </div>
+    </div>
+
+    <FilesMobileActionSheet
+      v-model="sheetVisible"
+      :row="sheetRow"
+      :busy="busy"
+      :is-searching="isSearching"
+      :dir-stat="sheetRow ? (dirStats[sheetRow.id] || null) : null"
+      :stat-loading="sheetRow ? !!dirStatLoading[sheetRow.id] : false"
+      :bookmarked="sheetRow ? isBookmarked(sheetRow.id) : false"
+      @action="onSheetAction"
+    />
+
     <div class="pager">
       <span class="hint">
         <template v-if="isSearching">
@@ -128,10 +189,11 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { Loading, MoreFilled } from '@element-plus/icons-vue'
 import { fmtSize, fmtTime } from '../../api'
 import { formatDirStatSize, rowIconClass, rowIconName } from './fileIcons'
+import FilesMobileActionSheet from './FilesMobileActionSheet.vue'
 
 const props = defineProps({
   items: { type: Array, default: () => [] },
@@ -190,6 +252,45 @@ const onCurrentChange = (val) => {
 }
 
 const tableRef = ref(null)
+const mobileSelectedIds = ref([])
+const mobileSelectedSet = computed(() => new Set(mobileSelectedIds.value.map((x) => String(x))))
+const isMobileSelected = (id) => mobileSelectedSet.value.has(String(id))
+
+watch(
+  () => props.items,
+  (list) => {
+    const alive = new Set((list || []).map((r) => String(r.id)))
+    mobileSelectedIds.value = mobileSelectedIds.value.filter((id) => alive.has(String(id)))
+  },
+)
+
+const toggleMobileSelect = (row) => {
+  const key = String(row.id)
+  const set = new Set(mobileSelectedIds.value.map((x) => String(x)))
+  if (set.has(key)) set.delete(key)
+  else set.add(key)
+  mobileSelectedIds.value = Array.from(set)
+  const rows = (props.items || []).filter((r) => set.has(String(r.id)))
+  emit('selection-change', rows)
+}
+
+const sheetVisible = ref(false)
+const sheetRow = ref(null)
+const openSheet = (row) => {
+  sheetRow.value = row
+  sheetVisible.value = true
+}
+const onSheetAction = (cmd, row) => {
+  if (cmd === 'detail') {
+    emit('show-detail', row)
+    return
+  }
+  if (cmd === 'open_dir') {
+    emit('open-dir', row)
+    return
+  }
+  emit('row-command', cmd, row)
+}
 
 const rowClassName = ({ row }) => (
   props.ctxActiveId !== '' && String(row?.id) === String(props.ctxActiveId)
@@ -207,7 +308,10 @@ const onCellClick = (row, column, cell, event) => {
 defineExpose({
   sort: (prop, order) => tableRef.value?.sort(prop, order),
   clearSort: () => tableRef.value?.clearSort(),
-  clearSelection: () => tableRef.value?.clearSelection(),
+  clearSelection: () => {
+    mobileSelectedIds.value = []
+    tableRef.value?.clearSelection()
+  },
   toggleRowSelection: (row, selected) => tableRef.value?.toggleRowSelection?.(row, selected),
 })
 </script>

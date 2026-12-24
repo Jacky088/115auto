@@ -258,6 +258,25 @@ CREATE TABLE IF NOT EXISTS media_strm_logs(
     created_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_strm_logs_created ON media_strm_logs(created_at DESC);
+CREATE TABLE IF NOT EXISTS media_strm_index(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL DEFAULT 1,
+    task_id INTEGER NOT NULL DEFAULT 0,
+    file_id TEXT NOT NULL DEFAULT '',
+    pick_code TEXT NOT NULL DEFAULT '',
+    sha1 TEXT NOT NULL DEFAULT '',
+    size INTEGER NOT NULL DEFAULT 0,
+    pan_path TEXT NOT NULL DEFAULT '',
+    local_meta_dir TEXT NOT NULL DEFAULT '',
+    local_strm_path TEXT NOT NULL DEFAULT '',
+    local_sub_paths_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'active',
+    updated_at REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_strm_index_acc_pc ON media_strm_index(account_id, pick_code);
+CREATE INDEX IF NOT EXISTS idx_strm_index_acc_path ON media_strm_index(account_id, local_strm_path);
+CREATE INDEX IF NOT EXISTS idx_strm_index_acc_task ON media_strm_index(account_id, task_id);
+CREATE INDEX IF NOT EXISTS idx_strm_index_acc_fid ON media_strm_index(account_id, file_id);
 CREATE TABLE IF NOT EXISTS dedupe_rules(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     account_id INTEGER NOT NULL DEFAULT 1,
@@ -321,6 +340,7 @@ CREATE TABLE IF NOT EXISTS scan_entries(
     is_dir INTEGER NOT NULL DEFAULT 0,
     size INTEGER NOT NULL DEFAULT 0,
     sha1 TEXT NOT NULL DEFAULT '',
+    pick_code TEXT NOT NULL DEFAULT '',
     parent_cid TEXT NOT NULL DEFAULT '',
     path TEXT NOT NULL DEFAULT '',
     uptime REAL NOT NULL DEFAULT 0,
@@ -448,14 +468,31 @@ DEFAULT_SETTINGS = {
     "media_scrape_margin_threshold": 12,      # 领先第二候选的最小分差
     "media_scrape_write_local_nfo": True,     # 仅在本地持久化生成标准 .nfo（零 115 上传）
     "media_scrape_download_poster": True,     # 仅在本地保存海报与背景图（零 115 上传）
-    "media_strm_enabled": False,              # 本地元数据目录同步生成 .strm（配合 OpenList 302）
+    "media_strm_enabled": False,              # 本地元数据目录同步生成 .strm
     "media_strm_auto_on_scrape": False,      # 刮削完成后自动顺带增量写入 .strm
-    "media_strm_openlist_url": "",            # OpenList 公网访问地址
+    "media_strm_deploy_region": "domestic",   # 全局部署网络环境：domestic | overseas（硬隔离总闸）
+    "media_strm_mode": "gateway",             # 账户级：gateway（内置 302 网关）| openlist（/d/ 兼容模式）
+    "media_strm_gateway_url": "",             # 内置 302 网关外部访问地址
+    "media_strm_gateway_allow_loopback": False,  # 仅限同机 Docker 内网 Emby 显式放行回环
+    "media_strm_link_channel": "p115_cookie", # 账户级取链通道：p115_cookie | openlist | p115_open
+    "media_strm_cache_ttl_min": 30,           # 302 直链内存缓存 TTL（分钟，10~45）
+    "media_strm_cookie_app": "os_windows",    # Cookie 直取端标识
+    "media_strm_sync_subtitles": True,        # 同步云端外挂字幕到本地 .strm 同级目录
+    "media_strm_openlist_url": "",            # OpenList 公网访问地址（兼容模式）
     "media_strm_openlist_mount": "",          # OpenList 挂载根路径（如 /d/115媒体库）
     "media_strm_pan_root": "",                # 可选：115 刮削目标根路径剥离前缀
+    "media_strm_acl_mode": "blacklist",       # 客户端访问控制：blacklist | whitelist
+    "media_strm_acl_block_empty_ua": True,    # 禁止空 User-Agent
+    "media_strm_acl_preset_downloaders": True,   # 快捷预设：封禁常见下载器/脚本
+    "media_strm_acl_preset_browsers": False,  # 快捷预设：禁止常见网页浏览器直连
+    "media_strm_acl_preset_probes": False,    # 快捷预设：禁止 ffprobe/ffmpeg 探头
+    "media_strm_acl_selected_presets": [],    # 细粒度勾选预设 ID（黑名单=禁止，白名单=允许）
+    "media_strm_acl_rules": [],               # 自定义 UA 规则列表 [{pattern, note, enabled}]
     "media_emby_url": "",                     # 可选：Emby 服务地址
     "media_emby_api_key": "",                 # 可选：Emby API Key
     "media_emby_auto_refresh": False,         # 刮削/洗版后自动通知 Emby 刷新媒体库
+    "media_strm_emby_local_prefix": "",       # Emby 局部刷新：本程序本地元数据目录前缀
+    "media_strm_emby_container_prefix": "",   # Emby 局部刷新：Emby 容器内看到的路径前缀
     "media_scrape_wait_seconds": 0,           # 待确认等待秒数（默认 0：直接跳过进列表）
     "media_scrape_tg_batch_limit": 10,        # 单轮刮削结束后自动推送的 TG 待确认卡片上限
     "media_local_meta_dir": "",               # 留空默认使用 DATA_DIR/media_meta

@@ -1,6 +1,8 @@
 """manage 子路由公共工具：代理/IP/Cookie、分页夹紧、LIKE 转义、路径动作校验。"""
 import asyncio
+from contextlib import asynccontextmanager
 from ipaddress import ip_address, ip_network
+import threading
 
 from fastapi import HTTPException, Request, Response
 
@@ -15,8 +17,27 @@ POSTER_COOKIE = "sa_poster"
 # 改回哨兵值；PUT 收到哨兵值表示「保持已存值不变」，防止表单整体保存把密钥冲掉
 SECRET_MASK = "__SAVED__"
 
-# 全局备份/迁移包恢复互斥锁：覆盖本地、上传与 WebDAV 全部恢复入口，防止并发覆写凭据与回滚链
+# 全局备份/迁移包恢复互斥锁：覆盖本地、上传、WebDAV 与 TG Bot 全部恢复入口，防止并发覆写凭据与回滚链
 RESTORE_LOCK = asyncio.Lock()
+RESTORE_THREAD_LOCK = threading.Lock()
+
+
+def is_restore_busy() -> bool:
+    return RESTORE_LOCK.locked() or RESTORE_THREAD_LOCK.locked()
+
+
+@asynccontextmanager
+async def restore_lock_guard():
+    """跨 Web 异步接口与 TG Bot 同步线程的统一恢复互斥门闸。"""
+    if is_restore_busy():
+        raise HTTPException(409, "已有备份恢复任务正在执行，请等待完成后再试")
+    async with RESTORE_LOCK:
+        if not RESTORE_THREAD_LOCK.acquire(blocking=False):
+            raise HTTPException(409, "已有备份恢复任务正在执行，请等待完成后再试")
+        try:
+            yield
+        finally:
+            RESTORE_THREAD_LOCK.release()
 
 
 def _parse_bool(v) -> bool:

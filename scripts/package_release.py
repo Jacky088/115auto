@@ -36,6 +36,7 @@ EXCLUDE_DIRS = {
     ".screenshots",
     ".tmp_backup",
     "data",
+    "openlist_data",
     "scratch",
     "dist",
     "htmlcov",  # coverage html 报告（测试产物）
@@ -71,6 +72,8 @@ EXCLUDE_FILES = {
     "Thumbs.db",
     "115_cookie.txt",
     "secret.key",
+    "strm_play_secret.key",
+    "openlist_admin.txt",
     "initial_password.txt",
     "DATABASE_RECOVERY_NOTICE.txt",
     "方案.md",
@@ -151,6 +154,7 @@ def build_zip(output_zip: Path = DEFAULT_OUTPUT_ZIP):
             n for n in names
             if (
                 n.startswith("data/")
+                or n.startswith("openlist_data/")
                 or n.startswith(".workbuddy-ai/")
                 or n.startswith(".screenshots/")
                 or n.startswith(".git/")

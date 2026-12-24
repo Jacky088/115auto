@@ -37,10 +37,10 @@ test.describe('115AutoSave UI Smoke', () => {
         })
       }
       if (url.includes('/api/health')) {
-        return route.fulfill({ json: { ok: true, version: '3.0.0' } })
+        return route.fulfill({ json: { ok: true, version: '3.1.0' } })
       }
       if (url.includes('/api/version')) {
-        return route.fulfill({ json: { version: '3.0.0' } })
+        return route.fulfill({ json: { version: '3.1.0' } })
       }
       if (url.includes('/api/dashboard/stats')) {
         return route.fulfill({
@@ -52,7 +52,11 @@ test.describe('115AutoSave UI Smoke', () => {
             queue: 0,
             channels: 3,
             risk_115: { level: 0, max_level: 4, pace_factor: 1, cooling: false, cooldown_remaining_sec: 0 },
-            categories: { all: [], '30d': [], '7d': [] },
+            categories: {
+              all: { total: 0, total_size: 0, items: [] },
+              '30d': { total: 0, total_size: 0, items: [] },
+              '7d': { total: 0, total_size: 0, items: [] },
+            },
             trend: [
               { date: '11-24', full_date: '2026-11-24', success: 8, failed: 0, blocked: 1, size_gb: 12.4 },
               { date: '11-25', full_date: '2026-11-25', success: 12, failed: 1, blocked: 0, size_gb: 18.2 },
@@ -126,7 +130,24 @@ test.describe('115AutoSave UI Smoke', () => {
         return route.fulfill({ json: { items: [], total: 0 } })
       }
       if (url.includes('/api/auto-move/rules')) {
-        return route.fulfill({ json: [] })
+        return route.fulfill({
+          json: {
+            system_running: true,
+            rules: [],
+            categories: [],
+            route_dirs: [],
+            mixed_sources: [],
+            cloud_dirs: [],
+            settings: { auto_move_enabled: false, auto_move_mode: 'library' },
+            is_organizing: false,
+            active_mode: 'none',
+            exclusive_busy: false,
+            gate_state: 'idle',
+            drain_status: { unfinished: 0 },
+            next_runs: [],
+            last_result: {},
+          },
+        })
       }
       if (url.includes('/api/auto-move/settings')) {
         return route.fulfill({ json: { auto_move_enabled: false, auto_move_mode: 'library' } })

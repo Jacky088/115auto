@@ -39,7 +39,7 @@
       由频道消息自带的标签（#电影 / #剧集 等）与「匹配规则」页的正则规则共同决定；黑名单只负责拦截，不参与分类。
       云下载目录留空时跟随分享转存目录；若分享目录设为「跳过」，云下载也会跟随跳过，需要云下载时请单独选择云下载目录。
     </p>
-    <el-table :data="routes" size="small">
+    <el-table :data="routes" size="small" class="pc-only-table">
       <el-table-column label="分类" width="150">
         <template #default="{ row }">
           <div style="display: flex; align-items: center; gap: 4px; flex-wrap: wrap">
@@ -75,6 +75,36 @@
         </template>
       </el-table-column>
     </el-table>
+    <div class="mobile-card-list">
+      <el-empty v-if="!routes.length" :image-size="56" description="暂无分类路由" />
+      <div v-for="(row, $index) in routes" :key="row.category + '-' + $index" class="m-card-item">
+        <div class="m-card-head">
+          <div class="m-card-title" style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap">
+            <span>{{ row.category }}</span>
+            <el-tag v-if="amRefCount(row.category)" size="small" type="warning" effect="plain">归档 {{ amRefCount(row.category) }}</el-tag>
+          </div>
+          <el-button type="danger" text size="small" @click="removeRoute($index)">删除</el-button>
+        </div>
+        <div style="display: flex; flex-direction: column; gap: 6px">
+          <div style="display: flex; align-items: center; gap: 8px">
+            <span class="m-card-meta" style="width: 56px; flex: none">分享：</span>
+            <el-button class="dir-btn" style="flex: 1; min-width: 0" :class="{ 'dir-skip': isSkip(row.target_dir) }"
+                       @click="openPicker(row, 'target')">
+              <el-icon><FolderOpened /></el-icon>
+              <span>{{ isSkip(row.target_dir) ? '跳过（不转存）' : (row.target_dir || '请选择目录') }}</span>
+            </el-button>
+          </div>
+          <div style="display: flex; align-items: center; gap: 8px">
+            <span class="m-card-meta" style="width: 56px; flex: none">云下载：</span>
+            <el-button class="dir-btn" style="flex: 1; min-width: 0" :class="{ 'dir-empty': !row.offline_dir, 'dir-skip': isSkip(row.target_dir) && !row.offline_dir }"
+                       @click="openPicker(row, 'offline')">
+              <el-icon><FolderOpened /></el-icon>
+              <span>{{ offlineLabel(row) }}</span>
+            </el-button>
+          </div>
+        </div>
+      </div>
+    </div>
     <div class="tip-box" style="margin-top: 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap">
       <span>如需配置「分享追更」或「按文件名去重」策略，请前往「系统设置 → 转存控制」。</span>
       <el-button link type="primary" size="small" @click="$router.push('/settings?tab=transfer')">前往「系统设置 → 转存控制」→</el-button>

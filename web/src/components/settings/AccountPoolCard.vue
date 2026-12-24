@@ -23,32 +23,32 @@
         class="pool-item"
         :class="{ 'is-current': acc.id === currentAccountId, 'is-disabled': !acc.enabled }"
       >
-        <div class="pool-item-main">
-          <div class="pool-item-title">
-            <span class="pool-dot" :class="dotClass(acc)" />
-            <span class="pool-name">{{ acc.name }}</span>
-            <el-tag v-if="acc.id === currentAccountId" size="small" type="primary" effect="dark">当前工作区</el-tag>
-            <el-tag v-if="acc.is_default" size="small" effect="plain">默认</el-tag>
-            <WorkspaceStateTag :enabled="!!acc.enabled" />
-            <el-tag v-if="acc.risk?.cooling" size="small" type="warning">
-              风控冷却 {{ acc.risk.cooldown_remaining_sec }}s
-            </el-tag>
-            <el-tag v-if="acc.cookie_ok === false" size="small" type="danger">未登录 / 失效</el-tag>
-            <el-tag v-else-if="acc.cookie_ok === true" size="small" type="success">有效</el-tag>
-            <el-tag v-else size="small" type="info">待检测</el-tag>
-            <el-tag v-if="acc.gate_busy" size="small" type="warning" effect="plain">
-              {{ activeModeLabel(acc.active_mode) }}
-            </el-tag>
+        <div class="pool-item-top">
+          <div class="pool-item-main">
+            <div class="pool-item-title">
+              <span class="pool-dot" :class="dotClass(acc)" />
+              <span class="pool-name">{{ acc.name }}</span>
+              <el-tag v-if="acc.id === currentAccountId" size="small" type="primary" effect="dark">当前工作区</el-tag>
+              <el-tag v-if="acc.is_default" size="small" effect="plain">默认</el-tag>
+              <WorkspaceStateTag :enabled="!!acc.enabled" />
+              <el-tag v-if="acc.risk?.cooling" size="small" type="warning">
+                风控冷却 {{ acc.risk.cooldown_remaining_sec }}s
+              </el-tag>
+              <el-tag v-if="acc.cookie_ok === false" size="small" type="danger">未登录 / 失效</el-tag>
+              <el-tag v-else-if="acc.cookie_ok === true" size="small" type="success">有效</el-tag>
+              <el-tag v-else size="small" type="info">待检测</el-tag>
+              <el-tag v-if="acc.gate_busy" size="small" type="warning" effect="plain">
+                {{ activeModeLabel(acc.active_mode) }}
+              </el-tag>
+            </div>
+            <div class="pool-item-meta">
+              <span>115 账号：{{ acc.pan_name ? `${acc.pan_name}${acc.cookie_ok === false ? '（已失效）' : ''}` : (acc.cookie_ok === true ? '已登录' : acc.cookie_ok === false ? '未绑定 · 需切换到此工作区后登录' : '待检测 · 切换后自动检测') }}</span>
+              <span v-if="acc.space_total > 0">
+                容量：{{ fmtSize(acc.space_used) }} / {{ fmtSize(acc.space_total) }}
+              </span>
+            </div>
           </div>
-          <div class="pool-item-meta">
-            <span>115 账号：{{ acc.pan_name ? `${acc.pan_name}${acc.cookie_ok === false ? '（已失效）' : ''}` : (acc.cookie_ok === true ? '已登录' : acc.cookie_ok === false ? '未绑定 · 需切换到此工作区后登录' : '待检测 · 切换后自动检测') }}</span>
-            <span v-if="acc.space_total > 0">
-              容量：{{ fmtSize(acc.space_used) }} / {{ fmtSize(acc.space_total) }}
-            </span>
-          </div>
-        </div>
 
-        <div class="pool-item-actions">
           <div class="pool-enable-wrap">
             <span class="pool-enable-lbl">启用</span>
             <el-tooltip placement="top" effect="dark" content="关闭后将暂停该工作区的频道监听与全部自动任务，已有队列与配置会完整保留，重新启用后自动继续。">
@@ -62,6 +62,9 @@
               @change="(val) => toggleEnabled(acc, val)"
             />
           </div>
+        </div>
+
+        <div class="pool-item-actions">
           <el-button
             v-if="acc.id !== currentAccountId"
             size="small"
@@ -416,15 +419,19 @@ const submitRename = async () => {
 }
 .pool-item {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  flex-direction: column;
+  gap: 10px;
   padding: 12px 14px;
   border-radius: var(--r-md, 10px);
   border: 1px solid var(--glass-border);
   background: var(--saas-card-soft, rgba(255, 255, 255, 0.03));
   transition: border-color 0.15s ease, background 0.15s ease;
-  flex-wrap: wrap;
+}
+.pool-item-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
 }
 .pool-item.is-current {
   border-color: var(--el-color-primary);
@@ -435,13 +442,13 @@ const submitRename = async () => {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  min-width: 220px;
+  min-width: 0;
   flex: 1;
 }
 .pool-item-title {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px 8px;
   flex-wrap: wrap;
 }
 .pool-dot {
@@ -458,7 +465,7 @@ const submitRename = async () => {
 .pool-name { font-weight: 600; font-size: 14px; overflow-wrap: anywhere; }
 .pool-item-meta {
   display: flex;
-  gap: 16px;
+  gap: 4px 16px;
   font-size: 12px;
   color: var(--text-muted);
   flex-wrap: wrap;
@@ -466,17 +473,36 @@ const submitRename = async () => {
 .pool-item-actions {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
   flex-wrap: wrap;
+  padding-top: 9px;
+  border-top: 1px dashed var(--saas-line);
 }
+.pool-item-actions > .el-button + .el-button { margin-left: 0; }
 .pool-enable-wrap {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  margin-right: 4px;
+  gap: 5px;
+  flex: none;
+  padding-top: 1px;
 }
 .pool-enable-lbl {
   font-size: 12px;
   color: var(--text-muted);
+  white-space: nowrap;
+}
+@media (max-width: 768px) {
+  .pool-item { padding: 12px; gap: 9px; }
+  .pool-item-actions {
+    justify-content: flex-start;
+    gap: 6px;
+  }
+  .pool-item-actions > .el-button {
+    flex: 1 0 auto;
+    min-width: 0;
+    padding: 0 10px;
+    font-size: 12.5px;
+  }
 }
 </style>

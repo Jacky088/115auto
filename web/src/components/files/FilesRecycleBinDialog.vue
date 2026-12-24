@@ -28,6 +28,7 @@
       ref="rbTableRef"
       :data="rbItems"
       size="small"
+      class="pc-only-table"
       v-loading="rbLoading"
       row-key="id"
       max-height="420"
@@ -65,6 +66,33 @@
         </template>
       </el-table-column>
     </el-table>
+
+    <div class="mobile-card-list" v-loading="rbLoading" style="max-height: 420px; overflow-y: auto">
+      <el-empty v-if="!rbItems.length" :image-size="56" description="回收站为空" />
+      <div v-for="row in rbItems" :key="row.id" class="m-card-item">
+        <div class="m-card-head">
+          <div style="display: flex; align-items: flex-start; gap: 8px; flex: 1; min-width: 0">
+            <el-checkbox
+              :model-value="isRbSelected(row.id)"
+              @change="() => toggleRbSelect(row)"
+            />
+            <el-icon :size="16" :class="rowIconClass(row)" style="margin-top: 2px">
+              <component :is="rowIconName(row)" />
+            </el-icon>
+            <div class="m-card-title">{{ row.name }}</div>
+          </div>
+          <el-tag v-if="row.is_dir" size="small" type="warning" effect="plain">目录</el-tag>
+        </div>
+        <div class="m-card-meta">
+          <span v-if="row.parent_name">原目录：{{ row.parent_name }}</span>
+          <span v-if="!row.is_dir">{{ fmtSize(row.size) }}</span>
+          <span v-if="row.dtime">{{ fmtTime(row.dtime) }}</span>
+        </div>
+        <div class="m-card-actions">
+          <el-button text type="primary" size="small" :loading="rbReverting" @click="revertRecycleItems([row])">还原</el-button>
+        </div>
+      </div>
+    </div>
 
     <div class="pager">
       <span class="hint">回收站共 {{ rbTotal }} 项</span>
@@ -107,6 +135,16 @@ let rbLoadSeq = 0
 
 const onSelectionChange = (rows) => {
   rbSelected.value = rows
+}
+
+const isRbSelected = (id) => rbSelected.value.some((x) => String(x.id) === String(id))
+const toggleRbSelect = (row) => {
+  const key = String(row.id)
+  if (isRbSelected(key)) {
+    rbSelected.value = rbSelected.value.filter((x) => String(x.id) !== key)
+  } else {
+    rbSelected.value = [...rbSelected.value, row]
+  }
 }
 
 const loadRecycleBin = async () => {

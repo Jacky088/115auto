@@ -47,7 +47,7 @@
       {{ previewSearch.trim() ? `匹配 ${previewFilteredRows.length} / 共 ${previewRows.length} 条` : `共 ${previewRows.length} 条` }} · 已勾选 {{ previewSelectedCount }} 条
     </span>
   </div>
-  <el-table :data="previewPagedRows" row-key="_rowKey" size="small" max-height="46vh">
+  <el-table :data="previewPagedRows" row-key="_rowKey" size="small" max-height="46vh" class="pc-only-table">
     <template #empty><el-empty :image-size="60" :description="previewSearch.trim() ? '无匹配文件' : '暂无待移动文件'" /></template>
     <el-table-column width="50" align="center">
       <template #header>
@@ -71,6 +71,24 @@
     <el-table-column prop="matched" label="命中词" width="120" show-overflow-tooltip />
     <el-table-column prop="rule_label" label="规则" width="170" show-overflow-tooltip />
   </el-table>
+  <div class="mobile-card-list" style="max-height: 46vh; overflow-y: auto">
+    <el-empty v-if="!previewPagedRows.length" :image-size="56" :description="previewSearch.trim() ? '无匹配文件' : '暂无待移动文件'" />
+    <div v-for="row in previewPagedRows" :key="row._rowKey" class="m-card-item">
+      <div class="m-card-head">
+        <div style="display: flex; align-items: flex-start; gap: 8px; flex: 1; min-width: 0">
+          <el-checkbox v-model="previewSelected[row._rowKey]" />
+          <div class="m-card-title">{{ row.name }}</div>
+        </div>
+        <span class="m-card-meta" style="flex: none">{{ row.size ? fmtSize(row.size) : '-' }}</span>
+      </div>
+      <div class="m-card-sub">源：{{ row.from_path }}</div>
+      <div class="m-card-sub">目标：{{ row.dest_path }}</div>
+      <div class="m-card-meta">
+        <span v-if="row.matched">命中：{{ row.matched }}</span>
+        <span v-if="row.rule_label">规则：{{ row.rule_label }}</span>
+      </div>
+    </div>
+  </div>
   <el-pagination
     v-if="previewPageCount > 1"
     style="margin-top: 10px; justify-content: flex-end"

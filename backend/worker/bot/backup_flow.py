@@ -128,29 +128,32 @@ def _verify_restore(data: dict) -> str:
 
 
 def _do_restore(chat_id: str) -> str:
-    """执行恢复：校验待确认区 → 检查全局恢复锁 → 写库 → 复核数量 → 返回结果。"""
-    from ...api.manage._common import RESTORE_LOCK
-    if RESTORE_LOCK.locked():
+    """执行恢复：校验待确认区 → 获取全局恢复互斥锁 → 写库 → 复核数量 → 返回结果。"""
+    from ...api.manage._common import RESTORE_LOCK, RESTORE_THREAD_LOCK
+    if RESTORE_LOCK.locked() or not RESTORE_THREAD_LOCK.acquire(blocking=False):
         return "已有备份恢复任务正在执行，请等待完成后再试"
-    pending = _RESTORE_PENDING.pop(chat_id, None)
-    if not pending:
-        return _restore_guide()
-    data, ts = pending
-    if time.time() - ts > _RESTORE_TTL:
-        return "待确认的备份已超时（10 分钟），请重新发送备份文件"
     try:
-        db.restore_payload(data)
-    except ValueError as e:
-        logstream.warn("system", f"TG 恢复备份失败（校验未通过）: {e}")
-        return f"❌ 恢复失败：{e}\n当前数据未做任何更改，可放心重试"
-    # 写库成功后再逐表复核，确认真实落库才报成功
-    mismatch = _verify_restore(data)
-    if mismatch:
-        logstream.error("system", f"TG 恢复备份后复核不一致: {mismatch}")
-        return f"❌ 恢复结果异常（{mismatch}），请查看系统日志，必要时用网页入口重新恢复"
-    logstream.info("system", f"已通过 TG 指令恢复备份（{_backup_summary(data)}），复核一致")
-    return ("✅ 已从备份恢复（已与备份逐项核对一致）\n" + _backup_summary(data) +
-            "\n\n系统已回到停止状态，确认无误后到网页顶栏点「开始运行」。")
+        pending = _RESTORE_PENDING.pop(chat_id, None)
+        if not pending:
+            return _restore_guide()
+        data, ts = pending
+        if time.time() - ts > _RESTORE_TTL:
+            return "待确认的备份已超时（10 分钟），请重新发送备份文件"
+        try:
+            db.restore_payload(data)
+        except ValueError as e:
+            logstream.warn("system", f"TG 恢复备份失败（校验未通过）: {e}")
+            return f"❌ 恢复失败：{e}\n当前数据未做任何更改，可放心重试"
+        # 写库成功后再逐表复核，确认真实落库才报成功
+        mismatch = _verify_restore(data)
+        if mismatch:
+            logstream.error("system", f"TG 恢复备份后复核不一致: {mismatch}")
+            return f"❌ 恢复结果异常（{mismatch}），请查看系统日志，必要时用网页入口重新恢复"
+        logstream.info("system", f"已通过 TG 指令恢复备份（{_backup_summary(data)}），复核一致")
+        return ("✅ 已从备份恢复（已与备份逐项核对一致）\n" + _backup_summary(data) +
+                "\n\n系统已回到停止状态，确认无误后到网页顶栏点「开始运行」。")
+    finally:
+        RESTORE_THREAD_LOCK.release()
 
 
 def _backup_allowed(msg: dict) -> tuple[bool, str]:

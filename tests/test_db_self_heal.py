@@ -38,6 +38,5 @@ def test_db_self_healing_on_malformed_disk(monkeypatch):
     assert "数据库损坏自动容灾自愈触发" in content
 
     # 清理
-    database._conn.close()
-    database._conn = None
+    database.close_conn()
     shutil.rmtree(temp_dir, ignore_errors=True)

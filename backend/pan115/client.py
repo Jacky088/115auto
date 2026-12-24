@@ -541,6 +541,7 @@ def list_entries(cid: int, limit: int = 2000, known_ids: set[str] | None = None,
                 "is_dir": _is_dir_item(f),
                 "size": f_size,
                 "sha1": str(f.get("sha") or f.get("sha1") or ""),
+                "pick_code": str(f.get("pc") or f.get("pick_code") or ""),
                 "uptime": float(_to_int(f.get("user_ptime") or f.get("upt"), 0)),
             })
         if not data:

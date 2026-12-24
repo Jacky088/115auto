@@ -125,13 +125,23 @@ _LOGIN_RISK_HINT = {
 }
 
 
+def _record_login_risk_flag(reason: str) -> None:
+    """命中 40101017 / IP登录异常 时写入只读历史风控标记，供界面提醒保持海外隔离模式。"""
+    try:
+        db.set_setting("pan115_login_risk_flag", {"reason": str(reason or "")[:120], "at": time.time()})
+    except Exception:
+        pass
+
+
 def _login_err_hint(resp: dict) -> str:
     """把取 cookie 失败的原始返回翻译成带指引的错误信息（已知风控错误不展示原始 JSON）。"""
     errno = str(resp.get("errno") or resp.get("code") or "")
     if errno in _LOGIN_RISK_HINT:
+        _record_login_risk_flag(f"errno={errno}")
         return _LOGIN_RISK_HINT[errno]
     raw = json.dumps(resp, ensure_ascii=False)[:300]
     if "IP登录异常" in raw:
+        _record_login_risk_flag("IP登录异常")
         return ("115 登录风控（IP 登录异常），一般当日 0 点自动解禁；可更换网络出口重试，"
                 "或点「手动导入 Cookie」。")
     return f"获取 cookie 失败: {_pan().Pan115Error._scrub(raw)}"

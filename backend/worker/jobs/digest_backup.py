@@ -286,12 +286,15 @@ async def auto_backup_loop():
                             channel_retry_after["local"] = now_mono + 1800
                             logstream.error("system", f"定时自动备份写入本地失败（30 分钟后重试）: {logstream.exc(e)}")
 
-                    # 所有已启用渠道均已完成（无失败且无待重试）时推进周期基准日
-                    all_done = all(
-                        channel_done_date.get(ch) == today_str
-                        for ch in channels
+                    # 所有实际有效渠道均已完成（无失败、无待重试、且至少执行了一个有效渠道）时推进周期基准日
+                    effective_channels = [
+                        ch for ch in channels
                         if ch in ("tgbot", "webdav", "local")
                         and not (ch == "tgbot" and (not token or not chat_id))
+                    ]
+                    all_done = bool(effective_channels) and all(
+                        channel_done_date.get(ch) == today_str
+                        for ch in effective_channels
                     )
                     if all_done and not any_failed:
                         def _mark_backup_sent():
