@@ -1,12 +1,13 @@
 <template>
-  <transition name="page-fade">
-    <div
-      v-if="visible"
-      class="files-action-dock-wrap"
-      role="region"
-      aria-label="网盘文件批量操作栏"
-    >
-      <!-- 上层：独立剪贴板迷你胶囊（蓝=复制 / 橙=剪切，文字明确区分取消语义） -->
+  <Teleport to="body">
+    <transition name="dock-slide">
+      <div
+        v-if="visible"
+        class="files-action-dock-wrap"
+        role="region"
+        aria-label="网盘文件批量操作栏"
+      >
+      <!-- 上层：独立剪贴板迷你条（桌面单行胶囊 / 手机双行圆角卡片） -->
       <div
         v-if="clipboard"
         class="dock-clip-bar"
@@ -19,39 +20,43 @@
           </el-icon>
           <span class="dock-clip-text">{{ clipboardText }}</span>
         </span>
-        <div class="dock-clip-actions">
-          <el-tooltip
-            effect="dark"
-            :content="isSearching ? '请先退出搜索后再粘贴' : `粘贴到「${currentName}」`"
-            placement="top"
-          >
-            <span>
-              <el-button
-                type="primary"
-                size="small"
-                round
-                class="dock-paste-btn"
-                :loading="busy"
-                :disabled="isSearching || !clipboard.items.length"
-                @click="$emit('paste')"
-              >
-                <el-icon><DocumentCopy /></el-icon>
-                <span class="dock-pc-label">粘贴到「{{ shortName(currentName, 12) }}」</span>
-                <span class="dock-m-label">粘贴</span>
-              </el-button>
-            </span>
-          </el-tooltip>
-          <el-button
-            size="small"
-            round
-            class="dock-cancel-clip-btn"
-            :class="clipboard.mode === 'move' ? 'is-move' : 'is-copy'"
-            :disabled="busy"
-            @click="$emit('clear-clipboard')"
-          >
-            <span class="dock-pc-label">{{ clipboard.mode === 'move' ? '取消剪切' : '取消复制' }}</span>
-            <span class="dock-m-label">取消</span>
-          </el-button>
+        <div class="dock-clip-row-bottom">
+          <span class="dock-clip-target dock-m-label" :class="{ 'is-warn': isSearching }">
+            {{ isSearching ? '请先退出搜索再粘贴' : `目标：${shortName(currentName, 10)}` }}
+          </span>
+          <div class="dock-clip-actions">
+            <el-tooltip
+              effect="dark"
+              :content="isSearching ? '请先退出搜索后再粘贴' : `粘贴到「${currentName}」`"
+              placement="top"
+            >
+              <span>
+                <el-button
+                  type="primary"
+                  size="small"
+                  round
+                  class="dock-paste-btn"
+                  :loading="busy"
+                  :disabled="isSearching || !clipboard.items.length"
+                  @click="$emit('paste')"
+                >
+                  <el-icon><DocumentCopy /></el-icon>
+                  <span class="dock-pc-label">粘贴到「{{ shortName(currentName, 12) }}」</span>
+                  <span class="dock-m-label">粘贴到此处</span>
+                </el-button>
+              </span>
+            </el-tooltip>
+            <el-button
+              size="small"
+              round
+              class="dock-cancel-clip-btn"
+              :class="clipboard.mode === 'move' ? 'is-move' : 'is-copy'"
+              :disabled="busy"
+              @click="$emit('clear-clipboard')"
+            >
+              {{ clipboard.mode === 'move' ? '取消剪切' : '取消复制' }}
+            </el-button>
+          </div>
         </div>
       </div>
 
@@ -127,10 +132,11 @@
           @click="$emit('clear-selection')"
         >
           取消选择
-        </el-button>
+          </el-button>
+        </div>
       </div>
-    </div>
-  </transition>
+    </transition>
+  </Teleport>
 </template>
 
 <script setup>

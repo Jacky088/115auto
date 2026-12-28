@@ -3,7 +3,7 @@
     v-model="dialog.open"
     class="media-dialog"
     :title="dialog.id ? '编辑重复清理规则' : '新增重复清理规则'"
-    width="min(560px, calc(100vw - 36px))"
+    width="min(520px, calc(100vw - 48px))"
     align-center
   >
     <el-form
@@ -17,12 +17,12 @@
       <el-form-item label="扫描目录" required>
         <div class="dir-selector-wrap">
           <div v-if="dialog.source_dir" class="dir-selected-box">
-            <span class="dir-icon">📁</span>
+            <SoftIcon name="folder" tone="amber" size="sm" />
             <span class="dir-path-text" :title="dialog.source_dir">{{ dialog.source_dir }}</span>
             <el-button size="small" type="primary" plain @click="dirPickerOpen = true">重新选取</el-button>
           </div>
           <div v-else class="dir-unselected-box">
-            <el-button type="primary" plain @click="dirPickerOpen = true">📁 选取网盘目录</el-button>
+            <el-button type="primary" plain @click="dirPickerOpen = true">选取网盘目录</el-button>
             <span class="required-warn">（* 必选：必须选取扫描目录）</span>
           </div>
         </div>
@@ -75,7 +75,7 @@
     </template>
   </el-dialog>
 
-  <DirPicker v-model="dirPickerOpen" title="选择重复清理目录" @pick="onDirPicked" />
+  <DirPicker v-model="dirPickerOpen" title="选择重复清理目录" memory-key="dedupe-dir" @pick="onDirPicked" />
 </template>
 
 <script setup>

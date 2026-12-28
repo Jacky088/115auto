@@ -6,8 +6,13 @@ import ElementPlus from './element'
 import icons from './icons'
 import App from './App.vue'
 import router from './router'
+import SoftIcon from './components/SoftIcon.vue'
+import CategoryTag from './components/CategoryTag.vue'
+import ModuleStatusTag from './components/ModuleStatusTag.vue'
+import PageHeader from './components/PageHeader.vue'
 import { installNoAutofill } from './composables/noAutofill'
 import { installEllipsisTooltips } from './composables/ellipsisTip'
+import { installElTabsNativeScroll } from './composables/elTabsScroll'
 import './style.css'
 
 // 深色模式偏好：挂载前应用，避免闪烁（默认浅色）
@@ -30,6 +35,10 @@ const splashGuardTimer = window.setTimeout(dismissBootSplash, 12000)
 
 const app = createApp(App)
 for (const [name, comp] of Object.entries(icons)) app.component(name, comp)
+app.component('SoftIcon', SoftIcon)
+app.component('CategoryTag', CategoryTag)
+app.component('ModuleStatusTag', ModuleStatusTag)
+app.component('PageHeader', PageHeader)
 app.use(router).use(ElementPlus)
 
 // 等待路由守卫与首屏懒加载路由块（如 Layout/Dashboard）全部就绪后再挂载并淡出遮罩，消除中间空白期
@@ -37,6 +46,7 @@ router.isReady().catch(() => {}).finally(async () => {
   app.mount('#app')
   installNoAutofill()
   installEllipsisTooltips()
+  installElTabsNativeScroll()
   await nextTick()
   window.requestAnimationFrame(() => {
     window.requestAnimationFrame(() => {

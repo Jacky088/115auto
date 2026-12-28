@@ -2,6 +2,17 @@
   <div>
     <div class="files-head">
       <div class="crumbs">
+        <el-tooltip content="返回上一级" placement="top" effect="dark">
+          <el-button
+            text
+            class="nav-btn nav-up-btn"
+            aria-label="返回上一级"
+            :disabled="isSearching || path.length <= 1"
+            @click="$emit('go-parent')"
+          >
+            <el-icon :size="16"><ArrowUp /></el-icon>
+          </el-button>
+        </el-tooltip>
         <el-tooltip :content="isSearching ? '退出搜索' : '返回根目录'" placement="top" effect="dark">
           <el-button
             text
@@ -14,25 +25,36 @@
           </el-button>
         </el-tooltip>
 
-        <template v-if="!isSearching">
-          <template v-for="entry in visibleCrumbs" :key="entry.key">
-            <span class="crumb-sep">/</span>
-            <button
-              v-if="entry.ellipsis"
-              class="crumb crumb-ellipsis"
-              aria-label="展开完整路径"
-              @click="crumbsExpanded = true"
-            >…</button>
-            <button
-              v-else
-              class="crumb"
-              :class="{ current: entry.idx === path.length - 1 }"
-              @click="$emit('go-path', entry.idx)"
-            >
-              {{ entry.node.name }}
-            </button>
+        <ScrollStrip ref="crumbStripRef" class="crumbs-strip">
+          <template v-if="!isSearching">
+            <template v-for="entry in visibleCrumbs" :key="entry.key">
+              <span class="crumb-sep">/</span>
+              <button
+                v-if="entry.ellipsis"
+                class="crumb crumb-ellipsis"
+                aria-label="展开完整路径"
+                @click="crumbsExpanded = true"
+              >…</button>
+              <button
+                v-else
+                class="crumb"
+                :class="{ current: entry.idx === path.length - 1 }"
+                @click="$emit('go-path', entry.idx)"
+              >
+                {{ entry.node.name }}
+              </button>
+            </template>
           </template>
 
+          <template v-else>
+            <span class="crumb current search-title">
+              {{ searchScope === 'dir' && cid !== '0' ? '目录内搜索' : '全盘搜索' }}「{{ searchTerm }}」
+            </span>
+            <el-button text type="primary" @click="handleClearSearch">返回目录</el-button>
+          </template>
+        </ScrollStrip>
+
+        <div v-if="!isSearching" class="crumbs-pin-actions">
           <el-tooltip :content="`复制路径：${currentFullPath}`" placement="top" effect="dark">
             <el-button
               text
@@ -58,38 +80,52 @@
               </el-icon>
             </el-button>
           </el-tooltip>
-        </template>
-
-        <template v-else>
-          <span class="crumb current search-title">
-            {{ searchScope === 'dir' && cid !== '0' ? '目录内搜索' : '全盘搜索' }}「{{ searchTerm }}」
-          </span>
-          <el-button text type="primary" @click="handleClearSearch">返回目录</el-button>
-        </template>
+        </div>
       </div>
 
       <div class="head-actions">
-        <el-select
-          :model-value="searchScope"
-          class="scope-select"
-          aria-label="搜索范围"
-          @update:model-value="onScopeChange"
-        >
-          <el-option label="全盘" value="all" />
-          <el-option label="当前目录" value="dir" :disabled="cid === '0'" />
-        </el-select>
-        <el-input
-          v-model="searchInput"
-          class="search-input"
-          clearable
-          :placeholder="searchScope === 'dir' && cid !== '0' ? '搜索当前目录' : '搜索全盘文件'"
-          @keyup.enter="!$event.isComposing && !loading && handleSearch()"
-          @clear="handleClearSearch"
-        >
-          <template #prefix><el-icon><Search /></el-icon></template>
-        </el-input>
-        <el-button :loading="loading" @click="handleSearch">搜索</el-button>
-        <el-button :loading="loading" @click="$emit('refresh')">刷新</el-button>
+        <div class="search-box">
+          <el-dropdown trigger="click" :disabled="loading" @command="onScopeChange">
+            <button
+              type="button"
+              class="scope-chip"
+              :disabled="loading"
+              :aria-label="`搜索范围：${scopeLabel}，点击切换`"
+            >
+              <span>{{ scopeLabel }}</span>
+              <el-icon :size="11"><ArrowDown /></el-icon>
+            </button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="all">{{ searchScope === 'all' ? '✓ ' : '' }}全盘搜索</el-dropdown-item>
+                <el-dropdown-item command="dir" :disabled="cid === '0'">
+                  {{ searchScope === 'dir' ? '✓ ' : '' }}当前目录搜索
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+          <el-input
+            v-model="searchInput"
+            class="search-input"
+            clearable
+            :placeholder="searchScope === 'dir' && cid !== '0' ? '搜索当前目录，回车搜索' : '搜索全盘文件，回车搜索'"
+            @keyup.enter="onSearchEnter"
+            @clear="handleClearSearch"
+          >
+            <template #prefix><el-icon><Search /></el-icon></template>
+          </el-input>
+        </div>
+        <el-tooltip content="刷新列表" placement="top" effect="dark">
+          <el-button
+            class="refresh-btn"
+            circle
+            :loading="loading"
+            aria-label="刷新列表"
+            @click="$emit('refresh')"
+          >
+            <el-icon v-if="!loading"><Refresh /></el-icon>
+          </el-button>
+        </el-tooltip>
       </div>
     </div>
 
@@ -102,7 +138,6 @@
       <el-tag
         v-for="bm in bookmarks"
         :key="bm.id"
-        size="small"
         closable
         :type="!isSearching && String(cid) === String(bm.id) ? 'primary' : 'info'"
         :effect="!isSearching && String(cid) === String(bm.id) ? 'dark' : 'plain'"
@@ -118,14 +153,18 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { alertWarning } from '../../composables/confirmDialog'
 import { useAccountStore } from '../../composables/accountStore'
+import ScrollStrip from '../ScrollStrip.vue'
 import { copyText } from './clipboardUtils'
 import {
+  ArrowDown,
+  ArrowUp,
   CopyDocument,
   FolderOpened,
+  Refresh,
   Search,
   Star,
   StarFilled,
@@ -158,16 +197,31 @@ const emit = defineEmits([
 
 const searchInput = ref('')
 const crumbsExpanded = ref(false)
+const crumbStripRef = ref(null)
 const isNarrow = ref(typeof window !== 'undefined' && window.innerWidth <= 1024)
+
+const scopeLabel = computed(() => (props.searchScope === 'dir' && props.cid !== '0' ? '当前目录' : '全盘'))
+
+const scrollCrumbsToEnd = () => {
+  nextTick(() => {
+    const track = crumbStripRef.value?.getTrack?.()
+    if (track) track.scrollLeft = track.scrollWidth
+    crumbStripRef.value?.updateArrows?.()
+  })
+}
 
 const onResize = () => {
   isNarrow.value = window.innerWidth <= 1024
+  crumbStripRef.value?.updateArrows?.()
 }
 
 onMounted(() => {
   window.addEventListener('resize', onResize)
   emit('bookmarks-change', bookmarks.value.map((b) => String(b.id)))
+  scrollCrumbsToEnd()
 })
+
+watch([() => props.path, crumbsExpanded, () => props.isSearching], scrollCrumbsToEnd, { deep: true })
 
 onUnmounted(() => {
   window.removeEventListener('resize', onResize)
@@ -262,6 +316,11 @@ const handleSearch = () => {
   }
   crumbsExpanded.value = false
   emit('search', { term: q, scope: props.searchScope })
+}
+
+const onSearchEnter = (event) => {
+  if (event?.isComposing || props.loading) return
+  handleSearch()
 }
 
 const handleClearSearch = () => {

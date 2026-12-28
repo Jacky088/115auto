@@ -2,7 +2,7 @@
   <el-dialog
     :model-value="modelValue"
     :title="form.id ? '编辑订阅' : '配置并添加订阅'"
-    width="min(520px, calc(100vw - 32px))"
+    width="min(520px, calc(100vw - 48px))"
     align-center
     :close-on-click-modal="!saving"
     :close-on-press-escape="!saving"

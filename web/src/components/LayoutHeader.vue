@@ -5,9 +5,7 @@
       <el-icon :size="20"><Fold /></el-icon>
     </el-button>
     <div class="header-left">
-      <div class="header-title">
-        <span class="title-text">{{ title }}</span>
-        <template v-if="!isMobile">
+      <template v-if="!isMobile">
           <el-tag disable-transitions v-if="sysRunning && !sysPaused" size="small" class="run-tag run-tag--live">
             <span class="live-dot"></span>运行中
           </el-tag>
@@ -60,7 +58,6 @@
             </el-dropdown-menu>
           </template>
         </el-dropdown>
-      </div>
       <el-tooltip v-if="!isMobile" :disabled="sysRunning || sysReady" placement="bottom"
                   :content="sysReasons.length ? '无法开始运行：' + sysReasons.join('；') : ''">
         <span class="start-wrap">
@@ -178,7 +175,6 @@ import { computed } from 'vue'
 import WorkspaceStateTag from './WorkspaceStateTag.vue'
 
 const props = defineProps({
-  title: { type: String, default: '' },
   isMobile: { type: Boolean, default: false },
   sysRunning: { type: Boolean, default: false },
   sysPaused: { type: Boolean, default: false },
@@ -379,5 +375,13 @@ html.dark .header { background: rgba(18, 20, 28, 0.82); }
 }
 @media (max-width: 330px) {
   .header-title .title-text { max-width: 48px; }
+}
+.header-page-ic { flex: none; }
+@media (max-width: 768px) {
+  .header-page-ic { width: 24px; height: 24px; border-radius: 7px; }
+  .header-page-ic svg { width: 13px; height: 13px; }
+}
+@media (max-width: 330px) {
+  .header-page-ic { display: none; }
 }
 </style>

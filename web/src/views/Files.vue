@@ -1,5 +1,11 @@
 <template>
   <div class="files-page" :class="{ 'has-dock': selected.length > 0 || Boolean(clipboard) }">
+    <PageHeader
+      title="网盘文件"
+      icon="folder"
+      tone="amber"
+      desc="浏览与管理 115 网盘文件，支持搜索、新建、转存粘贴与回收站还原"
+    />
     <el-card shadow="never" class="page-card">
       <template #header>
         <FilesHeader
@@ -24,7 +30,6 @@
       </template>
       <FilesToolbar
         :loading="loading"
-        v-model:file-type="fileType"
         v-model:sort-by="sortBy"
         :sort-order="sortOrder"
         @mkdir="actionDialogsRef?.openMkdir()"
@@ -70,6 +75,7 @@
         :clipboard="clipboard"
         :bookmarked-ids="bookmarkedIds"
         :ctx-active-id="ctxMenu.visible && ctxMenu.row ? ctxMenu.row.id : ''"
+        :selected-count="selected.length"
         v-model:page="page"
         :size="size"
         @selection-change="onSelection"
@@ -96,7 +102,7 @@
       @select="onContextMenuCommand"
       @close="closeCtxMenu"
     />
-    <!-- 底部悬浮批量操作与剪贴板栏（置于 el-card 外避免 backdrop-filter 影响 fixed 定位） -->
+    <!-- 底部悬浮批量操作与剪贴板栏（组件内部已 Teleport 至 body） -->
     <FilesActionDock
       :selected="selected"
       :selected-size-text="selectedSizeText"
@@ -116,7 +122,11 @@
     <!-- 移动到：直接弹窗选择目标目录 -->
     <DirPicker
       v-model="movePickerVisible"
-      :title="movePickerTitle"
+      title="移动到目标目录"
+      :subtitle="movePickerSubtitle"
+      confirm-text="移动到此目录"
+      target-label="移动到"
+      memory-key="files-move"
       :blocked-ids="moveBlockedIds"
       @pick-node="onMoveTargetPicked"
     />
@@ -185,7 +195,6 @@ const loadError = ref('')
 const selected = ref([])
 const sortBy = ref(readSavedSort())
 const sortOrder = ref(readSavedOrder())
-const fileType = ref(0)
 const searchScope = ref('all')
 const bookmarkedIds = ref([])
 const searchTerm = ref('')
@@ -213,7 +222,6 @@ const load = async (forceRefresh = false) => {
         search_scope: searchScope.value,
         sort: sortBy.value,
         order: sortOrder.value,
-        file_type: fileType.value,
         page: page.value,
         size: size.value,
         fc: !isForce && folderCount.value !== null ? folderCount.value : undefined,
@@ -337,7 +345,6 @@ const onPageChange = (val) => {
 const needLogin = computed(() => /未登录|Cookie|登录/.test(loadError.value))
 const emptyDesc = computed(() => {
   if (isSearching.value) return '没有找到匹配的文件'
-  if (fileType.value > 0) return '当前目录下没有该类型的文件'
   return '当前目录为空'
 })
 const persistSort = () => {
@@ -390,11 +397,6 @@ const toggleSortOrder = () => {
   nextTick(syncTableSortArrow)
   load()
 }
-watch(fileType, () => {
-  page.value = 1
-  resetDirCounts()
-  load()
-})
 watch(searchScope, () => {
   if (isSearching.value) {
     page.value = 1
@@ -410,14 +412,12 @@ const clearSelection = () => {
   selected.value = []
   tableRef.value?.clearSelection?.()
 }
-const movePickerTitle = computed(() => {
-  if (moveTargets.value.length === 1) {
-    const t = moveTargets.value[0]
-    const n = String(t.name || '')
-    const short = n.length > 26 ? `${n.slice(0, 26)}…` : n
-    return `移动${t.is_dir ? '文件夹' : '文件'}「${short}」到目标目录`
-  }
-  return `移动 ${moveTargets.value.length} 项到目标目录`
+const movePickerSubtitle = computed(() => {
+  const list = moveTargets.value
+  if (!list.length) return ''
+  if (list.length === 1) return `待移动：${list[0].name || ''}`
+  const names = list.slice(0, 2).map((i) => i.name || '').join('、')
+  return `待移动 ${list.length} 项：${names}${list.length > 2 ? ' 等' : ''}`
 })
 
 const moveBlockedIds = computed(() => moveTargets.value.filter((i) => i.is_dir).map((i) => String(i.id)))
@@ -456,8 +456,9 @@ const onNameClick = (row) => {
   else showDetail(row)
 }
 const onRowDblclick = (row) => {
-  // 文件夹已由名称单击与操作栏「打开」进入，双击不再重复触发列表请求
-  if (row && !row.is_dir) showDetail(row)
+  if (!row) return
+  if (row.is_dir) openDir(row)
+  else showDetail(row)
 }
 
 const handleSearch = ({ term, scope }) => {
@@ -529,6 +530,10 @@ useFileShortcuts({
   onCut: cutSelected,
   onPaste: paste,
   onCloseContextMenu: closeCtxMenu,
+  onUp: goParent,
+  canGoUp: () => !isSearching.value && path.value.length > 1,
+  onSelectAll: () => tableRef.value?.selectAll?.(),
+  onEscape: clearSelection,
 })
 
 const onRowCommand = (cmd, row) => {
@@ -540,6 +545,7 @@ const onRowCommand = (cmd, row) => {
   else if (cmd === 'move_to') openMovePicker([row])
   else if (cmd === 'copy') copyRows([row])
   else if (cmd === 'cut') cutRows([row])
+  else if (cmd === 'paste_here') paste()
   else if (cmd === 'rename') startRename(row)
   else if (cmd === 'delete') deleteRows([row])
 }

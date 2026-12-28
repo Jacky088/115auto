@@ -1,7 +1,7 @@
 <template>
   <div class="tmdb-section">
     <div class="tmdb-title">
-      🔍 从 TMDB 选剧订阅
+      <span class="title-with-soft"><SoftIcon name="tv" tone="pink" size="sm" />从 TMDB 选剧订阅</span>
       <el-tooltip
         content="支持按本周热门 / 正在播出 / 即将上线 / 动漫新番 / 热门综艺 / 纪录片 / 高分口碑浏览，可按地区与类型筛选、按评分/上线日期/热度排序并隐藏已订阅；也支持按片名或 IMDb ID（如 tt1234567）搜索"
         placement="top"
@@ -159,7 +159,7 @@
               <el-tag v-if="countryLabel(it)" size="small" type="info" effect="plain">
                 {{ countryLabel(it) }}
               </el-tag>
-              <span v-if="it.date" class="tmdb-date">📺 {{ it.date }}</span>
+              <span v-if="it.date" class="tmdb-date">{{ it.date }}</span>
               <span v-if="it.rating" class="tmdb-rating">⭐ {{ it.rating }}</span>
             </div>
             <div
@@ -229,13 +229,13 @@ const props = defineProps({
 const emit = defineEmits(['key-updated', 'edit-sub', 'configure-sub', 'backfill-sub'])
 
 const CATS = [
-  { key: 'trending', label: '🔥 本周热门' },
-  { key: 'on_air', label: '📺 正在播出' },
-  { key: 'upcoming', label: '📅 即将上线' },
-  { key: 'anime', label: '🎌 动漫新番' },
-  { key: 'variety', label: '🎤 热门综艺' },
-  { key: 'doc', label: '🌍 纪录片' },
-  { key: 'top_rated', label: '🏆 高分口碑' },
+  { key: 'trending', label: '本周热门' },
+  { key: 'on_air', label: '正在播出' },
+  { key: 'upcoming', label: '即将上线' },
+  { key: 'anime', label: '动漫新番' },
+  { key: 'variety', label: '热门综艺' },
+  { key: 'doc', label: '纪录片' },
+  { key: 'top_rated', label: '高分口碑' },
 ]
 const REGIONS = [
   { value: '', label: '全部地区' },

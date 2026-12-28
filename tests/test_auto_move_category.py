@@ -478,3 +478,87 @@ def test_auto_move_category_skip_splits_unknown_and_other():
     assert skips["category_other"] == 1
     assert plan["skip_category_unknown"] == 1
     assert plan["skip_category_other"] == 1
+    skips_claimed = {}
+    with patch.object(pan, "resolve_dir_cid", side_effect=lambda p: src_cid if p == "/最近接收" else dst_cid), \
+         patch.object(pan, "list_entries", side_effect=lambda cid, limit=2000: list(entries.get(cid, []))):
+        cnt2, plan2 = pan.move_matched_files_for_rule(
+            "/最近接收", "/电视剧", mode="library", dry_run=True,
+            exclude_categories={"电视剧"},
+            category_by_top_id={"101": "", "102": "电影", "103": "电视剧"},
+            skip_stats_out=skips_claimed,
+        )
+    assert cnt2 == 2
+    assert skips_claimed["category_claimed"] == 1
+    assert plan2["skip_category_claimed"] == 1
+    assert plan2["skip_category"] == 1
+
+
+def test_share_retry_lookup_missing_retries_once_and_warns():
+    """重试预检命中但落盘条目 id 两次都查不到：状态仍成功、dest_ids 留空并写入可见告警。"""
+    from backend.worker import queue_worker
+
+    _cleanup()
+    try:
+        now = time.time()
+        db.execute(
+            "INSERT INTO transfers(account_id,kind,share_code,receive_code,share_url,title,category,"
+            "target_dir,status,attempts,bypass_filters,force_dedup,created_at) "
+            "VALUES(1,'share','amcatretrymiss1','1234','https://115.com/s/amcatretrymiss1',"
+            "'广州风云.S01E10','电视剧','/最近接收','running',1,1,1,?)",
+            (now,),
+        )
+        job = dict(db.query("SELECT * FROM transfers WHERE share_code='amcatretrymiss1'", one=True))
+        snap = {
+            "title": "广州风云.S01E10",
+            "files": [{"fid": "s1", "fn": "广州风云.S01E10.mkv", "fs": 1024}],
+            "total_size": 1024,
+            "top_names": ["广州风云.S01E10.mkv"],
+            "top_ids": ["s1"],
+        }
+        calls = {"n": 0}
+
+        def fake_entries(cid, limit=2000):
+            calls["n"] += 1
+            return []
+
+        with patch.object(pan, "share_snap_all", return_value=snap), \
+             patch.object(pan, "mkdirs", return_value=100), \
+             patch.object(pan, "list_file_names", return_value={"广州风云.S01E10.mkv"}), \
+             patch.object(pan, "list_entries", side_effect=fake_entries), \
+             patch.object(pan, "receive", side_effect=AssertionError("should not call receive")), \
+             patch.object(queue_worker.time, "sleep", lambda *_: None), \
+             patch.object(jobs, "notify_transfer", new=lambda *a, **k: None), \
+             patch.object(jobs, "check_space_alert", new=lambda *a, **k: None):
+            queue_worker._process_one(job)
+        done = dict(db.query("SELECT * FROM transfers WHERE id=?", (job["id"],), one=True))
+        assert done["status"] == "success"
+        assert done["dest_ids"] == ""
+        assert "补全落盘记录" in (done["error"] or "")
+        assert calls["n"] == 2
+
+
+        # 第一次空、重试成功：自动补录成功且不留下告警
+        db.execute(
+            "INSERT INTO transfers(account_id,kind,share_code,receive_code,share_url,title,category,"
+            "target_dir,status,attempts,bypass_filters,force_dedup,created_at) "
+            "VALUES(1,'share','amcatretrymiss2','1234','https://115.com/s/amcatretrymiss2',"
+            "'广州风云.S01E10','电视剧','/最近接收','running',1,1,1,?)",
+            (now,),
+        )
+        job2 = dict(db.query("SELECT * FROM transfers WHERE share_code='amcatretrymiss2'", one=True))
+        seq = [[], [{"id": "3587524", "name": "广州风云.S01E10.mkv", "is_dir": False}]]
+        with patch.object(pan, "share_snap_all", return_value=snap), \
+             patch.object(pan, "mkdirs", return_value=100), \
+             patch.object(pan, "list_file_names", return_value={"广州风云.S01E10.mkv"}), \
+             patch.object(pan, "list_entries", side_effect=seq), \
+             patch.object(pan, "receive", side_effect=AssertionError("should not call receive")), \
+             patch.object(queue_worker.time, "sleep", lambda *_: None), \
+             patch.object(jobs, "notify_transfer", new=lambda *a, **k: None), \
+             patch.object(jobs, "check_space_alert", new=lambda *a, **k: None):
+            queue_worker._process_one(job2)
+        done2 = dict(db.query("SELECT * FROM transfers WHERE id=?", (job2["id"],), one=True))
+        assert done2["status"] == "success"
+        assert json.loads(done2["dest_ids"]) == ["3587524"]
+        assert (done2["error"] or "") == ""
+    finally:
+        _cleanup()

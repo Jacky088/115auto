@@ -27,6 +27,19 @@ const routes = [
 
 const router = createRouter({ history: createWebHashHistory(), routes })
 
+// 浏览器标签页标题：页面标题统一展示在内容区顶部，顶栏不再重复显示
+const ROUTE_TITLES = {
+  dashboard: '仪表盘', files: '网盘文件', dirs: '转存整理', match: '匹配规则',
+  subscriptions: '订阅追剧', transfers: '记录查询', media: '媒体中心',
+  history: '系统日志', account: '账号管理', settings: '系统设置',
+  setup: '初始化向导', login: '登录',
+}
+router.afterEach((to) => {
+  const key = String(to.path || '/').replace(/^\//, '').split('/')[0]
+  const name = ROUTE_TITLES[key]
+  document.title = name ? `${name} - 115 自动转存助手` : '115 自动转存助手'
+})
+
 // 向导完成状态缓存：完成后不再每次切页或强刷都等 /api/wizard/status 返回才渲染
 const WIZARD_DONE_KEY = 'sa_wizard_done'
 let wizardDone = null  // null=未检查

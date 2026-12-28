@@ -232,17 +232,22 @@
 
 /* ================== 移动端适配（<=768px） ================== */
 @media (max-width: 768px) {
-  /* 移动端弹窗安全留白：左右至少预留 22px 呼吸间距，杜绝视觉贴边过满 */
+  /* 移动端弹窗统一尺寸与安全留白：左右 12px、使用 dvh 避让地址栏与软键盘 */
   .el-dialog {
-    width: min(560px, calc(100vw - 44px)) !important;
-    max-width: calc(100vw - 44px) !important;
+    width: calc(100vw - 24px) !important;
+    max-width: calc(100vw - 24px) !important;
+    max-height: calc(100dvh - 28px);
     margin: 0 auto !important;
-    border-radius: 16px !important;
+    border-radius: 14px;
   }
   .el-overlay-dialog {
-    padding: 24px 22px !important;
+    padding: 14px 12px !important;
     box-sizing: border-box !important;
   }
+  .el-dialog__header { padding: 12px 12px 10px; }
+  .el-dialog__title { font-size: 14.5px; }
+  .el-dialog__body { padding: 10px 12px; }
+  .el-dialog__footer { padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px)); }
   .el-message-box {
     width: min(420px, calc(100vw - 44px)) !important;
     max-width: calc(100vw - 44px) !important;
@@ -306,8 +311,6 @@
   .el-table .el-button + .el-button { margin-left: 4px; }
   /* 抽屉菜单项加高（手指点击） */
   .menu-drawer .el-menu-item { height: 50px !important; line-height: 50px !important; }
-  /* 标签页高度加大 */
-  .el-tabs__item { height: 42px; line-height: 42px; padding: 0 14px; }
   /* 顶部 user-chip 可点区加大 */
   .user-chip { padding: 8px; }
   /* 弹窗关闭按钮触摸优化：适度加大触控面积，流式居中与标题严格对齐 */

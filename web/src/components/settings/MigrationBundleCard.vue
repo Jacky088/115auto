@@ -62,7 +62,7 @@
           </span>
         </div>
         <div class="tip bundle-core-guarantee">
-          💡 核心保障：无论选择哪档打包内容，系统的转存规则、分类路由、追更订阅与查重记录均完整包含在核心数据库中。
+          核心保障：无论选择哪档打包内容，系统的转存规则、分类路由、追更订阅与查重记录均完整包含在核心数据库中。
         </div>
         <div class="bundle-switch-group">
           <label class="bundle-check">

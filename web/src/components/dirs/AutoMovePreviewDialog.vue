@@ -3,7 +3,7 @@
 <el-dialog
   v-model="previewVisible"
   title="整理预览 — 将移动以下文件"
-  :width="'min(860px, calc(100vw - 36px))'"
+  :width="'min(860px, calc(100vw - 48px))'"
   align-center
   destroy-on-close
   :close-on-click-modal="!previewConfirming"
@@ -12,16 +12,17 @@
   @closed="stopPreviewCountdown"
 >
   <div v-if="previewFromCache" class="tip-box is-warn mb12">
-    ⚠️ 当前展示暂存的预览缓存（{{ previewCountdown > 0 ? `${Math.floor(previewCountdown / 60)}分${previewCountdown % 60}秒后过期` : '即将过期' }}），确认后将重新扫描执行；规则或目录变更后建议点「重新扫描」。
+    当前展示暂存的预览缓存（{{ previewCountdown > 0 ? `${Math.floor(previewCountdown / 60)}分${previewCountdown % 60}秒后过期` : '即将过期' }}），确认后将重新扫描执行；规则或目录变更后建议点「重新扫描」。
   </div>
   <div v-else class="tip-box mb12">
     预览快照，确认后仅移动你勾选的文件（执行时会重新校验目标库防重）。
   </div>
   <div v-if="previewData?.risk_aborted" class="tip-box is-warn mb12">
-    ⚠️ 预览过程触发 115 风控信号，已中止剩余规则的预览，以下仅为部分结果。
+    预览过程触发 115 风控信号，已中止剩余规则的预览，以下仅为部分结果。
   </div>
-  <div v-if="!previewRows.length" class="tip-box is-success mb12">
-    本次没有需要移动的文件——如有拦截/跳过，原因与样例见下方统计。
+  <div v-if="!previewRows.length" class="tip-box mb12" :class="{ 'is-success': !previewSkipTotal }">
+    <template v-if="previewSkipTotal > 0">本次无需移动（共跳过 {{ previewSkipTotal }} 项，详见下方明细）。</template>
+    <template v-else>本次没有需要移动的文件。</template>
   </div>
   <div v-if="previewCountdown > 0 && !previewFromCache" class="stat-line" style="margin-bottom: 8px">
     ⏱ 预览结果缓存剩余 {{ Math.floor(previewCountdown / 60) }} 分 {{ previewCountdown % 60 }} 秒
@@ -97,17 +98,58 @@
     :page-size="previewPageSize"
     v-model:current-page="previewPage"
   />
-  <div v-if="previewData?.rules?.some((r) => r.skip_ep > 0 || r.skip_movie > 0 || r.skip_ambiguous > 0 || r.skip_junk > 0 || r.skip_dedup > 0 || r.skip_category > 0 || r.error)" style="margin-top: 10px">
-    <div v-for="r in previewData.rules" :key="r.rule_id" style="font-size: var(--fs-caption); color: var(--saas-text-sub); line-height: 1.7">
-      <span v-if="r.skip_ep > 0">「{{ r.target_dir }}」按季集查重将跳过 {{ r.skip_ep }} 个文件{{ r.skip_ep_samples?.length ? `（如 ${r.skip_ep_samples.slice(0, 2).join('、')}）` : '' }}；</span>
-      <span v-if="r.skip_movie > 0">「{{ r.target_dir }}」电影库规则跳过 {{ r.skip_movie }} 个带集数标识的文件（留给剧集规则）；</span>
-      <span v-if="r.skip_ambiguous > 0" style="color: var(--el-color-warning)">
-        「{{ r.target_dir }}」同名歧义跳过 {{ r.skip_ambiguous }} 个文件（多库同名且无集数标识，留源目录待手动处理）{{ r.skip_ambiguous_samples?.length ? `（如 ${r.skip_ambiguous_samples.slice(0, 2).join('、')}）` : '' }}；
-      </span>
-      <span v-if="r.skip_junk > 0">「{{ r.target_dir }}」云下载垃圾过滤跳过 {{ r.skip_junk }} 个文件（广告域名/微小体积）；</span>
-      <span v-if="r.skip_dedup > 0">「{{ r.target_dir }}」同名或同内容（SHA1）查重跳过 {{ r.skip_dedup }} 个文件；</span>
-      <span v-if="r.skip_category > 0">「{{ r.target_dir }}」转存分类条件跳过 {{ r.skip_category }} 个文件（分类不符/未知或由同源目录的分类规则认领）{{ r.skip_category_samples?.length ? `（如 ${r.skip_category_samples.slice(0, 2).join('、')}）` : '' }}；</span>
-      <span v-if="r.error" style="color: var(--el-color-danger)">「{{ r.target_dir }}」{{ r.error }}；</span>
+  <div v-if="previewSkipRules.length" class="amp-skip-list">
+    <div v-for="r in previewSkipRules" :key="r.rule_id" class="tip-box amp-skip-card">
+      <div class="amp-skip-head">
+        <span class="amp-skip-target">跳过明细（{{ r.target_dir }}）</span>
+        <span v-if="r.error" class="amp-skip-err">{{ r.error }}</span>
+      </div>
+      <div v-if="r.skip_category > 0" class="amp-skip-row">
+        <span class="amp-skip-label">转存分类不符</span>
+        <span class="amp-skip-num">共 {{ r.skip_category }} 项</span>
+        <div class="amp-skip-tags">
+          <span v-if="r.skip_category_unknown" class="amp-chip is-warn">未知分类 {{ r.skip_category_unknown }}</span>
+          <span v-if="r.skip_category_other" class="amp-chip">其他分类 {{ r.skip_category_other }}</span>
+          <span v-if="r.skip_category_claimed" class="amp-chip is-info">被同源规则认领 {{ r.skip_category_claimed }}</span>
+        </div>
+        <div v-if="r.skip_category_samples?.length" class="amp-skip-sample" :title="r.skip_category_samples.slice(0, 2).join('、')">
+          示例：{{ r.skip_category_samples.slice(0, 2).join('、') }}
+        </div>
+      </div>
+      <div v-if="r.skip_ep > 0" class="amp-skip-row">
+        <span class="amp-skip-label">按季集查重跳过</span>
+        <span class="amp-skip-num">{{ r.skip_ep }} 项</span>
+        <div v-if="r.skip_ep_samples?.length" class="amp-skip-sample" :title="r.skip_ep_samples.slice(0, 2).join('、')">
+          示例：{{ r.skip_ep_samples.slice(0, 2).join('、') }}
+        </div>
+      </div>
+      <div v-if="r.skip_movie > 0" class="amp-skip-row">
+        <span class="amp-skip-label">电影库跳过剧集</span>
+        <span class="amp-skip-num">{{ r.skip_movie }} 项</span>
+      </div>
+      <div v-if="r.skip_ambiguous > 0" class="amp-skip-row">
+        <span class="amp-skip-label is-warn">多库同名歧义</span>
+        <span class="amp-skip-num">{{ r.skip_ambiguous }} 项（留源目录待手动处理）</span>
+        <div v-if="r.skip_ambiguous_samples?.length" class="amp-skip-sample" :title="r.skip_ambiguous_samples.slice(0, 2).join('、')">
+          示例：{{ r.skip_ambiguous_samples.slice(0, 2).join('、') }}
+        </div>
+      </div>
+      <div v-if="r.skip_junk > 0" class="amp-skip-row">
+        <span class="amp-skip-label">云下载垃圾过滤</span>
+        <span class="amp-skip-num">{{ r.skip_junk }} 项（广告域名/微小体积）</span>
+      </div>
+      <div v-if="r.skip_dedup > 0" class="amp-skip-row">
+        <span class="amp-skip-label">同名或 SHA1 查重</span>
+        <span class="amp-skip-num">{{ r.skip_dedup }} 项</span>
+      </div>
+    </div>
+    <div v-if="previewUnknownTotal > 0" class="tip-box is-warn amp-warn-bar">
+      <div class="amp-warn-text">
+        有 <strong>{{ previewUnknownTotal }}</strong> 项为未知分类（多为历史漏记落盘条目），补全后重新扫描即可匹配。
+      </div>
+      <el-button text type="primary" size="small" class="amp-warn-btn" @click="goTransfers">
+        去记录查询 →
+      </el-button>
     </div>
   </div>
   <template #footer>
@@ -128,12 +170,30 @@
 
 <script setup>
 import { computed, onUnmounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { api, errMsg, fmtSize } from '../../api'
 import { alertWarning } from '../../composables/confirmDialog'
 import { runPreviewJob } from '../../composables/previewJob'
 
 const emit = defineEmits(['started'])
+const router = useRouter()
+
+const previewSkipRules = computed(() => (previewData.value?.rules || []).filter((r) => (
+  r.skip_ep > 0 || r.skip_movie > 0 || r.skip_ambiguous > 0
+  || r.skip_junk > 0 || r.skip_dedup > 0 || r.skip_category > 0 || r.error
+)))
+const previewSkipTotal = computed(() => previewSkipRules.value.reduce((acc, r) => (
+  acc + Number(r.skip_ep || 0) + Number(r.skip_movie || 0) + Number(r.skip_ambiguous || 0)
+  + Number(r.skip_junk || 0) + Number(r.skip_dedup || 0) + Number(r.skip_category || 0)
+), 0))
+const previewUnknownTotal = computed(() => previewSkipRules.value.reduce(
+  (acc, r) => acc + Number(r.skip_category_unknown || 0), 0,
+))
+const goTransfers = () => {
+  previewVisible.value = false
+  router.push('/transfers')
+}
 
 const runningMove = ref(false)
 const previewVisible = ref(false)
@@ -249,7 +309,7 @@ const rescanPreview = async () => {
 const previewRows = computed(() => {
   const rows = []
   for (const r of (previewData.value?.rules || [])) {
-    const label = `${r.source_dir} ➔ ${r.target_dir}${r.rule_category ? `（仅${r.rule_category}）` : ''}`
+    const label = `${r.source_dir} ${r.target_dir}${r.rule_category ? `（仅${r.rule_category}）` : ''}`
     for (const it of (r.planned || [])) {
       rows.push({
         _rowKey: makeRowKey(r.rule_id, it.id),

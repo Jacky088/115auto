@@ -52,15 +52,6 @@ html.dark .saas-hero-bg .el-card { background: var(--glass-bg) !important; }
 .el-button .el-icon:not(:last-child) { margin-right: var(--sp-2); }
 .el-button span + .el-icon { margin-left: var(--sp-2); }
 .el-button .el-icon + span { margin-left: 0; }
-/* 扫描冻结遮罩（composables/scanLoading）：深底白字，任何主题背景下都可读 */
-.scan-loading-mask.el-loading-mask { background: rgba(15, 18, 34, 0.72); }
-.scan-loading-mask .el-loading-spinner .el-loading-text {
-  color: #fff;
-  font-size: 15px;
-  letter-spacing: 1px;
-  margin-top: 12px;
-}
-.scan-loading-mask .el-loading-spinner .path { stroke: #fff; }
 
 /* small 变体默认 12px，与正文/表格不一致 → 统一到 body，并相应加高保持呼吸感 */
 .el-button--small { --el-button-size: var(--ctl-h-md); height: var(--ctl-h-md); font-size: var(--fs-body); }
@@ -209,6 +200,11 @@ html.dark .el-select__wrapper.is-focused {
   gap: 10px;
   width: 100%;
   min-height: 28px;
+}
+@media (max-width: 768px) {
+  .switch-row {
+    min-height: 34px;
+  }
 }
 
 .switch-row .el-switch {

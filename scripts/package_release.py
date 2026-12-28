@@ -77,6 +77,9 @@ EXCLUDE_FILES = {
     "initial_password.txt",
     "DATABASE_RECOVERY_NOTICE.txt",
     "方案.md",
+    "files-ui-preview.html",
+    "full-ui-preview.html",
+    "dir-picker-preview.html",
 }
 
 

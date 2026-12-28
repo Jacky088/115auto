@@ -118,6 +118,17 @@ html.dark .seg-btn:not(.active):hover {
   font-weight: 600;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
 }
+@media (max-width: 768px) {
+  .seg-btn {
+    min-height: 30px;
+    padding: 6px 12px;
+  }
+  .el-button.is-link {
+    min-height: 28px;
+    padding-top: 4px;
+    padding-bottom: 4px;
+  }
+}
 
 /* 统计/说明行：过滤统计、倒计时、来源等辅助信息 */
 .stat-line {
@@ -175,8 +186,6 @@ html.dark .seg-btn:not(.active):hover {
   .el-card__body { padding: 12px; }
   .el-button { padding-left: 10px; padding-right: 10px; }
   .toolbar { flex-wrap: wrap; row-gap: var(--sp-2); }
-  .el-dialog__header { padding: 12px 12px 6px; }
-  .el-dialog__body { padding: 10px 12px; }
 }
 
 /* 尊重系统「减少动态效果」：关闭装饰性动画与过渡（不影响功能） */

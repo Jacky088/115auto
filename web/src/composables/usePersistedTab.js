@@ -4,7 +4,7 @@ import { scheduleCenterElTab } from './useAutoCenterTab'
 /**
  * 持久化当前页面的激活 Tab 到 localStorage，刷新后自动恢复。
  * 若路由带有合法的 ?tab=xxx 查询参数，则优先直达该 Tab；传入 router 时消费后自动清理 query 避免刷新/回跳粘连。
- * 同时在挂载与切换 Tab 时自动将激活的横向标签居中（仅调整标签滚动容器自身 scrollLeft）。
+ * 同时在挂载、路由直达与切换 Tab 时自动将激活的横向标签居中（仅调整标签滚动容器自身 scrollLeft）。
  */
 export function usePersistedTab(storageKey, allowedTabs, defaultTab, route = null, router = null) {
   const fullKey = `tab:${storageKey}`
@@ -46,9 +46,10 @@ export function usePersistedTab(storageKey, allowedTabs, defaultTab, route = nul
 
   onMounted(() => {
     centerTab(false)
-    // 兼容部分页面异步数据返回后再渲染 el-tabs 的情况
+    // 兼容部分页面异步数据返回后再渲染 el-tabs 或字体加载引起宽度变化的情况
     if (typeof window !== 'undefined') {
       window.setTimeout(() => centerTab(false), 180)
+      window.setTimeout(() => centerTab(false), 480)
     }
   })
 
@@ -76,6 +77,7 @@ export function usePersistedTab(storageKey, allowedTabs, defaultTab, route = nul
         if (isAllowed(next)) {
           activeTab.value = next
           consumeQueryTab()
+          centerTab(true)
         }
       },
     )

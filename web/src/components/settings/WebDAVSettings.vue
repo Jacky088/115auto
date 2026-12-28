@@ -93,7 +93,7 @@
             {{ testCooldown > 0 ? `已测试 (${testCooldown}s)` : '测试连接' }}
           </el-button>
           <span v-if="testedOk" class="tip dav-tested">
-            ✅ 连接与读写权限测试通过<template v-if="testLatency">（耗时 {{ testLatency }}ms）</template>
+            连接与读写权限测试通过<template v-if="testLatency">（耗时 {{ testLatency }}ms）</template>
           </span>
         </div>
         <div class="tip">支持坚果云、群晖、威联通、Alist、Nextcloud 或自建 WebDAV，可用于自动异地容灾冷备</div>
@@ -156,7 +156,7 @@
           </el-button>
           <el-button v-if="configured" @click="cancelEdit">取消</el-button>
           <span v-if="!testedOk" class="tip warn-text row-hint">
-            ⚠️ 必须先点击「测试连接」验证通过后方可保存
+            必须先点击「测试连接」验证通过后方可保存
           </span>
         </div>
       </el-form-item>

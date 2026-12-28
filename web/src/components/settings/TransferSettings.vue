@@ -1,5 +1,6 @@
 <template>
   <div class="transfer-settings-group">
+    <div class="settings-col">
     <!-- 功能开关 -->
     <div class="section-card">
       <div class="section-title">功能开关</div>
@@ -47,7 +48,7 @@
           </div>
         </div>
         <div v-if="!f.enable_share_transfer" class="tip-box is-warn mt8" style="width: 100%">
-          ⚠️ 「分享追更」「追更沿用历史目录」与「按文件名去重」需先在上方开启「115 分享转存」总开关后方可启用。
+          「分享追更」「追更沿用历史目录」与「按文件名去重」需先在上方开启「115 分享转存」总开关后方可启用。
         </div>
       </el-form-item>
     </div>
@@ -63,7 +64,7 @@
         </el-radio-group>
         <div class="tip-box is-neutral mt8" style="width: 100%">
           <div>{{ tgModeTip }}</div>
-          <div class="warn-text">⚠️ 接入方式的变更保存后需重启程序，才会开启/停止对应监听（重启容器：<code>docker restart autosave115</code>）</div>
+          <div class="warn-text">接入方式的变更保存后需重启程序，才会开启/停止对应监听（重启容器：<code>docker restart autosave115</code>）</div>
         </div>
       </el-form-item>
 
@@ -129,12 +130,15 @@
         </div>
         <div class="tip-box is-neutral mt8" style="width: 100%">
           <div>国内部署必填：所有 TG 流量（频道抓取/补漏/按钮解析/通知/Bot 指令）都走此代理，115 直连不受影响。</div>
-          <div class="warn-text">⚠️ 网页轮询与 Bot 推送即时生效；若已开启 Userbot 监听，修改代理后需重启容器方可切换至新代理（无需重新登录账号）。</div>
+          <div class="warn-text">网页轮询与 Bot 推送即时生效；若已开启 Userbot 监听，修改代理后需重启容器方可切换至新代理（无需重新登录账号）。</div>
           <div v-if="editingProxy && !String(f.proxy || '').trim()">说明：当前输入为空，保存后将清空已保存的代理并切换为直连。</div>
         </div>
       </el-form-item>
     </div>
 
+    </div>
+
+    <div class="settings-col">
     <!-- 转存控制 -->
     <div class="section-card">
       <div class="section-title">转存控制</div>
@@ -229,6 +233,7 @@
           <span class="tip">剩余空间 &lt;10GB 或使用率 ≥90% 时暂停转存（当前任务标记跳过，其余保留排队）；空间恢复至 &lt;88% 且 ≥10GB 后自动继续</span>
         </div>
       </el-form-item>
+    </div>
     </div>
   </div>
 </template>

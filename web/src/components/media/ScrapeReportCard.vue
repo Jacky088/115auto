@@ -4,7 +4,7 @@
       <div class="pipe-head has-body">
         <div class="pipe-title">最近一轮刮削战报</div>
         <div class="step-ops">
-          <el-button size="small" plain :loading="loading" @click="$emit('refresh')">🔄 刷新</el-button>
+          <el-button size="small" plain :loading="loading" @click="$emit('refresh')">刷新</el-button>
           <el-button link type="primary" size="small" @click="$router.push('/transfers?tab=scrape')">
             查看详细刮削记录 →
           </el-button>
@@ -38,7 +38,7 @@
         <el-table v-if="report.groups && report.groups.length" :data="report.groups" stripe size="small" class="pc-only-table">
           <el-table-column label="作品 / 剧集" min-width="220" show-overflow-tooltip>
             <template #default="{ row }">
-              <span>{{ row.media_type === 'tv' ? '📺' : '🎬' }} {{ row.title }}</span>
+              <span><SoftIcon :name="row.media_type === 'tv' ? 'tv' : 'video'" :tone="row.media_type === 'tv' ? 'sub' : 'blue'" size="sm" style="margin-right:6px;vertical-align:middle" />{{ row.title }}</span>
               <span v-if="row.year" class="step-meta"> ({{ row.year }})</span>
               <el-tag v-if="row.tmdb_id" size="small" effect="plain" style="margin-left: 6px">
                 TMDB {{ row.tmdb_id }}
@@ -66,7 +66,7 @@
         <div v-if="report.groups && report.groups.length" class="mobile-card-list">
           <div v-for="(row, idx) in report.groups" :key="row.target_disp || idx" class="m-card-item">
             <div class="m-card-head">
-              <div class="m-card-title">{{ row.media_type === 'tv' ? '📺' : '🎬' }} {{ row.title }}<span v-if="row.year" class="step-meta"> ({{ row.year }})</span></div>
+              <div class="m-card-title title-with-soft"><SoftIcon :name="row.media_type === 'tv' ? 'tv' : 'video'" :tone="row.media_type === 'tv' ? 'sub' : 'blue'" size="sm" /><span class="m-title-text">{{ row.title }}<span v-if="row.year" class="step-meta"> ({{ row.year }})</span></span></div>
               <el-tag size="small" effect="plain">{{ row.count }} {{ row.media_type === 'tv' ? '集' : (row.is_bdmv ? '套' : '部') }}</el-tag>
             </div>
             <div class="m-card-meta">

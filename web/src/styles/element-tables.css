@@ -84,20 +84,24 @@ html.dark .el-empty__description p {
 .el-table:not(.is-scrolling-none) .el-table-fixed-column--right.is-first-column {
   border-left: 1px solid var(--saas-line);
 }
-/* 表格操作列统一横排不折行 */
+/* 表格操作列统一横排不折行、居中对齐与紧凑按钮尺寸 */
 .table-actions {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   flex-wrap: nowrap;
   gap: 4px;
   white-space: nowrap;
 }
 .table-actions .el-button { margin-left: 0 !important; flex: none; }
+.table-actions .el-button.is-text { padding: 4px 8px; height: 26px; font-size: 12px; }
+.table-actions .el-button.is-link { padding: 2px 6px; height: 26px; font-size: 12px; }
 .table-actions .el-tooltip__trigger { display: inline-flex; }
-.el-table .el-button.is-text { padding: 5px 10px; }
+.el-table .el-button.is-text { padding: 4px 8px; }
 .el-table td.el-table__cell .cell:has(.table-actions) {
   overflow-x: auto;
   scrollbar-width: none;
+  text-overflow: clip;
 }
 .el-table td.el-table__cell .cell:has(.table-actions)::-webkit-scrollbar { display: none; }
 

@@ -149,7 +149,9 @@ async def _preview_auto_move_inner(am, aid: int, rule_ids: list[int] | None = No
                      "planned": [], "skip_ep": 0, "skip_ep_samples": [],
                      "skip_movie": 0, "skip_ambiguous": 0, "skip_ambiguous_samples": [],
                      "skip_junk": 0, "skip_dedup": 0,
-                     "skip_category": 0, "skip_category_samples": [], "error": ""}
+                     "skip_category": 0, "skip_category_unknown": 0,
+                     "skip_category_other": 0, "skip_category_claimed": 0,
+                     "skip_category_samples": [], "error": ""}
 
             ok_root, root_msg = scan_index.validate_scan_root(s_dir)
             if not ok_root:
@@ -208,6 +210,9 @@ async def _preview_auto_move_inner(am, aid: int, rule_ids: list[int] | None = No
                     entry["skip_junk"] = int(plan.get("skip_junk") or 0)
                     entry["skip_dedup"] = int(plan.get("skip_dedup") or 0)
                     entry["skip_category"] = int(plan.get("skip_category") or 0)
+                    entry["skip_category_unknown"] = int(plan.get("skip_category_unknown") or 0)
+                    entry["skip_category_other"] = int(plan.get("skip_category_other") or 0)
+                    entry["skip_category_claimed"] = int(plan.get("skip_category_claimed") or 0)
                     entry["skip_category_samples"] = list(plan.get("skip_category_samples") or [])
                 total_planned += len(entry["planned"])
                 log_parts = [f"计划移动 {len(entry['planned'])} 个文件"]
@@ -223,7 +228,15 @@ async def _preview_auto_move_inner(am, aid: int, rule_ids: list[int] | None = No
                 if entry["skip_dedup"]:
                     log_parts.append(f"同名/同内容查重跳过 {entry['skip_dedup']} 个")
                 if entry["skip_category"]:
-                    log_parts.append(f"转存分类条件跳过 {entry['skip_category']} 个")
+                    cat_detail = []
+                    if entry["skip_category_unknown"]:
+                        cat_detail.append(f"未知分类 {entry['skip_category_unknown']} 个")
+                    if entry["skip_category_other"]:
+                        cat_detail.append(f"其他分类 {entry['skip_category_other']} 个")
+                    if entry["skip_category_claimed"]:
+                        cat_detail.append(f"被同源规则认领 {entry['skip_category_claimed']} 个")
+                    suffix = f"（{'，'.join(cat_detail)}）" if cat_detail else ""
+                    log_parts.append(f"转存分类条件跳过 {entry['skip_category']} 个{suffix}")
                 logstream.info("auto_move", f"预览 [{s_dir} ➔ {t_dir}]：" + "，".join(log_parts))
             except Exception as e:
                 entry["error"] = str(e)[:200]

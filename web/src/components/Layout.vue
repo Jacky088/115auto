@@ -11,7 +11,6 @@
     </el-aside>
     <el-container direction="vertical" style="height: 100%; min-width: 0">
       <LayoutHeader
-        :title="title"
         :is-mobile="isMobile"
         :sys-running="sysRunning"
         :sys-paused="sysPaused"
@@ -89,7 +88,7 @@
 
 <script setup>
 import { computed, onMounted, onUnmounted, provide, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api, errMsg, saveOk, clearLoggedIn } from '../api'
 import { resetWizardCache } from '../router'
@@ -104,14 +103,7 @@ import LayoutHeader from './LayoutHeader.vue'
 import TopNotice from './TopNotice.vue'
 import ChangePasswordDialog from './ChangePasswordDialog.vue'
 
-const route = useRoute()
 const router = useRouter()
-// 顶栏页面标题：与左侧导航菜单名保持一致，避免同一功能出现两套叫法
-const titles = { dashboard: '仪表盘', files: '网盘文件', channels: '账号管理', subscriptions: '订阅追剧',
-                 dirs: '转存整理', media: '媒体中心', match: '匹配规则',
-                 transfers: '记录查询', history: '系统日志',
-                 account: '账号管理', settings: '系统设置', setup: '初始化向导' }
-const title = computed(() => titles[route.path.slice(1)] || '')
 
 // 移动端菜单抽屉
 const menuOpen = ref(false)
@@ -344,8 +336,8 @@ const check = async () => {
     if (prevCookieOk === false && !bad) {
       autoStop.value = ''
       ElMessage.success(sysRunning.value
-        ? '✅ 115 Cookie 已恢复有效，转存继续进行'
-        : '✅ 115 Cookie 已恢复有效；点顶栏「开始运行」恢复转存')
+        ? '115 Cookie 已恢复有效，转存继续进行'
+        : '115 Cookie 已恢复有效；点顶栏「开始运行」恢复转存')
     }
     // 记录本次已知状态：只有确认有效/失效才更新，未知（null）保持原状
     if (bad) prevCookieOk = false

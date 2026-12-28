@@ -138,6 +138,16 @@ export function buildContextMenuPayload({
           { cmd: 'rename', label: '重命名', icon: 'EditPen', shortcut: 'F2', disabled: busy },
         ],
         [
+          {
+            cmd: 'paste_here',
+            label: clipboard ? `粘贴到此处（${clipboard.items.length} 项）` : '粘贴到此处',
+            icon: 'Files',
+            shortcut: 'Ctrl+V',
+            disabled: !clipboard || isSearching || busy,
+            hidden: !clipboard || isSearching,
+          },
+        ],
+        [
           { cmd: 'delete', label: '删除', icon: 'Delete', danger: true, shortcut: 'Del', disabled: busy },
         ],
       ],
@@ -171,6 +181,16 @@ export function buildContextMenuPayload({
         { cmd: 'copy', label: '复制', icon: 'DocumentCopy', shortcut: 'Ctrl+C' },
         { cmd: 'cut', label: '剪切', icon: 'DocumentCopy', shortcut: 'Ctrl+X' },
         { cmd: 'rename', label: '重命名', icon: 'EditPen', shortcut: 'F2', disabled: busy },
+      ],
+      [
+        {
+          cmd: 'paste_here',
+          label: clipboard ? `粘贴到此处（${clipboard.items.length} 项）` : '粘贴到此处',
+          icon: 'Files',
+          shortcut: 'Ctrl+V',
+          disabled: !clipboard || isSearching || busy,
+          hidden: !clipboard || isSearching,
+        },
       ],
       [
         { cmd: 'delete', label: '删除', icon: 'Delete', danger: true, shortcut: 'Del', disabled: busy },

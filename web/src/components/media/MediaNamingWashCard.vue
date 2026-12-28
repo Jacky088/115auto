@@ -76,14 +76,14 @@
       <el-form-item v-if="cfg.media_conflict_policy === 'replace_if_better'" label="旧版归档目录">
         <div v-if="cfg.wash_archive_dir" style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap; width: 100%">
           <el-tag type="info" effect="plain" size="default">
-            📁 {{ cfg.wash_archive_dir }}
+            {{ cfg.wash_archive_dir }}
           </el-tag>
           <el-button link type="primary" size="small" @click="$router.push('/settings?tab=wash')">
             前往「系统设置 → 洗版升级」修改 →
           </el-button>
         </div>
         <div v-else class="tip-box is-warn" style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; width: 100%">
-          <span>⚠️ 尚未在「系统设置 → 洗版升级」配置旧版归档目录，当前无法启用高画质替换。</span>
+          <span>尚未在「系统设置 → 洗版升级」配置旧版归档目录，当前无法启用高画质替换。</span>
           <el-button type="primary" plain size="small" @click="$router.push('/settings?tab=wash')">
             前往配置归档目录 →
           </el-button>

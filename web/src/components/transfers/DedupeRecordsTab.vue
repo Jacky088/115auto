@@ -30,26 +30,31 @@
     </div>
 
     <el-table :data="rows" size="small" v-loading="loading" stripe style="width: 100%" class="pc-only-table" empty-text="暂无重复清理记录">
-      <el-table-column label="清理时间" width="150">
+      <el-table-column label="清理时间" width="148">
         <template #default="{ row }">{{ fmtTime(row.created_at) }}</template>
       </el-table-column>
-      <el-table-column prop="file_name" label="文件名" min-width="190" show-overflow-tooltip />
-      <el-table-column prop="file_path" label="原路径" min-width="210" show-overflow-tooltip />
-      <el-table-column label="大小" width="95">
-        <template #default="{ row }">{{ row.size ? fmtSize(row.size) : '-' }}</template>
-      </el-table-column>
-      <el-table-column label="SHA1" width="120" show-overflow-tooltip>
-        <template #default="{ row }"><span class="mono">{{ (row.sha1 || '').slice(0, 12) || '-' }}</span></template>
-      </el-table-column>
-      <el-table-column prop="batch_id" label="批次" width="130" show-overflow-tooltip />
-      <el-table-column label="状态" width="95">
+      <el-table-column label="文件名" min-width="160" show-overflow-tooltip>
         <template #default="{ row }">
-          <el-tag :type="row.status === 'deleted' ? 'success' : 'danger'" size="small">
-            {{ row.status === 'deleted' ? '已入回收站' : '失败' }}
-          </el-tag>
+          <div class="title-cell">
+            <SoftIcon name="trash" tone="red" size="sm" />
+            <div class="tx"><span class="tx-title">{{ row.file_name }}</span></div>
+          </div>
         </template>
       </el-table-column>
-      <el-table-column label="说明 / 失败原因" min-width="170" show-overflow-tooltip>
+      <el-table-column label="状态" width="130">
+        <template #default="{ row }">
+          <ModuleStatusTag module="dedupe" :status="row.status" />
+        </template>
+      </el-table-column>
+      <el-table-column prop="file_path" label="原路径" min-width="160" show-overflow-tooltip />
+      <el-table-column label="大小" width="86">
+        <template #default="{ row }">{{ row.size ? fmtSize(row.size) : '-' }}</template>
+      </el-table-column>
+      <el-table-column label="SHA1" width="100" show-overflow-tooltip>
+        <template #default="{ row }"><span class="mono">{{ (row.sha1 || '').slice(0, 12) || '-' }}</span></template>
+      </el-table-column>
+      <el-table-column prop="batch_id" label="批次" width="108" show-overflow-tooltip />
+      <el-table-column label="说明 / 失败原因" min-width="140" show-overflow-tooltip>
         <template #default="{ row }">{{ row.note || row.error || '—' }}</template>
       </el-table-column>
     </el-table>
@@ -58,10 +63,11 @@
       <el-empty v-if="!loading && !rows.length" :image-size="56" description="暂无重复清理记录" />
       <div v-for="row in rows" :key="row.id || row.file_path + row.created_at" class="m-card-item">
         <div class="m-card-head">
-          <div class="m-card-title">{{ row.file_name }}</div>
-          <el-tag :type="row.status === 'deleted' ? 'success' : 'danger'" size="small">
-            {{ row.status === 'deleted' ? '已入回收站' : '失败' }}
-          </el-tag>
+          <div class="m-card-title title-with-soft">
+            <SoftIcon name="trash" tone="red" size="sm" />
+            <span>{{ row.file_name }}</span>
+          </div>
+          <ModuleStatusTag module="dedupe" :status="row.status" />
         </div>
         <div class="m-card-meta">
           <span>{{ row.size ? fmtSize(row.size) : '-' }}</span>

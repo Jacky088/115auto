@@ -116,6 +116,11 @@ html.dark .dirs-page .drain-banner {
   cursor: pointer;
   transition: all .18s ease;
 }
+@media (max-width: 768px) {
+  .dirs-page .capsule-toggle {
+    height: 36px;
+  }
+}
 html.dark .dirs-page .capsule-toggle {
   border-color: rgba(255, 255, 255, 0.08);
   background: #141722;
@@ -247,4 +252,110 @@ html.dark .dirs-page .capsule-seg.is-active {
   .dirs-page .am-m-actions > .el-button + .el-button {
     margin-left: 0;
   }
+}
+
+/* 整理预览弹窗底部跳过明细卡片（el-dialog 挂载于 body，不加 .dirs-page 前缀） */
+.amp-skip-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+.amp-skip-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.amp-skip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.amp-skip-target {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--saas-text-main);
+}
+.amp-skip-err {
+  font-size: 12px;
+  color: var(--el-color-danger);
+}
+.amp-skip-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--saas-text-sub);
+}
+.amp-skip-label {
+  font-weight: 600;
+  color: var(--saas-text-main);
+}
+.amp-skip-label.is-warn {
+  color: var(--el-color-warning);
+}
+.amp-skip-num {
+  color: var(--saas-text-sub);
+  font-variant-numeric: tabular-nums;
+}
+.amp-skip-tags {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.amp-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  background: var(--el-bg-color-overlay, #fff);
+  border: 1px solid var(--saas-line);
+  color: var(--saas-text-sub);
+}
+.amp-chip.is-warn {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.35);
+  color: #b45309;
+}
+html.dark .amp-chip.is-warn {
+  color: #fbbf24;
+}
+.amp-chip.is-info {
+  background: rgba(37, 107, 245, 0.1);
+  border-color: rgba(37, 107, 245, 0.28);
+  color: var(--el-color-primary);
+}
+.amp-skip-sample {
+  width: 100%;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.amp-warn-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.amp-warn-text {
+  flex: 1 1 220px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.amp-warn-btn {
+  flex: none;
+  font-weight: 600;
+  padding: 0 4px;
 }

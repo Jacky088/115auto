@@ -1,35 +1,37 @@
 <template>
   <div>
+    <PageHeader
+      title="匹配规则"
+      icon="check-list"
+      tone="purple"
+      desc="配置转存与直链匹配规则、分类映射与关键词过滤"
+    >
+      <template #actions>
+        <el-tag size="small" class="count-tag">共 {{ rules.length }} 条规则</el-tag>
+        <el-tag v-if="dirtyRules" type="danger" effect="plain" size="small">● 有未保存的更改</el-tag>
+        <el-button v-if="dirtyRules" size="small" :loading="cancelingRules" @click="cancelRules">取消</el-button>
+        <el-button v-if="dirtyRules" type="primary" size="small" :loading="savingRules" :disabled="cancelingRules || savingRules" @click="saveRules">保存规则</el-button>
+        <el-button @click="renumberRules">重整序号</el-button>
+        <el-button @click="resetRules">恢复默认</el-button>
+        <el-button type="primary" plain @click="helpVisible = true">使用帮助</el-button>
+        <el-dropdown trigger="click" @command="insertTemplate">
+          <el-button>
+            常用模板 <el-icon style="margin-left: 4px"><ArrowDown /></el-icon>
+          </el-button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item v-for="(tpl, idx) in RULE_TEMPLATES" :key="idx" :command="tpl">
+                {{ tpl.label }}（{{ tpl.category }}）
+              </el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
+        <el-button type="primary" @click="addRule()">添加规则</el-button>
+      </template>
+    </PageHeader>
+
     <!-- 匹配规则 -->
     <el-card shadow="never" class="page-card">
-      <template #header>
-        <div class="toolbar" style="margin-bottom: 0">
-          <div style="display: flex; align-items: center; gap: 8px">
-            <span>匹配规则</span>
-            <el-tag size="small" class="count-tag">共 {{ rules.length }} 条规则</el-tag>
-          </div>
-          <el-tag v-if="dirtyRules" type="danger" effect="plain" size="small">● 有未保存的更改</el-tag>
-          <el-button v-if="dirtyRules" size="small" :loading="cancelingRules" @click="cancelRules">取消</el-button>
-          <el-button v-if="dirtyRules" type="primary" size="small" :loading="savingRules" :disabled="cancelingRules || savingRules" @click="saveRules">保存规则</el-button>
-          <el-button @click="renumberRules">重整序号</el-button>
-          <el-button @click="resetRules">恢复默认</el-button>
-          <el-button type="primary" plain @click="helpVisible = true">使用帮助</el-button>
-          <el-dropdown @command="insertTemplate">
-            <el-button>
-              常用模板 <el-icon style="margin-left: 4px"><ArrowDown /></el-icon>
-            </el-button>
-            <template #dropdown>
-              <el-dropdown-menu>
-                <el-dropdown-item v-for="(tpl, idx) in RULE_TEMPLATES" :key="idx" :command="tpl">
-                  {{ tpl.label }}（{{ tpl.category }}）
-                </el-dropdown-item>
-              </el-dropdown-menu>
-            </template>
-          </el-dropdown>
-          <el-button type="primary" @click="addRule()">添加规则</el-button>
-        </div>
-      </template>
-
       <div class="rules-filter-row">
         <el-select v-model="catFilter" style="width: 140px">
           <el-option label="全部分类" value="" />
@@ -121,12 +123,12 @@
             <el-switch v-model="row.enabled" :active-value="1" :inactive-value="0" />
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="186" fixed="right">
+        <el-table-column label="操作" width="164" align="center" fixed="right">
           <template #default="{ row }">
             <div class="table-actions">
               <el-button text size="small" :disabled="Boolean(catFilter || ruleSearch) || isFirst(row)" @click="moveRule(row, -1)">上移</el-button>
               <el-button text size="small" :disabled="Boolean(catFilter || ruleSearch) || isLast(row)" @click="moveRule(row, 1)">下移</el-button>
-              <el-button type="danger" text @click="removeRule(row)">删除</el-button>
+              <el-button type="danger" text size="small" @click="removeRule(row)">删除</el-button>
             </div>
           </template>
         </el-table-column>

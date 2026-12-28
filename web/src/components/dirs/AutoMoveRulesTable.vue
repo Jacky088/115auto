@@ -203,7 +203,7 @@
             </el-tooltip>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="140" fixed="right">
+        <el-table-column label="操作" width="116" align="center" fixed="right">
           <template #default="{ row }">
             <div class="table-actions">
               <el-tooltip
@@ -213,10 +213,10 @@
                 :content="!row.enabled ? '请先启用该规则后再预览' : '请确保系统运行中、总开关已开启且无互斥任务执行中'"
               >
                 <span>
-                  <el-button type="primary" text :disabled="!row.enabled || !canPreview" @click="$emit('preview-rule', row)">预览</el-button>
+                  <el-button type="primary" text size="small" :disabled="!row.enabled || !canPreview" @click="$emit('preview-rule', row)">预览</el-button>
                 </span>
               </el-tooltip>
-              <el-button type="danger" text @click="$emit('delete-rule', row.id)">删除</el-button>
+              <el-button type="danger" text size="small" @click="$emit('delete-rule', row.id)">删除</el-button>
             </div>
           </template>
         </el-table-column>
@@ -238,9 +238,10 @@
             <el-tag :type="isLibraryMode(row) ? 'success' : 'primary'" effect="plain" size="small">
               {{ isLibraryMode(row) ? '总库智能分流' : '一对一匹配' }}
             </el-tag>
-            <el-tag v-if="row.category" size="small" :type="isStaleCategory(row) ? 'warning' : 'info'" effect="plain">
-              {{ row.category }}{{ isStaleCategory(row) ? '（已失效）' : '' }}
-            </el-tag>
+            <template v-if="row.category">
+              <CategoryTag :category="row.category" size="sm" />
+              <span v-if="isStaleCategory(row)" style="font-size: var(--fs-caption); color: var(--el-color-warning); margin-left: 4px">已失效</span>
+            </template>
             <el-tag v-if="row.media_type && row.media_type !== 'auto'" size="small" effect="plain">
               {{ row.media_type === 'movie' ? '电影库' : '剧集库' }}
             </el-tag>
@@ -300,7 +301,7 @@
     <el-dialog
       v-model="cfgDialogVisible"
       title="规则匹配选项"
-      width="min(460px, calc(100vw - 36px))"
+      width="min(520px, calc(100vw - 48px))"
       align-center
       destroy-on-close
     >

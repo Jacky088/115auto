@@ -2,7 +2,7 @@
   <el-dialog
     :model-value="modelValue"
     title="从 WebDAV 浏览并恢复历史备份"
-    :width="'min(760px, calc(100vw - 44px))'"
+    :width="'min(720px, calc(100vw - 48px))'"
     align-center
     :close-on-click-modal="!restoringFile"
     :close-on-press-escape="!restoringFile"
@@ -61,9 +61,9 @@
         <el-table-column label="更新时间" width="160">
           <template #default="{ row }">{{ row.mtime ? fmtTime(row.mtime) : '-' }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="140" fixed="right">
+        <el-table-column label="操作" width="132" align="center" fixed="right">
           <template #default="{ row }">
-            <div class="row-actions">
+            <div class="table-actions">
               <el-button
                 type="danger"
                 plain
@@ -147,10 +147,10 @@ const manualCount = computed(() => backups.value.filter((b) => b.kind === 'migra
 
 const crossEntryTip = computed(() => {
   if (props.initialFilter === 'auto' && filterKind.value !== 'auto') {
-    return '⚠️ 当前从「定时自动备份」入口打开：请注意区分「定时备份（auto/，瘦身库+仅.nfo）」与「手动迁移（manual/）」，恢复前请核对类型列。'
+    return '当前从「定时自动备份」入口打开：请注意区分「定时备份（auto/，瘦身库+仅.nfo）」与「手动迁移（manual/）」，恢复前请核对类型列。'
   }
   if (props.initialFilter === 'migration' && filterKind.value !== 'migration') {
-    return '⚠️ 当前从「整机迁移包」入口打开：定时备份（auto/）仅包含瘦身数据库与 .nfo（不含海报大图与敏感凭据），请核对后再恢复。'
+    return '当前从「整机迁移包」入口打开：定时备份（auto/）仅包含瘦身数据库与 .nfo（不含海报大图与敏感凭据），请核对后再恢复。'
   }
   return ''
 })

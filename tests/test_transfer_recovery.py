@@ -227,3 +227,19 @@ def test_reclassify_updates_records_and_future_inherit(monkeypatch):
     share_row = db.query("SELECT category FROM transfers WHERE id=97105", one=True)
     assert off_row["category"] == "动漫" and off_row["target_dir"] == "/媒体库/动漫"
     assert share_row["category"] == ""
+
+    # 预览模式：不写库且返回可用分类；未命中规则时返回 rule_error 而不是 400
+    r_prev = client.post("/api/transfers/97101/reclassify", json={"preview": True}, headers=h)
+    assert r_prev.status_code == 200
+    prev = r_prev.json()
+    assert prev["preview"] is True and prev["rule_error"]
+    assert {x["category"] for x in prev["available_categories"]} >= {"动漫", "电视剧"}
+    assert db.query("SELECT category FROM transfers WHERE id=97101", one=True)["category"] == "电视剧"
+
+    # 手动指定分类：无需匹配规则命中，直接更新同分享记录并解析对应目标目录
+    r_man = client.post("/api/transfers/97101/reclassify", json={"category": "动漫"}, headers=h)
+    assert r_man.status_code == 200
+    man = r_man.json()
+    assert man["category"] == "动漫" and man["target_dir"] == "/媒体库/动漫"
+    assert man["matched"] == "手动指定"
+    assert db.query("SELECT category,target_dir FROM transfers WHERE id=97101", one=True)["category"] == "动漫"

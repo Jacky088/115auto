@@ -1,0 +1,1087 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>网盘文件页 · UI 优化预览</title>
+<style>
+:root{
+  --primary:#256bf5; --primary-soft:rgba(37,107,245,.1); --primary-line:rgba(37,107,245,.35);
+  --bg:#f2f5fb; --card:#ffffff; --subcard:#f8fafc;
+  --line:#e3e9f3; --line-soft:#eef2f8;
+  --text:#1c2536; --sub:#5b6b84; --muted:#93a1b7;
+  --orange:#d97706; --green:#16a394; --red:#ef4444; --purple:#7c3aed; --pink:#e11d48;
+  --shadow:0 10px 34px rgba(15,23,42,.1);
+  --radius:14px;
+}
+html.dark{
+  --bg:#0e131f; --card:#161d2d; --subcard:#1b2335;
+  --line:rgba(148,163,184,.2); --line-soft:rgba(148,163,184,.12);
+  --text:#e2e8f4; --sub:#9fb0c8; --muted:#6b7b95;
+  --primary-soft:rgba(59,130,246,.16); --primary-line:rgba(96,165,250,.45);
+  --shadow:0 14px 40px rgba(0,0,0,.45);
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{
+  font-family:"PingFang SC","Microsoft YaHei","Segoe UI",system-ui,sans-serif;
+  background:
+    radial-gradient(1200px 500px at 12% -8%, rgba(37,107,245,.10), transparent 60%),
+    radial-gradient(900px 460px at 96% 4%, rgba(124,58,237,.08), transparent 62%),
+    var(--bg);
+  color:var(--text); font-size:14px; -webkit-font-smoothing:antialiased; padding-bottom:60px;
+}
+button{font-family:inherit}
+/* ── 顶栏 ─────────────────────────────── */
+.topbar{
+  position:sticky; top:0; z-index:50; display:flex; flex-wrap:wrap; align-items:center; gap:10px 16px;
+  padding:12px 22px; background:color-mix(in srgb, var(--card) 82%, transparent);
+  backdrop-filter:blur(14px); border-bottom:1px solid var(--line);
+}
+.brand{display:flex; align-items:center; gap:10px; font-weight:700; font-size:15px}
+.brand-dot{width:26px;height:26px;border-radius:8px;background:linear-gradient(135deg,#256bf5,#7c3aed);display:grid;place-items:center;color:#fff;font-size:13px}
+.brand small{font-weight:500;color:var(--muted);font-size:12px;margin-left:2px}
+.top-controls{margin-left:auto;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.seg{display:inline-flex;background:var(--subcard);border:1px solid var(--line);border-radius:10px;padding:3px;gap:2px}
+.seg button{
+  border:0;background:transparent;color:var(--sub);padding:6px 14px;border-radius:8px;font-size:13px;
+  font-weight:600;cursor:pointer;transition:all .16s ease;white-space:nowrap;
+}
+.seg button.on{background:var(--primary);color:#fff;box-shadow:0 3px 10px rgba(37,107,245,.3)}
+.ghost-btn{
+  border:1px solid var(--line);background:var(--card);color:var(--sub);height:32px;padding:0 12px;border-radius:9px;
+  font-size:12.5px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:6px;
+}
+.ghost-btn:hover{color:var(--primary);border-color:var(--primary-line)}
+/* ── 风控审查卡 ─────────────────────────── */
+.audit{
+  max-width:1240px; margin:18px auto 0; padding:14px 18px; border-radius:14px;
+  background:var(--card); border:1px solid var(--line); box-shadow:0 2px 10px rgba(15,23,42,.04);
+  font-size:12.5px; line-height:1.65; color:var(--sub);
+}
+.audit h3{margin:0 0 10px; font-size:13.5px; color:var(--text); display:flex; align-items:center; gap:8px}
+.audit h3 .ok{font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:rgba(22,163,148,.12);color:#0f8a7d}
+.audit-grid{display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px 18px}
+.audit-block{padding:10px 12px; border-radius:10px; border:1px dashed var(--line); background:var(--subcard)}
+.audit-block b.t{display:block; font-size:12.5px; color:var(--text); margin-bottom:5px}
+.audit-block ul{margin:0; padding-left:16px}
+.audit-block li{margin:2px 0}
+.audit-block.risk{border-color:rgba(245,158,11,.45); background:rgba(245,158,11,.07)}
+.audit-block.risk b.t{color:#b45309}
+html.dark .audit-block.risk b.t{color:#fbbf24}
+.audit-block.safe{border-color:rgba(22,163,148,.4); background:rgba(22,163,148,.06)}
+.audit-block.safe b.t{color:#0f8a7d}
+html.dark .audit-block.safe b.t{color:#5eead4}
+.audit .st{display:inline-block;font-size:11px;font-weight:700;padding:1px 6px;border-radius:5px;margin-right:4px;vertical-align:1px}
+.st.zero{background:rgba(22,163,148,.14);color:#0f8a7d}
+html.dark .st.zero{color:#5eead4}
+.st.same{background:var(--primary-soft);color:var(--primary)}
+.st.cut{background:rgba(239,68,68,.12);color:#dc2626}
+html.dark .st.cut{color:#f87171}
+@media (max-width:820px){ .audit-grid{grid-template-columns:1fr} .audit{margin:14px 12px 0} }
+
+/* ── 主舞台 ───────────────────────────── */
+.stage{display:flex;gap:26px;align-items:flex-start;padding:24px 22px 10px;justify-content:center;flex-wrap:wrap}
+.panel{display:flex;flex-direction:column;gap:12px;min-width:0}
+.panel-title{display:flex;align-items:center;gap:8px;font-weight:700;font-size:14px}
+.panel-title .tag{font-size:11px;font-weight:600;padding:2px 8px;border-radius:999px;background:var(--primary-soft);color:var(--primary)}
+.panel-title .tag.cur{background:var(--subcard);color:var(--muted);border:1px solid var(--line)}
+.panel-note{font-size:12px;color:var(--sub);line-height:1.6;max-width:1240px}
+
+/* 桌面浏览器框 */
+.browser{width:min(1240px, calc(100vw - 44px)); border-radius:16px; overflow:hidden; box-shadow:var(--shadow); border:1px solid var(--line); background:var(--card)}
+.browser-bar{display:flex;align-items:center;gap:10px;padding:9px 14px;background:color-mix(in srgb, var(--subcard) 88%, var(--card));border-bottom:1px solid var(--line)}
+.dots{display:flex;gap:6px}
+.dots i{width:10px;height:10px;border-radius:50%;display:block}
+.dots i:nth-child(1){background:#ff5f57}.dots i:nth-child(2){background:#febc2e}.dots i:nth-child(3){background:#28c840}
+.addr{flex:1;height:24px;border-radius:7px;background:var(--card);border:1px solid var(--line);display:flex;align-items:center;padding:0 10px;font-size:11.5px;color:var(--muted);gap:6px}
+.viewport-desktop{padding:18px 20px 26px;background:var(--bg)}
+
+/* 手机框 */
+.phone-shell{display:flex;gap:18px;align-items:flex-start;flex-wrap:wrap;justify-content:center}
+.phone{
+  width:392px; height:812px; border-radius:42px; padding:10px; background:#0b1020;
+  box-shadow:0 26px 60px rgba(15,23,42,.32), inset 0 0 0 2px rgba(255,255,255,.06);
+  position:relative; flex:none;
+}
+.phone-screen{
+  position:relative; width:100%; height:100%; border-radius:33px; overflow:hidden; background:var(--bg);
+  display:flex; flex-direction:column;
+}
+.phone-notch{position:absolute;top:10px;left:50%;transform:translateX(-50%);width:110px;height:24px;border-radius:14px;background:#0b1020;z-index:9}
+.phone-scroll{flex:1;overflow-y:auto;padding:44px 12px 16px;scrollbar-width:thin}
+.phone-scroll::-webkit-scrollbar{width:0}
+
+/* ── 通用控件（复用项目视觉语言） ───────── */
+.btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;height:32px;padding:0 13px;border-radius:8px;
+  border:1px solid var(--line);background:var(--card);color:var(--text);font-size:13px;font-weight:500;cursor:pointer;white-space:nowrap;
+}
+.btn:hover{border-color:var(--primary-line);color:var(--primary)}
+.btn.primary{background:var(--primary);border-color:var(--primary);color:#fff}
+.btn.primary-plain{background:var(--primary-soft);border-color:var(--primary-line);color:var(--primary);font-weight:600}
+.btn.icon{width:32px;padding:0}
+.btn.sm{height:28px;padding:0 10px;font-size:12px;border-radius:7px}
+.btn.ghost{background:transparent;border-color:transparent;color:var(--sub)}
+.btn.ghost:hover{background:var(--primary-soft);color:var(--primary)}
+.btn .ico{width:15px;height:15px;display:inline-block;flex:none}
+.select,.input{
+  display:inline-flex;align-items:center;gap:6px;height:32px;border-radius:8px;border:1px solid var(--line);
+  background:var(--card);padding:0 10px;font-size:13px;color:var(--text);
+}
+.select{justify-content:space-between;color:var(--sub)}
+.select::after{content:"▾";font-size:11px;color:var(--muted);margin-left:8px}
+.input.placeholder{color:var(--muted)}
+.fti{display:inline-flex;align-items:center;justify-content:center;flex:none;border-radius:9px}
+.fti.sm{width:28px;height:28px;border-radius:8px}
+.fti.md{width:38px;height:38px;border-radius:10px}
+.fti svg{width:18px;height:18px}
+.fti.md svg{width:20px;height:20px}
+.k-folder{background:rgba(245,158,11,.16);color:#d97706}
+.k-video{background:rgba(37,107,245,.13);color:#256bf5}
+.k-archive{background:rgba(124,58,237,.13);color:#7c3aed}
+.k-audio{background:rgba(225,29,72,.12);color:#e11d48}
+.k-image{background:rgba(234,88,12,.12);color:#ea580c}
+.k-doc{background:rgba(100,116,139,.14);color:#64748b}
+html.dark .k-folder{color:#fbbf24;background:rgba(245,158,11,.2)}
+html.dark .k-video{color:#60a5fa;background:rgba(59,130,246,.2)}
+html.dark .k-archive{color:#c4b5fd;background:rgba(167,139,250,.2)}
+html.dark .k-audio{color:#fda4af;background:rgba(251,113,133,.2)}
+html.dark .k-image{color:#fdba74;background:rgba(251,146,60,.2)}
+html.dark .k-doc{color:#cbd5e1;background:rgba(148,163,184,.2)}
+.chip{
+  display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 12px;border-radius:999px;border:1px solid var(--line);
+  background:var(--card);color:var(--sub);font-size:12.5px;font-weight:500;cursor:pointer;white-space:nowrap;flex:none;
+}
+.chip.on{background:var(--primary);border-color:var(--primary);color:#fff;font-weight:600}
+.chip .n{font-size:11px;opacity:.75;font-weight:600}
+.page-card{background:var(--card);border:1px solid var(--line);border-radius:16px;box-shadow:0 2px 10px rgba(15,23,42,.04)}
+.files-head-wrap{padding:14px 16px 12px}
+.files-head{display:flex;align-items:center;gap:10px 14px;justify-content:space-between;flex-wrap:wrap}
+.crumbs{display:flex;align-items:center;gap:3px;min-width:0;flex:1 1 280px}
+.crumbs-strip{display:flex;align-items:center;gap:2px;overflow:hidden;flex:1;min-width:0}
+.crumb{border:0;background:none;color:var(--sub);font-size:13px;padding:4px 7px;border-radius:6px;cursor:pointer;white-space:nowrap}
+.crumb:hover{color:var(--primary);background:var(--primary-soft)}
+.crumb.cur{color:var(--text);font-weight:700}
+.sep{color:#c3cde0;font-size:12px}
+.pin{display:inline-flex;align-items:center;gap:2px;flex:none}
+.pin .pbtn{width:28px;height:28px;display:grid;place-items:center;border:0;border-radius:7px;background:none;color:var(--sub);cursor:pointer;font-size:14px}
+.pin .pbtn:hover{color:var(--primary);background:var(--primary-soft)}
+.pin .pbtn.star{color:#f0a020}
+.head-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.scope-select{width:104px}
+.search-input{width:238px}
+.search-input .ico{color:var(--muted)}
+.bookmark-bar{display:flex;align-items:center;gap:8px 10px;flex-wrap:wrap;margin-top:12px;padding:8px 12px;border:1px dashed var(--line);border-radius:10px;background:var(--subcard)}
+.bookmark-label{display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--sub);flex:none}
+.tag-pill{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:999px;font-size:12px;border:1px solid var(--line);background:var(--card);color:var(--sub);cursor:pointer}
+.tag-pill.cur{background:var(--primary);border-color:var(--primary);color:#fff;font-weight:600}
+.tag-pill .x{opacity:.6;font-size:12px}
+.files-toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 16px 14px;padding:10px 12px;background:var(--subcard);border:1px solid var(--line);border-radius:10px}
+.toolbar-right{display:flex;align-items:center;gap:6px;margin-left:auto;flex-wrap:wrap}
+.files-toolbar .chip{padding:0 10px;font-size:12px}
+
+/* 桌面表格 */
+.table{width:100%;border-collapse:collapse;font-size:13px}
+.table th{
+  text-align:left;font-weight:600;color:var(--sub);font-size:12px;padding:9px 10px;background:var(--subcard);
+  border-top:1px solid var(--line-soft);border-bottom:1px solid var(--line-soft);white-space:nowrap;
+}
+.table td{padding:9px 10px;border-bottom:1px solid var(--line-soft);vertical-align:middle}
+.table tr:last-child td{border-bottom:0}
+.table tbody tr:hover td{background:color-mix(in srgb, var(--primary-soft) 55%, transparent)}
+.table tbody tr.sel td{background:var(--primary-soft)}
+.t-check{width:42px;text-align:center}
+.cbx{width:16px;height:16px;border-radius:4px;border:1.5px solid #94a3b8;display:inline-grid;place-items:center;cursor:pointer;background:var(--card);vertical-align:middle}
+.cbx.on{background:var(--primary);border-color:var(--primary)}
+.cbx.on::after{content:"";width:4px;height:8px;border:2px solid #fff;border-left:0;border-top:0;transform:rotate(45deg) translateY(-1px)}
+.fname{display:flex;align-items:center;gap:8px;min-width:0;cursor:pointer}
+.fname .txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fname:hover .txt{color:var(--primary)}
+.dir-tag{font-size:11px;padding:1px 7px;border-radius:5px;border:1px solid rgba(217,119,6,.4);color:var(--orange);background:rgba(245,158,11,.06);flex:none}
+.mono{font-variant-numeric:tabular-nums;color:var(--sub);white-space:nowrap}
+.ops{display:flex;align-items:center;gap:2px;justify-content:flex-end;position:relative}
+.menu-wrap{position:relative;display:inline-flex}
+.row-menu{
+  position:absolute;right:0;top:30px;width:208px;padding:6px;border-radius:12px;border:1px solid var(--line);
+  background:var(--card);box-shadow:0 12px 32px rgba(15,23,42,.18);z-index:6;text-align:left;
+}
+.row-menu .rm-title{font-size:11.5px;color:var(--muted);padding:4px 8px 6px;border-bottom:1px dashed var(--line);margin-bottom:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rm-item{display:flex;align-items:center;gap:8px;width:100%;padding:7px 9px;border:0;background:none;border-radius:8px;font-size:12.5px;color:var(--text);text-align:left;cursor:default}
+.rm-item.hot{background:var(--primary-soft);color:var(--primary);font-weight:600}
+.rm-item.danger{color:var(--red)}
+.rm-item .sc{margin-left:auto;font-size:10.5px;color:var(--muted);font-family:ui-monospace,Consolas,monospace}
+.rm-item .new{font-size:10px;background:var(--primary);color:#fff;border-radius:4px;padding:1px 4px;margin-left:auto}
+.rm-div{height:1px;background:var(--line-soft);margin:4px 6px}
+.link-btn{border:0;background:none;color:var(--primary);font-size:12.5px;cursor:pointer;padding:4px 7px;border-radius:6px}
+.link-btn:hover{background:var(--primary-soft)}
+.more-btn{width:28px;height:28px;border:0;border-radius:7px;background:none;color:var(--sub);cursor:pointer;display:grid;place-items:center;font-size:16px}
+.more-btn:hover{background:var(--primary-soft);color:var(--primary)}
+.stat-muted{color:var(--muted);font-size:12px;display:inline-flex;align-items:center;gap:5px;border:1px dashed transparent;border-radius:6px;padding:2px 6px}
+tr:hover .stat-muted{border-color:var(--line);color:var(--primary);cursor:pointer}
+.pager{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:12px 16px 16px;font-size:12px;color:var(--sub)}
+.page-nav{display:flex;align-items:center;gap:6px}
+.page-btn{min-width:30px;height:30px;padding:0 8px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--sub);font-size:12.5px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
+.page-btn.on{background:var(--primary);border-color:var(--primary);color:#fff;font-weight:700}
+.page-btn:disabled{opacity:.45;cursor:not-allowed}
+
+/* 底部悬浮栏 */
+.dock{position:sticky;bottom:14px;display:flex;flex-direction:column;align-items:center;gap:7px;margin-top:12px;pointer-events:none}
+.dock>*{pointer-events:auto}
+.dock-clip{
+  display:inline-flex;align-items:center;gap:8px;padding:6px 10px 6px 13px;border-radius:999px;background:var(--card);
+  border:1px dashed var(--primary-line);color:var(--primary);font-size:12px;font-weight:600;box-shadow:0 8px 22px rgba(15,23,42,.12);
+}
+.dock-clip .target{color:var(--sub);font-weight:500}
+.dock-main{
+  display:inline-flex;align-items:center;gap:10px;padding:7px 10px 7px 14px;border-radius:15px;background:var(--card);
+  border:1px solid var(--line);box-shadow:0 12px 30px rgba(15,23,42,.16);font-size:12.5px;
+}
+.dock-main .sum strong{color:var(--primary);font-size:13px}
+.dock-btns{display:inline-flex;gap:6px;align-items:center}
+.dock-btn{display:inline-flex;align-items:center;gap:5px;height:30px;padding:0 11px;border-radius:8px;border:1px solid var(--line);background:var(--subcard);color:var(--text);font-size:12px;font-weight:500;cursor:pointer}
+.dock-btn:hover{border-color:var(--primary);color:var(--primary)}
+.dock-btn.danger{color:var(--red);border-color:rgba(239,68,68,.35);background:rgba(239,68,68,.06)}
+.dock-btn.danger:hover{background:var(--red);color:#fff}
+.dock-sep{width:1px;height:18px;background:var(--line);margin:0 2px}
+.dock-clear{border:0;background:none;color:var(--sub);font-size:12px;padding:0 6px;cursor:pointer}
+
+/* 手机通用 */
+.m-head{padding:6px 12px 0}
+.m-toprow{display:flex;align-items:center;gap:4px;min-width:0}
+.m-navbtn{width:36px;height:36px;border-radius:10px;border:0;background:var(--subcard);color:var(--sub);display:grid;place-items:center;flex:none;cursor:pointer;font-size:17px}
+.m-navbtn.primary{color:var(--primary);background:var(--primary-soft)}
+.m-crumb{flex:1;min-width:0;display:flex;align-items:center;gap:2px;overflow:hidden}
+.m-crumb .crumb{font-size:13px;overflow:hidden;text-overflow:ellipsis;max-width:96px}
+.m-search-row{display:flex;gap:7px;align-items:center;margin-top:8px}
+.m-search{flex:1;display:flex;align-items:center;gap:6px;height:36px;border:1px solid var(--line);border-radius:10px;background:var(--card);padding:0 8px 0 10px;min-width:0}
+.m-search .ico{color:var(--muted);flex:none}
+.m-search .ph{color:var(--muted);font-size:12.5px;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.scope-chip{display:inline-flex;align-items:center;gap:3px;height:24px;padding:0 7px;border-radius:6px;background:var(--primary-soft);color:var(--primary);font-size:11.5px;font-weight:600;flex:none}
+.m-chips{display:flex;gap:6px;overflow-x:auto;padding:10px 0 8px;scrollbar-width:none}
+.m-chips::-webkit-scrollbar{display:none}
+.m-bm-row{display:flex;align-items:center;gap:6px;overflow-x:auto;padding-top:8px;scrollbar-width:none}
+.m-bm-row::-webkit-scrollbar{display:none}
+.m-bm-label{font-size:11.5px;color:var(--muted);flex:none;padding-right:2px}
+.m-bm-row .tag-pill{height:26px;padding:0 9px;font-size:11.5px}
+.m-subbar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 0 8px}
+.m-sort{display:inline-flex;align-items:center;gap:5px;height:30px;padding:0 10px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--sub);font-size:12px;font-weight:500;cursor:pointer}
+.m-sheet-list{padding:0 4px}
+.fm-section{padding:10px 10px 5px;font-size:11.5px;color:var(--muted);font-weight:600;letter-spacing:.02em;display:flex;align-items:center;gap:6px}
+.fm-row{display:flex;align-items:center;gap:10px;padding:9px 4px 9px 8px;border-radius:12px;cursor:pointer;position:relative}
+.fm-row+.fm-row::before{content:"";position:absolute;left:56px;right:8px;top:0;height:1px;background:var(--line-soft)}
+.fm-row:active{background:var(--primary-soft)}
+.fm-row.sel{background:var(--primary-soft)}
+.fm-row.sel .fm-name{color:var(--primary);font-weight:600}
+.fm-main{flex:1;min-width:0}
+.fm-name{font-size:14px;font-weight:500;line-height:1.4;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-break:break-all}
+.fm-meta{margin-top:2px;font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fm-more{width:34px;height:40px;border:0;background:none;color:var(--sub);font-size:17px;display:grid;place-items:center;border-radius:9px;flex:none;cursor:pointer}
+.fm-more:active{background:var(--primary-soft);color:var(--primary)}
+.fm-cbx{display:none;margin-right:-2px;flex:none}
+.m-selecting .fm-cbx{display:inline-grid}
+/* 旧版移动端复选框区 */
+.fm-check{width:40px;align-self:stretch;display:flex;align-items:center;justify-content:center;flex:none}
+.fm-check .cbx{width:20px;height:20px;border-radius:6px}
+.fm-row.legacy{padding-left:0;padding-right:0}
+/* 多选态 */
+.m-select-head{display:flex;align-items:center;justify-content:space-between;padding:8px 4px 10px;font-size:13px}
+.m-select-head strong{color:var(--primary)}
+.m-select-head button{border:0;background:none;color:var(--primary);font-size:12.5px;font-weight:600;cursor:pointer}
+.m-dock{
+  position:absolute;left:9px;right:9px;bottom:10px;border-radius:16px;background:var(--card);border:1px solid var(--line);
+  box-shadow:0 14px 34px rgba(15,23,42,.22);overflow:hidden;z-index:8;
+}
+.phone-screen:has(.m-dock:not(.hidden)) .phone-scroll{padding-bottom:118px}
+.m-dock-head{display:flex;align-items:center;justify-content:space-between;padding:8px 10px 8px 14px;border-bottom:1px solid var(--line-soft);font-size:12px}
+.m-dock-grid{display:grid;grid-template-columns:repeat(5,1fr);padding:4px 2px}
+.m-dock-grid.cols4{grid-template-columns:repeat(4,1fr)}
+.m-dock-item{border:0;background:none;display:flex;flex-direction:column;align-items:center;gap:4px;padding:7px 2px 6px;border-radius:10px;font-size:11.5px;color:var(--text);cursor:pointer}
+.m-dock-item .ic{font-size:17px;line-height:1}
+.m-dock-item.danger{color:var(--red)}
+/* 手机底部小分页 */
+.m-pager{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:14px 6px 6px;font-size:12px;color:var(--sub)}
+.m-pager .nav{display:flex;align-items:center;gap:6px}
+.m-pager .pbtn{width:34px;height:34px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--sub);display:grid;place-items:center;cursor:pointer;font-size:15px}
+.m-pager .pbtn:disabled{opacity:.4}
+.m-pager .pnum{min-width:44px;text-align:center;font-weight:600;color:var(--text)}
+
+/* 旧版手机头（对照） */
+.legacy-head{padding:6px 12px 0}
+.legacy-row{display:flex;gap:6px;align-items:center;margin-top:8px}
+.legacy-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
+.legacy-grid .btn{width:100%}
+.legacy-toolbar{margin:8px 0 10px;padding:8px;background:var(--subcard);border:1px solid var(--line);border-radius:10px}
+.legacy-toolbar .row{display:flex;gap:8px;align-items:center;margin-top:8px}
+.legacy-toolbar .select{flex:1}
+/* action sheet */
+.sheet-mask{position:absolute;inset:0;background:rgba(15,23,42,.45);z-index:10;display:none;align-items:flex-end}
+.sheet-mask.open{display:flex}
+.sheet{
+  width:100%;background:var(--card);border-radius:20px 20px 0 0;padding:8px 14px 18px;max-height:78%;overflow-y:auto;
+  animation:rise .22s cubic-bezier(.22,1,.36,1);
+}
+@keyframes rise{from{transform:translateY(26px);opacity:.4}to{transform:none;opacity:1}}
+.grab{width:38px;height:4px;border-radius:999px;background:rgba(148,163,184,.45);margin:2px auto 12px}
+.sheet-head{display:flex;align-items:center;gap:10px;padding:0 4px 12px;border-bottom:1px solid var(--line);margin-bottom:10px}
+.sheet-head .t{flex:1;min-width:0}
+.sheet-head .t b{display:block;font-size:14px;line-height:1.35;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-break:break-all}
+.sheet-head .t span{font-size:11.5px;color:var(--muted)}
+.sheet-close{width:32px;height:32px;border-radius:50%;border:0;background:var(--subcard);color:var(--sub);cursor:pointer;flex:none}
+.quick-tiles{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-bottom:10px}
+.qtile{border:1px solid var(--line);background:var(--subcard);border-radius:12px;padding:10px 4px 8px;display:flex;flex-direction:column;align-items:center;gap:5px;font-size:11.5px;color:var(--text);cursor:pointer}
+.qtile .qi{width:30px;height:30px;border-radius:9px;background:var(--primary-soft);color:var(--primary);display:grid;place-items:center;font-size:15px}
+.qtile.primary{border-color:var(--primary-line)}
+.qgrid{display:grid;grid-template-columns:1fr 1fr;gap:4px}
+.sitem{width:100%;min-height:44px;padding:9px 12px;border:0;border-radius:10px;background:none;color:var(--text);font-size:13.5px;display:flex;align-items:center;gap:10px;text-align:left;cursor:pointer}
+.sitem:hover{background:var(--subcard)}
+.sitem.hot{color:var(--primary);font-weight:600;background:var(--primary-soft)}
+.sitem.hot:hover{background:color-mix(in srgb, var(--primary-soft) 75%, var(--primary) 8%)}
+.sitem .si{width:18px;text-align:center;font-size:15px;color:var(--sub)}
+.sitem.danger{color:var(--red);font-weight:600;margin-top:6px;border-top:1px solid var(--line-soft);border-radius:0 0 10px 10px}
+.sdivider{height:1px;background:var(--line-soft);margin:6px 6px}
+
+/* 手机旧态外框高度自适应 */
+.phone .files-filter-row{display:flex;gap:6px}
+
+/* 注释 */
+.notes{display:flex;flex-wrap:wrap;gap:8px 14px;font-size:12px;color:var(--sub);line-height:1.6;padding:0 4px}
+.notes b{display:inline-flex;width:18px;height:18px;border-radius:50%;background:var(--primary);color:#fff;font-size:11px;align-items:center;justify-content:center;margin-right:5px;font-weight:700;flex:none}
+.notes span{display:inline-flex;align-items:flex-start}
+.badge{
+  display:inline-flex;align-items:center;justify-content:center;width:17px;height:17px;border-radius:50%;
+  background:var(--primary);color:#fff;font-size:10.5px;font-weight:700;box-shadow:0 0 0 2px var(--card);vertical-align:middle;margin-left:4px;
+}
+.badge.orange{background:#f59e0b}
+.only-new{display:none}
+body.mode-new .only-old{display:none !important}
+body.mode-new .only-new{display:revert}
+.hidden{display:none !important}
+.legend{max-width:1240px;margin:6px auto 0;padding:14px 18px;border-radius:14px;background:var(--card);border:1px solid var(--line);box-shadow:0 2px 10px rgba(15,23,42,.04);display:none}
+body.mode-new .legend{display:flex;flex-wrap:wrap;gap:10px 22px;font-size:12.5px;color:var(--sub);line-height:1.65}
+.legend h4{width:100%;margin:0 0 2px;font-size:13px;color:var(--text)}
+.legend div{flex:1 1 420px}
+.legend i{display:inline-flex;width:18px;height:18px;border-radius:50%;background:var(--primary);color:#fff;font-size:11px;font-style:normal;font-weight:700;align-items:center;justify-content:center;margin-right:6px}
+@media (max-width:700px){
+  .phone{width:100%;max-width:392px;height:780px}
+  .stage{padding:16px 10px}
+  .topbar{padding:10px 12px}
+}
+</style>
+</head>
+<body class="mode-new">
+
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-dot">115</span>
+    115AutoSave · 网盘文件页 UI 优化预览
+    <small>风控审查版 · 静态高保真原型 · 0 新增请求</small>
+  </div>
+  <div class="top-controls">
+    <div class="seg" role="tablist" aria-label="方案切换">
+      <button id="btn-old" onclick="setMode('old')">现状</button>
+      <button id="btn-new" class="on" onclick="setMode('new')">优化方案</button>
+    </div>
+    <button class="ghost-btn" onclick="toggleTheme()">🌓 日/暗切换</button>
+  </div>
+</header>
+
+<section class="audit" aria-label="风控与请求影响审查">
+  <h3>🛡 风控与请求影响审查（海外 VPS · Cookie 登录） <span class="ok">审查通过 · 0 新增 115 请求</span></h3>  <div class="audit-grid">
+    <div class="audit-block safe">
+      <b class="t">审查结论</b>
+      <ul>
+        <li>保留的全部交互优化为<b>纯前端布局重排</b>，或与原有操作（按钮 / 面包屑 / 底部粘贴）<b>1:1 等价</b>，点击一次仅触发原有的一次请求。</li>
+        <li>不新增任何 115 接口调用；现有服务端保护（列表 15s 缓存、只读共享节流、目录统计 5 分钟缓存 + ≥0.5s×退避倍数最小间隔、风控冷却 429 门禁、写操作分片串行）原样保留，不在本次 UI 改动范围内。</li>
+        <li>所有新增微交互（长按多选、Shift 连选、Ctrl+A、搜索词高亮、紧凑分页、面板重排）均为本地计算或状态切换，0 网络请求。</li>
+      </ul>
+    </div>
+    <div class="audit-block risk">
+      <b class="t">本次需求变更与风控复核</b>
+      <ul>
+        <li><span class="st cut">已移除</span>文件类型筛选（全部 / 视频 / 图片 / 文档 / 音频 / 压缩包）与对应 <code>file_type</code> 传参：项目不需要，删除后不新增请求，默认走原接口（<code>file_type=0</code>）。</li>
+        <li><span class="st same">已加回</span>「粘贴到此处」（桌面行菜单 / 右键 + 手机操作面板）：复用现有 <code>paste()</code>（内部调用既有复制 / 移动接口），沿用 <code>busy</code> 防重入、写操作分片串行与风控冷却 429 门禁；仅剪贴板有内容且非搜索态可用，手动单次触发，不新增接口。</li>
+        <li><span class="st cut">仍剔除</span>批量操作栏「统计大小」按钮：原模块仅支持单目录手动按需统计（<code>/api/files/stat</code>），批量统计会新增请求路径，不保留。</li>
+      </ul>
+    </div>
+    <div class="audit-block risk">
+      <b class="t">明确不做（风控硬约束）</b>
+      <ul>
+        <li>输入即搜 / 防抖自动搜索：<code>fs_search</code> 无服务端缓存，每次搜索直连 115 只读接口。</li>
+        <li>自动刷新、窗口聚焦刷新、下拉刷新、定时轮询、无限滚动。</li>
+        <li>自动 / 批量统计目录大小；缩略图与在线预览；跨页全选。</li>
+        <li>默认每页条数与档位不变（50 条 / 20·50·100），避免放大单次目录读取量。</li>
+      </ul>
+    </div>
+    <div class="audit-block">
+      <b class="t">等价性对照（优化项 → 现有行为）</b>
+      <ul>
+        <li><span class="st same">等价</span>返回上一级 = 点击父级面包屑；搜索 = 原「搜索」按钮（Enter 提交，保留输入法 isComposing 守卫）；刷新 = 原「刷新」按钮（手动 refresh=true）。</li>
+        <li><span class="st same">等价</span>排序合并 = 原两个下拉（切换一次 → 一次 <code>/api/files/list</code>，仍走 15s 缓存）；分页 = 原分页控件。</li>
+        <li><span class="st same">等价</span>「粘贴到此处」= 现有底部剪贴板条「粘贴」/ 空白右键「粘贴到此目录」，同一 <code>paste()</code> 调用与同一写操作保护。</li>
+        <li><span class="st zero">0 请求</span>常用目录书签 = localStorage；目录大小仍为单目录手动点击统计；剪贴板 / 多选 = 本地状态。</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<main class="stage">
+  <!-- ══════════ 桌面端 ══════════ -->
+  <section class="panel" style="flex:1 1 100%; align-items:center">
+    <div class="panel-title" style="width:min(1240px,calc(100vw - 44px))">
+      桌面端 <span class="tag" id="desk-tag">优化方案</span>
+      <span class="panel-note" style="margin-left:auto;font-weight:400"></span>
+    </div>
+    <div class="browser">
+      <div class="browser-bar">
+        <span class="dots"><i></i><i></i><i></i></span>
+        <span class="addr">🔒 127.0.0.1:8000/files　·　网盘文件</span>
+      </div>
+      <div class="viewport-desktop">
+
+        <!-- ─── 桌面 · 现状 ─── -->
+        <div class="only-old">
+          <div class="page-card">
+            <div class="files-head-wrap">
+              <div class="files-head">
+                <div class="crumbs">
+                  <button class="pbtn btn ghost icon" title="返回根目录">📁</button>
+                  <div class="crumbs-strip">
+                    <span class="sep">/</span><button class="crumb">根目录</button>
+                    <span class="sep">/</span><button class="crumb">影视库</button>
+                    <span class="sep">/</span><button class="crumb cur">4K电影</button>
+                  </div>
+                  <div class="pin">
+                    <button class="pbtn" title="复制当前路径">⧉</button>
+                    <button class="pbtn" title="收藏当前目录">☆</button>
+                  </div>
+                </div>
+                <div class="head-actions">
+                  <span class="select scope-select">全盘</span>
+                  <span class="input placeholder search-input"><span class="ico">🔍</span> 搜索全盘文件</span>
+                  <span style="display:inline-flex;gap:8px">
+                    <button class="btn">搜索</button>
+                    <button class="btn">刷新</button>
+                  </span>
+                </div>
+              </div>
+              <div class="bookmark-bar">
+                <span class="bookmark-label">⭐ 常用目录</span>
+                <span class="tag-pill">电影</span>
+                <span class="tag-pill">电视剧</span>
+                <span class="tag-pill">纪录片</span>
+                <span class="tag-pill">学习资料</span>
+              </div>
+            </div>
+            <div class="files-toolbar">
+              <button class="btn primary-plain">📁 新建文件夹</button>
+              <button class="btn">🗑 回收站</button>
+              <div class="toolbar-right">
+                <span class="select" style="width:108px">全部类型</span>
+                <span class="select" style="width:108px">按名称</span>
+                <button class="btn">↕ 升序</button>
+              </div>
+            </div>
+            <table class="table">
+              <thead>
+                <tr>
+                  <th class="t-check"><span class="cbx"></span></th>
+                  <th>名称 ⇅</th><th style="width:118px">大小</th><th style="width:155px">修改时间 ⇅</th><th style="width:128px;text-align:right">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td class="t-check"><span class="cbx"></span></td>
+                  <td><div class="fname"><span class="fti sm k-folder">📁</span><span class="txt">2024 漫威合集</span><span class="dir-tag">目录</span></div></td>
+                  <td><button class="link-btn" style="padding-left:0">统计大小</button></td>
+                  <td class="mono">2026-12-20 18:22</td>
+                  <td><div class="ops"><button class="link-btn">详情</button><button class="more-btn">⋯</button></div></td>
+                </tr>
+                <tr>
+                  <td class="t-check"><span class="cbx"></span></td>
+                  <td><div class="fname"><span class="fti sm k-folder">📁</span><span class="txt">国漫更新中</span><span class="dir-tag">目录</span></div></td>
+                  <td><button class="link-btn" style="padding-left:0">统计大小</button></td>
+                  <td class="mono">2026-12-18 09:41</td>
+                  <td><div class="ops"><button class="link-btn">详情</button><button class="more-btn">⋯</button></div></td>
+                </tr>
+                <tr>
+                  <td class="t-check"><span class="cbx"></span></td>
+                  <td><div class="fname"><span class="fti sm k-video">▶</span><span class="txt">流浪地球2.2023.2160p.HDR.国语中字.mkv</span></div></td>
+                  <td class="mono">18.6 GB</td>
+                  <td class="mono">2026-12-14 21:08</td>
+                  <td><div class="ops"><button class="link-btn">详情</button><button class="more-btn">⋯</button></div></td>
+                </tr>
+                <tr>
+                  <td class="t-check"><span class="cbx"></span></td>
+                  <td><div class="fname"><span class="fti sm k-video">▶</span><span class="txt">沙丘2.Dune.Part.Two.2024.2160p.WEB-DL.mkv</span></div></td>
+                  <td class="mono">22.1 GB</td>
+                  <td class="mono">2026-12-12 13:55</td>
+                  <td><div class="ops"><button class="link-btn">详情</button><button class="more-btn">⋯</button></div></td>
+                </tr>
+                <tr>
+                  <td class="t-check"><span class="cbx"></span></td>
+                  <td><div class="fname"><span class="fti sm k-audio">♪</span><span class="txt">原声带 - Hans Zimmer.flac</span></div></td>
+                  <td class="mono">412 MB</td>
+                  <td class="mono">2026-12-11 22:30</td>
+                  <td><div class="ops"><button class="link-btn">详情</button><button class="more-btn">⋯</button></div></td>
+                </tr>
+              </tbody>
+            </table>
+            <div class="pager">
+              <span>当前目录共 128 项（6 个文件夹，122 个文件）</span>
+              <div class="page-nav">
+                <span class="mono" style="margin-right:6px">共 128 条</span>
+                <span class="select" style="height:28px;width:96px;font-size:12px">50 条/页</span>
+                <button class="page-btn">‹</button>
+                <button class="page-btn on">1</button>
+                <button class="page-btn">2</button>
+                <button class="page-btn">3</button>
+                <button class="page-btn">›</button>
+              </div>
+            </div>
+          </div>
+          <div class="notes" style="margin-top:12px">
+            <span>问题：搜索范围下拉 + 输入框 + 搜索/刷新 四个控件挤占顶栏；没有「返回上一级」；排序拆成 2 个控件；每行「统计大小」蓝色链接喧宾夺主；分页器控件多。</span>
+          </div>
+        </div>
+
+        <!-- ─── 桌面 · 优化方案 ─── -->
+        <div class="only-new">
+          <div class="page-card">
+            <div class="files-head-wrap">
+              <div class="files-head">
+                <div class="crumbs">
+                  <button class="btn icon" title="返回上一级" style="color:var(--primary)">↑<span class="badge">1</span></button>
+                  <button class="pbtn" title="返回根目录">🏠</button>
+                  <div class="crumbs-strip">
+                    <span class="sep">/</span><button class="crumb">根目录</button>
+                    <span class="sep">/</span><button class="crumb">影视库</button>
+                    <span class="sep">/</span><button class="crumb cur">4K电影</button>
+                  </div>
+                  <div class="pin">
+                    <button class="pbtn" title="复制路径">⧉</button>
+                    <button class="pbtn star" title="已收藏">★</button>
+                  </div>
+                </div>
+                <div class="head-actions">
+                  <div class="input" style="width:318px;padding:0 4px 0 5px;gap:4px">
+                    <span class="scope-chip">全盘 ▾</span>
+                    <span style="flex:1;display:flex;align-items:center;gap:6px;min-width:0;padding:0 4px">
+                      <span class="ico" style="color:var(--muted)">🔍</span>
+                      <span style="color:var(--muted);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">搜索全盘文件，回车立即搜索</span>
+                    </span>
+                    <span class="mono" style="font-size:11px;border:1px solid var(--line);border-radius:5px;padding:1px 5px;color:var(--muted)">Enter</span>
+                    <span class="badge">2</span>
+                  </div>
+                  <button class="btn icon" title="刷新列表">⟳<span class="badge">3</span></button>
+                </div>
+              </div>
+              <div class="bookmark-bar">
+                <span class="bookmark-label">⭐ 常用</span>
+                <span class="tag-pill">电影</span>
+                <span class="tag-pill">电视剧</span>
+                <span class="tag-pill">纪录片</span>
+                <span class="tag-pill">学习资料</span>
+              </div>
+            </div>
+            <div class="files-toolbar">
+              <button class="btn primary-plain">＋ 新建文件夹</button>
+              <button class="btn">🗑 回收站</button>
+              <div class="toolbar-right">
+                <button class="btn sm" style="margin-left:4px">名称 ↑<span class="badge">4</span></button>
+              </div>
+            </div>
+            <table class="table">
+              <thead>
+                <tr>
+                  <th class="t-check"><span class="cbx"></span></th>
+                  <th>名称 ⇅</th><th style="width:126px">大小</th><th style="width:150px">修改时间 ⇅</th><th style="width:118px;text-align:right">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td class="t-check"><span class="cbx"></span></td>
+                  <td><div class="fname"><span class="fti sm k-folder">📁</span><span class="txt">2024 漫威合集</span><span class="dir-tag">目录</span></div></td>
+                  <td><span class="stat-muted">— 点击统计</span></td>
+                  <td class="mono">2026-12-20 18:22</td>
+                  <td><div class="ops">
+                    <button class="link-btn">详情</button>
+                    <div class="menu-wrap">
+                      <button class="more-btn" style="background:var(--primary-soft);color:var(--primary)">⋯</button>
+                      <div class="row-menu">
+                        <div class="rm-title">📁 2024 漫威合集</div>
+                        <button class="rm-item hot">📂 打开目录</button>
+                        <button class="rm-item">📊 统计目录大小</button>
+                        <button class="rm-item">⭐ 收藏到常用目录</button>
+                        <div class="rm-div"></div>
+                        <button class="rm-item">⧉ 复制文件夹名</button>
+                        <button class="rm-item">📂 移动到…</button>
+                        <button class="rm-item">⧉ 复制 <span class="sc">Ctrl+C</span></button>
+                        <button class="rm-item">✂ 剪切 <span class="sc">Ctrl+X</span></button>
+                        <button class="rm-item">✎ 重命名 <span class="sc">F2</span></button>
+                        <div class="rm-div"></div>
+                        <button class="rm-item hot">📋 粘贴到此处 <span class="new">新增 · 2 项</span></button>
+                        <button class="rm-item danger">🗑 删除 <span class="sc">Del</span></button>
+                      </div>
+                    </div>
+                  </div></td>
+                </tr>
+                <tr class="sel">
+                  <td class="t-check"><span class="cbx on"></span></td>
+                  <td><div class="fname"><span class="fti sm k-folder">📁</span><span class="txt">国漫更新中</span><span class="dir-tag">目录</span></div></td>
+                  <td><span class="mono">86.4 GB</span></td>
+                  <td class="mono">2026-12-18 09:41</td>
+                  <td><div class="ops"><button class="link-btn">详情</button><button class="more-btn">⋯</button></div></td>
+                </tr>
+                <tr>
+                  <td class="t-check"><span class="cbx"></span></td>
+                  <td><div class="fname"><span class="fti sm k-video">▶</span><span class="txt">流浪地球2.2023.2160p.HDR.国语中字.mkv</span></div></td>
+                  <td class="mono">18.6 GB</td>
+                  <td class="mono">2026-12-14 21:08</td>
+                  <td><div class="ops"><button class="link-btn">详情</button><button class="more-btn">⋯</button></div></td>
+                </tr>
+                <tr class="sel">
+                  <td class="t-check"><span class="cbx on"></span></td>
+                  <td><div class="fname"><span class="fti sm k-video">▶</span><span class="txt">沙丘2.Dune.Part.Two.2024.2160p.WEB-DL.mkv</span></div></td>
+                  <td class="mono">22.1 GB</td>
+                  <td class="mono">2026-12-12 13:55</td>
+                  <td><div class="ops"><button class="link-btn">详情</button><button class="more-btn">⋯</button></div></td>
+                </tr>
+                <tr>
+                  <td class="t-check"><span class="cbx"></span></td>
+                  <td><div class="fname"><span class="fti sm k-audio">♪</span><span class="txt">原声带 - Hans Zimmer.flac</span></div></td>
+                  <td class="mono">412 MB</td>
+                  <td class="mono">2026-12-11 22:30</td>
+                  <td><div class="ops"><button class="link-btn">详情</button><button class="more-btn">⋯</button></div></td>
+                </tr>
+                <tr>
+                  <td class="t-check"><span class="cbx"></span></td>
+                  <td><div class="fname"><span class="fti sm k-doc">📄</span><span class="txt">2026 观影清单.xlsx</span></div></td>
+                  <td class="mono">128 KB</td>
+                  <td class="mono">2026-12-09 08:15</td>
+                  <td><div class="ops"><button class="link-btn">详情</button><button class="more-btn">⋯</button></div></td>
+                </tr>
+              </tbody>
+            </table>
+            <div class="pager">
+              <span>共 128 项 · 已选 <b style="color:var(--primary)">2</b> 项 · 右键/Shift 多选 · Ctrl+A 全选</span>
+              <div class="page-nav">
+                <span class="select" style="height:30px;width:112px;font-size:12px;flex:none">每页 50 条</span>
+                <button class="page-btn">‹</button>
+                <button class="page-btn on">1</button>
+                <button class="page-btn">2</button>
+                <button class="page-btn">3</button>
+                <button class="page-btn">›</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 优化后的底部悬浮栏 -->
+          <div class="dock">
+            <div class="dock-clip">
+              <span>📋 已复制「流浪地球2…」等 2 项</span>
+              <span class="target">粘贴到「4K电影」</span>
+              <button class="btn primary sm" style="height:26px;border-radius:999px">粘贴</button>
+              <button class="btn sm" style="height:26px;border-radius:999px">取消复制</button>
+              <span class="badge">6</span>
+            </div>
+            <div class="dock-main">
+              <span class="sum">已选 <strong>2</strong> 项 · 共 108.5 GB</span>
+              <span class="dock-btns">
+                <button class="dock-btn">📂 移动</button>
+                <button class="dock-btn">⧉ 复制</button>
+                <button class="dock-btn">✂ 剪切</button>
+              </span>
+              <span class="dock-sep"></span>
+              <button class="dock-btn danger">🗑 删除</button>
+              <button class="dock-clear">取消选择</button>
+              <span class="badge">5</span>
+            </div>
+          </div>
+
+          <div class="notes" style="margin-top:6px">
+            <span><b>1</b> 新增「返回上一级」主按钮（= 点击父级面包屑，同一请求），配合 Alt+← / Backspace</span>
+            <span><b>2</b> 搜索范围内置到输入框前缀胶囊，Enter 提交（= 原「搜索」按钮，不做输入即搜）</span>
+            <span><b>3</b> 刷新收为图标按钮（= 原「刷新」按钮，仅手动触发），顶栏只占一行</span>
+            <span><b>4</b> 排序字段+升降序合并；文件类型筛选（全部 / 视频 / 图片 / 文档 / 音频 / 压缩包）整体移除（项目不需要，前端不再传 file_type）</span>
+            <span><b>5</b> 批量操作栏仅保留原有动作并隔离危险操作；<b style="color:#d97706">不保留新增的「统计大小」按钮</b></span>
+            <span><b>6</b> 剪贴板条紧凑化（原有能力），与选中栏同时出现不遮挡</span>
+            <span><b>7</b> 行菜单与右键菜单新增「粘贴到此处」：复用现有粘贴能力（= 空白右键 / 底部剪贴板条），仅剪贴板有内容且非搜索态可用</span>
+            <span><b>8</b> 目录大小仍为单目录手动点击统计（原接口与原节流不变）</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════ 手机端 ══════════ -->
+  <section class="panel" style="flex:1 1 100%; align-items:center">
+    <div class="panel-title" style="width:min(1240px,calc(100vw - 44px))">
+      手机端（390 × 812） <span class="tag" id="mob-tag">优化方案</span>
+      <span class="panel-note" style="margin-left:auto;font-weight:400"></span>
+    </div>
+    <div class="phone-shell">
+
+      <!-- ─── 手机 · 现状 ─── -->
+      <div class="phone only-old">
+        <div class="phone-notch"></div>
+        <div class="phone-screen">
+          <div class="phone-scroll">
+            <div class="legacy-head">
+              <div class="m-toprow">
+                <button class="m-navbtn primary">📁</button>
+                <div class="m-crumb">
+                  <span class="sep">/</span><button class="crumb">根目录</button>
+                  <span class="sep">/</span><button class="crumb">…</button>
+                  <span class="sep">/</span><button class="crumb cur">4K电影</button>
+                </div>
+                <button class="m-navbtn">⧉</button>
+                <button class="m-navbtn">☆</button>
+              </div>
+              <div class="legacy-row">
+                <span class="select" style="width:96px;flex:none">全盘</span>
+                <span class="input placeholder" style="flex:1;min-width:0"><span>🔍</span> 搜索全盘文件</span>
+              </div>
+              <div class="legacy-grid">
+                <button class="btn">搜索</button>
+                <button class="btn">刷新</button>
+              </div>
+              <div class="bookmark-bar" style="margin-top:10px;padding:8px 10px">
+                <span class="bookmark-label">⭐ 常用目录</span>
+                <span class="tag-pill" style="min-height:32px">电影</span>
+                <span class="tag-pill" style="min-height:32px">电视剧</span>
+                <span class="tag-pill" style="min-height:32px">纪录片</span>
+              </div>
+            </div>
+            <div class="legacy-toolbar">
+              <div class="row" style="margin-top:0">
+                <button class="btn primary-plain" style="flex:1">＋ 新建文件夹</button>
+                <button class="btn" style="flex:1">回收站</button>
+              </div>
+              <div class="row">
+                <span class="select">全部类型</span>
+                <span class="select">按名称</span>
+                <button class="btn">↕</button>
+              </div>
+            </div>
+            <div class="fm-row legacy">
+              <div class="fm-check"><span class="cbx"></span></div>
+              <div class="fm-main" style="padding:10px 4px 10px 0;border-bottom:1px solid var(--line-soft)">
+                <div class="fm-name">2024 漫威合集</div>
+                <div class="fm-meta">2026-12-20 18:22</div>
+              </div>
+              <button class="fm-more">⋯</button>
+            </div>
+            <div class="fm-row legacy">
+              <div class="fm-check"><span class="cbx"></span></div>
+              <div class="fm-main" style="padding:10px 4px 10px 0;border-bottom:1px solid var(--line-soft)">
+                <div class="fm-name">国漫更新中</div>
+                <div class="fm-meta">2026-12-18 09:41</div>
+              </div>
+              <button class="fm-more">⋯</button>
+            </div>
+            <div class="fm-section" style="border-top:1px solid var(--line-soft);margin-top:4px">文件 · 4</div>
+            <div class="fm-row legacy">
+              <div class="fm-check"><span class="cbx"></span></div>
+              <div class="fm-main" style="padding:10px 4px 10px 0;border-bottom:1px solid var(--line-soft)">
+                <div class="fm-name">流浪地球2.2023.2160p.HDR.国语中字.mkv</div>
+                <div class="fm-meta">18.6 GB · 2026-12-14 21:08</div>
+              </div>
+              <button class="fm-more">⋯</button>
+            </div>
+            <div class="fm-row legacy">
+              <div class="fm-check"><span class="cbx"></span></div>
+              <div class="fm-main" style="padding:10px 4px 10px 0">
+                <div class="fm-name">沙丘2.Dune.Part.Two.2024.2160p.WEB-DL.mkv</div>
+                <div class="fm-meta">22.1 GB · 2026-12-12 13:55</div>
+              </div>
+              <button class="fm-more">⋯</button>
+            </div>
+            <div class="m-pager" style="justify-content:center;flex-wrap:wrap;gap:8px 6px">
+              <span style="width:100%;text-align:center">当前目录共 128 项（6 个文件夹，122 个文件）</span>
+              <div class="nav">
+                <button class="pbtn">‹</button><button class="pbtn">1</button><button class="pbtn">2</button><button class="pbtn">3</button><button class="pbtn">›</button>
+                <span class="select" style="height:34px">50 条/页</span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="notes" style="max-width:392px;margin-top:10px">
+          <span>问题：首屏被顶栏 + 按钮 + 书签 + 筛选占掉约 330px，列表只剩 2~3 行；没有返回上一级；复选框常驻挤占文件名宽度；分页器一行放不下一换行就溢出。</span>
+        </div>
+      </div>
+
+      <!-- ─── 手机 · 优化方案 ─── -->
+      <div class="phone only-new">
+        <div class="phone-notch"></div>
+        <div class="phone-screen">
+          <div class="phone-scroll" id="mob-scroll">
+            <div class="m-head">
+              <div class="m-toprow">
+                <button class="m-navbtn primary" aria-label="返回上一级">↑</button>
+                <button class="m-navbtn">🏠</button>
+                <div class="m-crumb">
+                  <span class="sep">/</span><button class="crumb">影视库</button>
+                  <span class="sep">/</span><button class="crumb cur">4K电影</button>
+                </div>
+                <button class="m-navbtn" style="color:#f0a020">★</button>
+              </div>
+              <div class="m-search-row">
+                <div class="m-search">
+                  <span class="scope-chip">全盘 ▾</span>
+                  <span class="ph">搜索全盘文件</span>
+                  <span class="ico">🔍</span>
+                </div>
+                <button class="m-navbtn" title="刷新" style="background:var(--card);border:1px solid var(--line)">⟳</button>
+              </div>
+              <div class="m-bm-row">
+                <span class="m-bm-label">⭐ 常用</span>
+                <span class="tag-pill">电影</span>
+                <span class="tag-pill">电视剧</span>
+                <span class="tag-pill">纪录片</span>
+              </div>
+              <div class="m-subbar">
+                <button class="m-sort">⇅ 名称 · 升序 ▾</button>
+                <div style="display:flex;gap:6px">
+                  <button class="btn sm primary-plain">＋ 新建</button>
+                  <button class="btn sm">回收站</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 多选态头部（JS 切换） -->
+            <div class="m-select-head hidden" id="mob-select-head">
+              <span>已选 <strong id="mob-sel-count">2</strong> 项 · 共 <span id="mob-sel-total">40.7 GB</span></span>
+              <button onclick="toggleMobSelect()">取消选择</button>
+            </div>
+
+            <div class="m-sheet-list m-selecting" id="mob-list">
+              <div class="fm-section">文件夹 · 2</div>
+              <div class="fm-row" data-idx="0" data-name="2024 漫威合集" data-size="0.9 GB">
+                <span class="cbx fm-cbx"></span>
+                <span class="fti md k-folder">📁</span>
+                <div class="fm-main">
+                  <div class="fm-name">2024 漫威合集</div>
+                  <div class="fm-meta">2026-12-20</div>
+                </div>
+                <button class="fm-more">⋯</button>
+              </div>
+              <div class="fm-row sel" data-idx="1" data-name="国漫更新中" data-size="86.4 GB">
+                <span class="cbx fm-cbx"></span>
+                <span class="fti md k-folder">📁</span>
+                <div class="fm-main">
+                  <div class="fm-name">国漫更新中</div>
+                  <div class="fm-meta">86.4 GB · 2026-12-18</div>
+                </div>
+                <button class="fm-more">⋯</button>
+              </div>
+
+              <div class="fm-section" style="margin-top:2px">文件 · 4</div>
+              <div class="fm-row" data-idx="2" data-name="流浪地球2.2023.2160p.HDR.国语中字.mkv" data-size="18.6 GB">
+                <span class="cbx fm-cbx"></span>
+                <span class="fti md k-video">▶</span>
+                <div class="fm-main">
+                  <div class="fm-name">流浪地球2.2023.2160p.HDR.国语中字.mkv</div>
+                  <div class="fm-meta">18.6 GB · 2026-12-14</div>
+                </div>
+                <button class="fm-more">⋯</button>
+              </div>
+              <div class="fm-row sel" data-idx="3" data-name="沙丘2.Dune.Part.Two.2024.2160p.WEB-DL.mkv" data-size="22.1 GB">
+                <span class="cbx fm-cbx"></span>
+                <span class="fti md k-video">▶</span>
+                <div class="fm-main">
+                  <div class="fm-name">沙丘2.Dune.Part.Two.2024.2160p.WEB-DL.mkv</div>
+                  <div class="fm-meta">22.1 GB · 2026-12-12</div>
+                </div>
+                <button class="fm-more">⋯</button>
+              </div>
+              <div class="fm-row" data-idx="4" data-name="原声带 - Hans Zimmer.flac" data-size="412 MB">
+                <span class="cbx fm-cbx"></span>
+                <span class="fti md k-audio">♪</span>
+                <div class="fm-main">
+                  <div class="fm-name">原声带 - Hans Zimmer.flac</div>
+                  <div class="fm-meta">412 MB · 2026-12-11</div>
+                </div>
+                <button class="fm-more">⋯</button>
+              </div>
+              <div class="fm-row" data-idx="5" data-name="2026 观影清单.xlsx" data-size="128 KB">
+                <span class="cbx fm-cbx"></span>
+                <span class="fti md k-doc">📄</span>
+                <div class="fm-main">
+                  <div class="fm-name">2026 观影清单.xlsx</div>
+                  <div class="fm-meta">128 KB · 2026-12-09</div>
+                </div>
+                <button class="fm-more">⋯</button>
+              </div>
+
+              <div class="m-pager">
+                <span>共 128 项</span>
+                <div class="nav">
+                  <button class="pbtn" disabled>‹</button>
+                  <span class="pnum">1 / 3</span>
+                  <button class="pbtn">›</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 多选底部操作栏 -->
+          <div class="m-dock hidden" id="mob-dock">
+            <div class="m-dock-head">
+              <span style="font-weight:600" id="mob-dock-sum">已选 2 项 · 共 40.7 GB</span>
+              <button style="border:0;background:none;color:var(--sub);font-size:12px" onclick="toggleMobSelect()">取消选择</button>
+            </div>
+            <div class="m-dock-grid cols4">
+              <button class="m-dock-item"><span class="ic">📂</span>移动</button>
+              <button class="m-dock-item"><span class="ic">⧉</span>复制</button>
+              <button class="m-dock-item"><span class="ic">✂</span>剪切</button>
+              <button class="m-dock-item danger"><span class="ic">🗑</span>删除</button>
+            </div>
+          </div>
+
+          <!-- 单个操作面板 -->
+          <div class="sheet-mask" id="mob-sheet-mask" onclick="closeSheet(event)">
+            <div class="sheet" onclick="event.stopPropagation()">
+              <div class="grab"></div>
+              <div class="sheet-head">
+                <span class="fti md k-folder">📁</span>
+                <div class="t"><b>国漫更新中</b><span>86.4 GB · 2026-12-18 09:41</span></div>
+                <button class="sheet-close" onclick="closeSheet()">✕</button>
+              </div>
+              <div class="quick-tiles">
+                <button class="qtile primary"><span class="qi">📂</span>打开</button>
+                <button class="qtile"><span class="qi">ⓘ</span>详情</button>
+                <button class="qtile"><span class="qi">↪</span>移动</button>
+                <button class="qtile"><span class="qi">✎</span>重命名</button>
+              </div>
+              <div class="qgrid">
+                <button class="sitem"><span class="si">📊</span>统计目录大小</button>
+                <button class="sitem"><span class="si">★</span>收藏到常用</button>
+                <button class="sitem"><span class="si">⧉</span>复制名称</button>
+                <button class="sitem hot"><span class="si">📋</span>粘贴到此处</button>
+                <button class="sitem"><span class="si">📄</span>复制</button>
+                <button class="sitem"><span class="si">✂</span>剪切</button>
+              </div>
+              <div class="sdivider"></div>
+              <button class="sitem danger" style="width:100%"><span class="si">🗑</span>删除</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 手机交互演示第二屏：操作面板 -->
+      <div class="phone only-new" id="sheet-phone">
+        <div class="phone-notch"></div>
+        <div class="phone-screen">
+          <div class="phone-scroll">
+            <div class="m-head">
+              <div class="m-toprow">
+                <button class="m-navbtn primary">↑</button>
+                <button class="m-navbtn">🏠</button>
+                <div class="m-crumb"><span class="sep">/</span><button class="crumb">影视库</button><span class="sep">/</span><button class="crumb cur">4K电影</button></div>
+                <button class="m-navbtn" style="color:#f0a020">★</button>
+              </div>
+            </div>
+            <div style="padding:12px 4px;font-size:12.5px;color:var(--sub);line-height:1.6">
+              ← 左侧已演示多选态（点击任意行可增减选择，纯本地状态）；<br>此屏演示点行尾「⋯」后的<b>新版操作面板</b>：高频 4 项宫格 + 6 项次级两列（含「粘贴到此处」）+ 删除底部隔离，操作项与现状一致并补回粘贴入口，不新增接口。
+            </div>
+          </div>
+          <div class="sheet-mask open" style="position:absolute">
+            <div class="sheet">
+              <div class="grab"></div>
+              <div class="sheet-head">
+                <span class="fti md k-folder">📁</span>
+                <div class="t"><b>国漫更新中</b><span>86.4 GB · 2026-12-18 09:41</span></div>
+                <button class="sheet-close">✕</button>
+              </div>
+              <div class="quick-tiles">
+                <button class="qtile primary"><span class="qi">📂</span>打开</button>
+                <button class="qtile"><span class="qi">ⓘ</span>详情</button>
+                <button class="qtile"><span class="qi">↪</span>移动</button>
+                <button class="qtile"><span class="qi">✎</span>重命名</button>
+              </div>
+              <div class="qgrid">
+                <button class="sitem"><span class="si">📊</span>统计目录大小</button>
+                <button class="sitem"><span class="si">★</span>收藏到常用</button>
+                <button class="sitem"><span class="si">⧉</span>复制名称</button>
+                <button class="sitem hot"><span class="si">📋</span>粘贴到此处</button>
+                <button class="sitem"><span class="si">📄</span>复制</button>
+                <button class="sitem"><span class="si">✂</span>剪切</button>
+              </div>
+              <div class="sdivider"></div>
+              <button class="sitem danger" style="width:100%"><span class="si">🗑</span>删除</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="notes" style="max-width:1240px;margin-top:14px">
+      <span><b>1</b> 顶栏压缩为两行：返回上级 + 面包屑一行（= 点父级面包屑），搜索范围为前缀胶囊，Enter / 键盘搜索键提交（= 原「搜索」按钮）</span>
+      <span><b>2</b> 刷新收为图标按钮（= 原「刷新」按钮，仅手动触发），去掉整行「搜索 / 刷新」大按钮</span>
+      <span><b>3</b> 常用目录保留为横滑一行（本地存储 0 请求）；类型筛选（全部/视频/图片/文档/音频/压缩包）已整体移除，排序/新建/回收站收进 36px 工具行（均复用原控件与请求）</span>
+      <span><b>4</b> 列表默认隐藏复选框，长按/点击进入多选态（纯本地状态，长按需抑制原有打开点击）；多选底栏 4 个动作均为原有功能</span>
+      <span><b>5</b> 分页器改为「共 N 项 + 1 / 3 + 前后翻页」，仍走原有翻页请求，不做无限滚动</span>
+      <span><b>6</b> 操作面板重排并<b>新增「粘贴到此处」</b>（复用现有粘贴能力，仅剪贴板有内容且非搜索态可用）；其余操作项与现状一致</span>
+    </div>
+  </section>
+</main>
+
+<script>
+function setMode(mode){
+  document.body.classList.toggle('mode-new', mode === 'new');
+  document.body.classList.toggle('mode-old', mode === 'old');
+  document.getElementById('btn-new').classList.toggle('on', mode === 'new');
+  document.getElementById('btn-old').classList.toggle('on', mode === 'old');
+  const label = mode === 'new' ? '优化方案' : '现状';
+  document.getElementById('desk-tag').textContent = label;
+  document.getElementById('mob-tag').textContent = label;
+  document.getElementById('desk-tag').classList.toggle('cur', mode === 'old');
+  document.getElementById('mob-tag').classList.toggle('cur', mode === 'old');
+}
+function toggleTheme(){ document.documentElement.classList.toggle('dark'); }
+
+let mobSel = new Set([1, 3]);
+function renderMobSelect(){
+  const list = document.getElementById('mob-list');
+  const dock = document.getElementById('mob-dock');
+  const head = document.getElementById('mob-select-head');
+  const cards = document.querySelectorAll('#mob-list .fm-row');
+  const active = mobSel.size > 0;
+  list.classList.toggle('m-selecting', active);
+  dock.classList.toggle('hidden', !active);
+  head.classList.toggle('hidden', !active);
+  let bytes = 0;
+  cards.forEach((row) => {
+    const on = mobSel.has(Number(row.dataset.idx));
+    row.classList.toggle('sel', on);
+    const box = row.querySelector('.fm-cbx');
+    if (box) box.classList.toggle('on', on);
+    if (on) {
+      const m = String(row.dataset.size).match(/([\d.]+)\s*(GB|MB|KB)/);
+      if (m) bytes += Number(m[1]) * ({ GB: 1024, MB: 1, KB: 1 / 1024 }[m[2]] || 1);
+    }
+  });
+  document.getElementById('mob-sel-count').textContent = mobSel.size;
+  const total = bytes >= 1024 ? (bytes / 1024).toFixed(1) + ' GB' : Math.round(bytes) + ' MB';
+  document.getElementById('mob-sel-total').textContent = total;
+  document.getElementById('mob-dock-sum').textContent = `已选 ${mobSel.size} 项 · 共 ${total}`;
+}
+function toggleMobSelect(idx){
+  if (idx === undefined) mobSel.clear();
+  else if (mobSel.has(idx)) mobSel.delete(idx);
+  else mobSel.add(idx);
+  renderMobSelect();
+}
+document.querySelectorAll('#mob-list .fm-row').forEach((row) => {
+  row.addEventListener('click', (e) => {
+    if (e.target.closest('.fm-more')) return;
+    toggleMobSelect(Number(row.dataset.idx));
+  });
+});
+renderMobSelect();
+function openSheet(e){ if (e) e.stopPropagation(); document.getElementById('mob-sheet-mask').classList.add('open'); }
+function closeSheet(e){ if (e && e.target !== e.currentTarget) return; document.getElementById('mob-sheet-mask').classList.remove('open'); }
+</script>
+</body>
+</html>

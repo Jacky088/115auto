@@ -1,5 +1,11 @@
 <template>
   <div class="dirs-page" v-loading="pageLoading">
+    <PageHeader
+      title="转存整理"
+      icon="swap"
+      tone="blue"
+      desc="按分类规则自动分流文件，并定时整理到目标目录"
+    />
     <CategoryRoutesCard ref="routesRef" @saved="onRoutesSaved" />
     <AutoMovePanel ref="moveRef" />
   </div>

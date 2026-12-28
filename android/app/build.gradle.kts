@@ -22,9 +22,9 @@ val defaultVersionName = if (webPackageJson.exists()) {
         .find(webPackageJson.readText())
         ?.groupValues
         ?.get(1)
-        ?: "3.1.0"
+        ?: "3.1.7"
 } else {
-    "3.1.0"
+    "3.1.7"
 }
 
 val resolvedVersionName = System.getenv("VERSION_NAME")

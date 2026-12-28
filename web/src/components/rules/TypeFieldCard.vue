@@ -40,7 +40,7 @@
       映射提示：<span v-for="(w, i) in warnings" :key="i">{{ w }}{{ i < warnings.length - 1 ? '；' : '' }}</span>
     </p>
     <p v-if="!enabled" class="tip-box is-warn">
-      ⚠️ 类型字段推断已关闭：消息中的「类型: …」字段不再参与分类，下方映射仅保留配置不生效。
+      类型字段推断已关闭：消息中的「类型: …」字段不再参与分类，下方映射仅保留配置不生效。
     </p>
 
     <el-table :data="rows" size="small" class="pc-only-table" empty-text="暂无映射（将使用内置默认映射）">
@@ -59,12 +59,12 @@
           <el-input v-model="row.wordsText" placeholder="如：动画, 动漫, 番剧, 国漫" />
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="160" fixed="right">
+      <el-table-column label="操作" width="164" align="center" fixed="right">
         <template #default="{ $index }">
           <div class="table-actions">
             <el-button text size="small" :disabled="$index === 0" @click="moveRow($index, -1)">上移</el-button>
             <el-button text size="small" :disabled="$index === rows.length - 1" @click="moveRow($index, 1)">下移</el-button>
-            <el-button type="danger" text @click="removeRow($index)">删除</el-button>
+            <el-button type="danger" text size="small" @click="removeRow($index)">删除</el-button>
           </div>
         </template>
       </el-table-column>

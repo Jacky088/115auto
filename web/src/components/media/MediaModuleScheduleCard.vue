@@ -12,7 +12,7 @@
             <el-switch v-model="cfg.media_organize_enabled" @change="onMasterOrganizeChange" />
           </div>
           <div class="module-notify-row">
-            <span class="notify-label">🔔 完成后推送通知</span>
+            <span class="notify-label">完成后推送通知</span>
             <el-switch v-model="cfg.media_organize_notify" size="small" :disabled="!cfg.media_organize_enabled" />
           </div>
         </div>
@@ -25,7 +25,7 @@
             <el-switch v-model="cfg.media_scrape_enabled" @change="onMasterScrapeChange" />
           </div>
           <div class="module-notify-row">
-            <span class="notify-label">🔔 完成后推送通知</span>
+            <span class="notify-label">完成后推送通知</span>
             <el-switch v-model="cfg.media_scrape_notify" size="small" :disabled="!cfg.media_scrape_enabled" />
           </div>
         </div>
@@ -38,7 +38,7 @@
             <el-switch v-model="cfg.media_strm_enabled" @change="onMasterStrmChange" />
           </div>
           <div class="module-notify-row">
-            <span class="notify-label">🔔 完成后推送通知</span>
+            <span class="notify-label">完成后推送通知</span>
             <el-switch v-model="cfg.media_strm_notify" size="small" :disabled="!cfg.media_strm_enabled" />
           </div>
         </div>
@@ -51,7 +51,7 @@
             <el-switch v-model="cfg.media_dedupe_enabled" />
           </div>
           <div class="module-notify-row">
-            <span class="notify-label">🔔 完成后推送通知</span>
+            <span class="notify-label">完成后推送通知</span>
             <el-switch v-model="cfg.media_dedupe_notify" size="small" :disabled="!cfg.media_dedupe_enabled" />
           </div>
         </div>
@@ -88,17 +88,17 @@
         </div>
         <div v-if="!canOrgSchedule || !canScrapeAuto || !canStrmAuto" class="tip-box is-warn mt8" style="width: 100%; display: flex; flex-direction: column; gap: 6px">
           <div v-if="!canOrgSchedule" style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap">
-            <span>⚠️ <b>定时整理</b>未就绪：{{ orgScheduleHint }}</span>
+            <span><b>定时整理</b>未就绪：{{ orgScheduleHint }}</span>
             <el-button link type="primary" size="small" @click="switchTab?.('organize')">前往「目录整理」配置 →</el-button>
           </div>
           <div v-if="!canScrapeAuto" style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap">
-            <span>⚠️ <b>自动增量刮削</b>未就绪：{{ scrapeAutoHint }}</span>
+            <span><b>自动增量刮削</b>未就绪：{{ scrapeAutoHint }}</span>
             <el-button link type="primary" size="small" @click="status?.tmdb_configured ? switchTab?.('scrape') : $router.push('/subscriptions')">
               {{ status?.tmdb_configured ? '前往「媒体刮削」配置 →' : '前往「订阅追剧」配置 TMDB →' }}
             </el-button>
           </div>
           <div v-if="!canStrmAuto" style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap">
-            <span>⚠️ <b>自动增量生成 STRM</b>未就绪：{{ strmAutoHint }}</span>
+            <span><b>自动增量生成 STRM</b>未就绪：{{ strmAutoHint }}</span>
             <el-button link type="primary" size="small" @click="switchTab?.('strm')">前往「STRM 生成」查看 →</el-button>
           </div>
         </div>
@@ -172,7 +172,7 @@
             </div>
           </div>
           <div v-if="hasOutsideRiskTimes" class="tip-box is-warn mb12">
-            ⚠️ 标为橙色的时间点位于系统「风控管理」允许时段（{{ cfg.risk_schedule_start }} ~ {{ cfg.risk_schedule_end }}）之外，到点后将自动等待至允许时段开启时顺延执行。
+            标为橙色的时间点位于系统「风控管理」允许时段（{{ cfg.risk_schedule_start }} ~ {{ cfg.risk_schedule_end }}）之外，到点后将自动等待至允许时段开启时顺延执行。
           </div>
 
           <div class="config-form-item">

@@ -4,18 +4,18 @@
     <div class="pipe-node">
       <div class="pipe-box">
         <div class="pipe-head has-body">
-          <div class="pipe-title">STRM 环境概览</div>
+          <div class="pipe-title"><SoftIcon name="shield" tone="blue" size="sm" />STRM 环境概览</div>
           <div class="step-ops">
             <el-button size="small" plain @click="switchTab('settings')">前往「策略与设置」配置 →</el-button>
           </div>
         </div>
 
         <div v-if="!strmEnabled" class="tip-box is-warn mb12" style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap">
-          <span>⚠️ 「STRM 生成」功能总开关当前已关闭，手动执行与刮削自动写入均已停用。</span>
+          <span>「STRM 生成」功能总开关当前已关闭，手动执行与刮削自动写入均已停用。</span>
           <el-button type="primary" plain size="small" @click="switchTab('settings')">前往开启 →</el-button>
         </div>
         <div v-else-if="!status.strm_configured" class="tip-box is-warn mb12" style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap">
-          <span>⚠️ 尚未完善内置 302 网关地址或 OpenList 兼容路径配置，请先在「策略与设置 → STRM 直链与内置 302 播放网关」保存配置。</span>
+          <span>尚未完善内置 302 网关地址或 OpenList 兼容路径配置，请先在「策略与设置 → STRM 直链与内置 302 播放网关」保存配置。</span>
           <el-button type="primary" plain size="small" @click="switchTab('settings')">去配置 STRM →</el-button>
         </div>
 
@@ -25,10 +25,10 @@
         >
           <div class="strm-warn-body">
             <div v-if="status.strm_rebuild_needed">
-              ⚠️ <strong>待重建 .strm：</strong>{{ status.strm_rebuild_needed.label || '播放模式或地址已变更' }}。历史 .strm 不会自动改写，可能新旧混存。
+              <strong>待重建 .strm：</strong>{{ status.strm_rebuild_needed.label || '播放模式或地址已变更' }}。历史 .strm 不会自动改写，可能新旧混存。
             </div>
             <div v-if="auditReport && !auditReport.ok">
-              🔍 <strong>本地一致性检测发现异常：</strong>{{ auditReport.summary }}
+              <strong>本地一致性检测发现异常：</strong>{{ auditReport.summary }}
               <div v-if="auditReport.samples && auditReport.samples.length" class="strm-audit-samples">
                 样例：{{ auditReport.samples.slice(0, 3).map((s) => `${s.file}（${s.issue}）`).join('；') }}
               </div>
@@ -78,7 +78,7 @@
     <div class="pipe-node">
       <div class="pipe-box">
         <div class="pipe-head">
-          <div class="pipe-title">执行控制</div>
+          <div class="pipe-title"><SoftIcon name="play" tone="blue" size="sm" />执行控制</div>
           <div class="step-actions">
             <span class="step-meta">
               就绪任务 {{ status.counts?.strm_ready || 0 }} 部 · 上次运行：{{ status.last_run?.strm ? fmtTime(status.last_run.strm) : '尚未执行' }}
@@ -92,7 +92,7 @@
                   :loading="startingStrm || status.gate?.strm_running"
                   @click="runStrm"
                 >
-                  🚀 立即生成 / 重建 STRM
+                  立即生成 / 重建 STRM
                 </el-button>
               </span>
             </el-tooltip>
@@ -124,9 +124,9 @@
     <div class="pipe-node">
       <div class="pipe-box pipe-ledger">
         <div class="pipe-head has-body">
-          <div class="pipe-title">最近一轮 STRM 战报</div>
+          <div class="pipe-title"><SoftIcon name="clock" tone="green" size="sm" />最近一轮 STRM 战报</div>
           <div class="step-ops">
-            <el-button size="small" plain :loading="reportLoading" @click="loadLogs">🔄 刷新</el-button>
+            <el-button size="small" plain :loading="reportLoading" @click="loadLogs">刷新</el-button>
             <el-button link type="primary" size="small" @click="$router.push('/transfers?tab=strm')">
               查看完整 STRM 记录 →
             </el-button>
@@ -167,7 +167,7 @@
           <el-table v-if="latestReport.groups && latestReport.groups.length" :data="latestReport.groups" size="small" stripe class="pc-only-table">
             <el-table-column label="作品 / 剧集" min-width="200" show-overflow-tooltip>
               <template #default="{ row }">
-                <span>{{ row.media_type === 'tv' ? '📺' : '🎬' }} {{ row.title }}</span>
+                <span><SoftIcon :name="row.media_type === 'tv' ? 'tv' : 'video'" :tone="row.media_type === 'tv' ? 'sub' : 'blue'" size="sm" style="margin-right:6px;vertical-align:middle" />{{ row.title }}</span>
                 <span v-if="row.year" class="step-meta"> ({{ row.year }})</span>
                 <el-tag v-if="row.tmdb_id" size="small" effect="plain" style="margin-left: 6px">TMDB {{ row.tmdb_id }}</el-tag>
               </template>
@@ -180,7 +180,7 @@
           <div v-if="latestReport.groups && latestReport.groups.length" class="mobile-card-list">
             <div v-for="(row, idx) in latestReport.groups" :key="row.meta_dir || idx" class="m-card-item">
               <div class="m-card-head">
-                <div class="m-card-title">{{ row.media_type === 'tv' ? '📺' : '🎬' }} {{ row.title }}<span v-if="row.year" class="step-meta"> ({{ row.year }})</span></div>
+                <div class="m-card-title title-with-soft"><SoftIcon :name="row.media_type === 'tv' ? 'tv' : 'video'" :tone="row.media_type === 'tv' ? 'sub' : 'blue'" size="sm" /><span class="m-title-text">{{ row.title }}<span v-if="row.year" class="step-meta"> ({{ row.year }})</span></span></div>
                 <el-tag size="small" effect="plain">{{ row.count }} 个 .strm</el-tag>
               </div>
               <div class="m-card-meta">

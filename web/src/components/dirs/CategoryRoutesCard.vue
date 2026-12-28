@@ -5,7 +5,7 @@
     <template #header>
       <div class="toolbar routes-header-toolbar" style="margin-bottom: 0">
         <div style="display: flex; align-items: center; gap: 8px">
-          <span>分类 → 目录 映射</span>
+          <span class="title-with-soft"><SoftIcon name="folder" tone="amber" size="sm" />分类 → 目录 映射</span>
           <el-tag size="small" class="count-tag">共 {{ routes.length }} 个分类</el-tag>
         </div>
         <div class="add-cat-row">
@@ -42,8 +42,8 @@
     <el-table :data="routes" size="small" class="pc-only-table">
       <el-table-column label="分类" width="150">
         <template #default="{ row }">
-          <div style="display: flex; align-items: center; gap: 4px; flex-wrap: wrap">
-            <span>{{ row.category }}</span>
+          <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap">
+            <CategoryTag :category="row.category" />
             <el-tooltip v-if="amRefCount(row.category)" placement="top" effect="dark"
                         :content="`有 ${amRefCount(row.category)} 条归档规则按该分类限定认领文件；删除或改名时这些规则会同步清空/改名`">
               <el-tag size="small" type="warning" effect="plain">归档 {{ amRefCount(row.category) }}</el-tag>
@@ -69,9 +69,11 @@
           </el-button>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="84" fixed="right">
+      <el-table-column label="操作" width="76" align="center" fixed="right">
         <template #default="{ $index }">
-          <el-button type="danger" text @click="removeRoute($index)">删除</el-button>
+          <div class="table-actions">
+            <el-button type="danger" text size="small" @click="removeRoute($index)">删除</el-button>
+          </div>
         </template>
       </el-table-column>
     </el-table>
@@ -80,7 +82,7 @@
       <div v-for="(row, $index) in routes" :key="row.category + '-' + $index" class="m-card-item">
         <div class="m-card-head">
           <div class="m-card-title" style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap">
-            <span>{{ row.category }}</span>
+            <CategoryTag :category="row.category" />
             <el-tag v-if="amRefCount(row.category)" size="small" type="warning" effect="plain">归档 {{ amRefCount(row.category) }}</el-tag>
           </div>
           <el-button type="danger" text size="small" @click="removeRoute($index)">删除</el-button>
@@ -116,7 +118,8 @@
   </el-card>
 
     <DirPicker v-model="pickerVisible" :title="pickerTitle" :allow-skip="pickerKind === 'target'"
-               :allow-empty="pickerKind === 'offline'" @pick="onPickDir" />
+               :allow-empty="pickerKind === 'offline'" :memory-key="`routes-${pickerKind}-${pickerRow?.category || ''}`"
+               @pick="onPickDir" />
   </div>
 </template>
 

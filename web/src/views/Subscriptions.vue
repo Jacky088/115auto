@@ -1,18 +1,17 @@
 <template>
   <div class="sub-page">
+  <PageHeader
+    title="订阅追剧"
+    icon="tv"
+    tone="pink"
+    desc="订阅关键词自动追更、补全与重置进度，可在「账号管理」为每个频道单独设置「仅订阅」或「全盘转存」"
+  />
   <el-card shadow="never" class="page-card" v-loading="loading">
-    <template #header>
-      <div class="toolbar" style="margin-bottom: 0">
-        <span>订阅追剧</span>
-        <span class="tip">可在「账号管理」为每个频道单独设置「仅订阅」或「全盘转存」</span>
-      </div>
-    </template>
-
     <!-- 订阅关键词列表 -->
     <div class="sub-section">
       <div class="sub-title">
         <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
-          <span>📋 订阅关键词</span>
+          <span class="title-with-soft"><SoftIcon name="star" tone="pink" size="sm" />订阅关键词</span>
           <el-tag size="small" class="count-tag">
             共 {{ items.length }} 条<template v-if="filteredSubs.length !== items.length">（筛选后 {{ filteredSubs.length }} 条）</template>
           </el-tag>
@@ -32,14 +31,27 @@
         <span class="tip">命中频道消息后自动转存并追更；在下方 TMDB 海报墙点选「订阅」即可添加</span>
       </div>
 
+      <div class="status-chips sub-status-chips">
+        <span class="status-chip" :class="{ active: statusFilter === 'all' }" role="button" tabindex="0"
+              :aria-pressed="statusFilter === 'all'"
+              @click="statusFilter = 'all'" @keydown.enter="statusFilter = 'all'" @keydown.space.prevent="statusFilter = 'all'">
+          <span>全部状态</span><span class="chip-cnt">{{ statusCounts.all }}</span>
+        </span>
+        <span class="status-chip" :class="{ active: statusFilter === 'enabled' }" role="button" tabindex="0"
+              :aria-pressed="statusFilter === 'enabled'"
+              @click="statusFilter = 'enabled'" @keydown.enter="statusFilter = 'enabled'" @keydown.space.prevent="statusFilter = 'enabled'">
+          <span>已启用</span><span class="chip-cnt">{{ statusCounts.enabled }}</span>
+        </span>
+        <span class="status-chip" :class="{ active: statusFilter === 'disabled' }" role="button" tabindex="0"
+              :aria-pressed="statusFilter === 'disabled'"
+              @click="statusFilter = 'disabled'" @keydown.enter="statusFilter = 'disabled'" @keydown.space.prevent="statusFilter = 'disabled'">
+          <span>已停用</span><span class="chip-cnt">{{ statusCounts.disabled }}</span>
+        </span>
+      </div>
+
       <div class="sub-controls">
         <el-input v-model="searchText" size="small" clearable placeholder="搜索关键词 / 别名 / 备注"
                   style="width: 220px" />
-        <el-select v-model="statusFilter" size="small" style="width: 116px">
-          <el-option label="全部状态" value="all" />
-          <el-option label="已启用" value="enabled" />
-          <el-option label="已停用" value="disabled" />
-        </el-select>
         <el-select v-model="sortBy" size="small" style="width: 136px">
           <el-option label="默认排序" value="default" />
           <el-option label="最近命中优先" value="recent" />
@@ -84,7 +96,7 @@
             <el-tag v-else size="small" type="info" effect="plain">全盘转存模式</el-tag>
           </div>
           <div v-if="testResult.sub_only_skipped" class="tip-box is-warn test-warn-box">
-            ⚠️ 当前{{ testResult.sub_only_source === 'channel' ? '频道' : '全局兜底' }}处于仅订阅模式且未命中任何订阅，消息将被跳过、不转存
+            当前{{ testResult.sub_only_source === 'channel' ? '频道' : '全局兜底' }}处于仅订阅模式且未命中任何订阅，消息将被跳过、不转存
           </div>
           <div v-if="!testResult.items || !testResult.items.length" class="test-empty">
             未命中任何已启用订阅的关键词或别名
@@ -109,7 +121,12 @@
         </template>
         <el-table-column prop="keyword" label="关键词" min-width="170" show-overflow-tooltip>
           <template #default="{ row }">
-            <span class="sub-keyword">{{ row.keyword }}</span>
+            <div class="title-cell">
+              <SoftIcon name="star" tone="pink" size="sm" />
+              <div class="tx">
+                <span class="sub-keyword">{{ row.keyword }}</span>
+              </div>
+            </div>
             <el-tag v-if="isAutoDisabledMovie(row)" size="small" type="warning" effect="plain" class="auto-off-tag">
               电影完结自动停用
             </el-tag>
@@ -148,13 +165,13 @@
             <span v-else>-</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="304" fixed="right">
+        <el-table-column label="操作" width="256" align="center" fixed="right">
           <template #default="{ row }">
             <div class="table-actions">
-              <el-button type="primary" text @click="openEdit(row)">编辑</el-button>
-              <el-button type="primary" text @click="openBackfill(row)">向前补全</el-button>
-              <el-button type="warning" text @click="resetProgress(row)">重置进度</el-button>
-              <el-button type="danger" text @click="del(row)">删除</el-button>
+              <el-button type="primary" text size="small" @click="openEdit(row)">编辑</el-button>
+              <el-button type="primary" text size="small" @click="openBackfill(row)">向前补全</el-button>
+              <el-button type="warning" text size="small" @click="resetProgress(row)">重置进度</el-button>
+              <el-button type="danger" text size="small" @click="del(row)">删除</el-button>
             </div>
           </template>
         </el-table-column>
@@ -165,6 +182,7 @@
           <div class="m-card-head">
             <div class="m-card-title">
               <el-checkbox :model-value="selectedIdSet.has(row.id)" @change="(v) => toggleSelect(row, v)" />
+              <SoftIcon name="star" tone="pink" size="sm" />
               {{ row.keyword }}
               <el-tag v-if="isAutoDisabledMovie(row)" size="small" type="warning" effect="plain">电影完结自动停用</el-tag>
             </div>
@@ -238,6 +256,15 @@ const sortBy = ref('default')
 const tableRef = ref(null)
 const selectedIds = ref([])
 const selectedIdSet = computed(() => new Set(selectedIds.value))
+const statusCounts = computed(() => {
+  let enabled = 0
+  let disabled = 0
+  for (const row of items.value || []) {
+    if (row.enabled) enabled += 1
+    else disabled += 1
+  }
+  return { all: (items.value || []).length, enabled, disabled }
+})
 
 const showTest = ref(false)
 const testing = ref(false)
@@ -491,6 +518,7 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.sub-status-chips { margin-bottom: 10px; }
 .sub-keyword { font-weight: 500; font-size: var(--fs-body); }
 .tip { color: var(--saas-text-sub); font-size: var(--fs-caption); font-weight: 400; }
 .hit-title { font-size: var(--fs-caption); color: var(--text-muted); margin-top: 2px; word-break: break-all; }

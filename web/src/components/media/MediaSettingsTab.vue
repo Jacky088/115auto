@@ -15,6 +15,8 @@
       <strong>作用域提示：</strong>目录整理/媒体刮削/重复清理开关、模板、命名策略、定时整理、通知与 TMDB Key 为<strong>全局共享</strong>；目录规则、STRM 开关与前缀、Emby 联动（含自动刷新）及本地元数据目录（<code>{{ localMetaRelDir }}</code>）按当前工作区「<strong>{{ currentAccount?.name || '默认账户' }}</strong>」独立生效。
     </div>
     <div class="cfg-cards-grid">
+      <!-- 左列：调度 + 刮削精准度 + STRM + 外挂字幕与 Emby 联动 -->
+      <div class="cfg-col">
     <!-- 四大模块功能总开关与自动化调度 -->
     <MediaModuleScheduleCard
       :cfg="cfg"
@@ -28,9 +30,6 @@
       :strm-auto-hint="strmAutoHint"
       :switch-tab="switchTab"
     />
-
-    <!-- 规范命名与洗版冲突 -->
-    <MediaNamingWashCard :cfg="cfg" />
 
     <!-- 刮削精准度与本地元数据 -->
     <div class="section-card">
@@ -64,7 +63,7 @@
         <el-form-item label="本地元数据与海报">
           <div class="meta-desc-box">
             <div class="mdb-head">
-              <el-tag type="success" effect="plain" size="small">✔ 本地默认常驻开启</el-tag>
+              <el-tag type="success" effect="plain" size="small">本地默认常驻开启</el-tag>
               <span class="mdb-title">自动生成标准 .nfo 元数据与海报/背景高清封面</span>
             </div>
             <div class="mdb-text">
@@ -76,7 +75,7 @@
         <el-form-item label="本地元数据存储目录">
           <div class="meta-desc-box">
             <div class="mdb-head">
-              <el-tag type="info" effect="plain" size="small">🔒 系统自动隔离</el-tag>
+              <el-tag type="info" effect="plain" size="small">系统自动隔离</el-tag>
               <code class="path-code">{{ localMetaRelDir }}</code>
             </div>
             <div class="mdb-text">
@@ -87,14 +86,19 @@
       </div>
     </div>
 
-    <!-- STRM 直链、内置 302 网关、ACL 与 Emby 联动 -->
+    <!-- STRM 直链、内置 302 网关与 Emby 联动 -->
     <MediaStrmCard :cfg="cfg" :dirty="dirty" />
+    <MediaStrmEmbyCard :cfg="cfg" :dirty="dirty" />
+      </div>
+
+      <!-- 右列：规范命名与洗版 + 播放客户端 ACL + OpenList 挂载 + 防风控节流 -->
+      <div class="cfg-col">
+    <MediaNamingWashCard :cfg="cfg" />
     <MediaStrmAclCard
       v-if="(cfg.media_strm_mode || 'gateway') === 'gateway'"
       :cfg="cfg"
       @rules-synced="onAclRulesSynced"
     />
-    <MediaStrmEmbyCard :cfg="cfg" :dirty="dirty" />
     <MediaOpenListMountCard :cfg="cfg" />
 
     <!-- 115 防风控节流 -->
@@ -134,6 +138,7 @@
         </el-form-item>
       </div>
     </div>
+      </div>
     </div>
 
     <!-- 保存控制台操作栏 -->

@@ -102,7 +102,7 @@
     </div>
 
     <!-- 新建工作区弹窗 -->
-    <el-dialog v-model="addVisible" title="新建工作区" :width="'min(480px, calc(100vw - 36px))'" align-center destroy-on-close>
+    <el-dialog v-model="addVisible" title="新建工作区" :width="'min(520px, calc(100vw - 48px))'" align-center destroy-on-close>
       <el-form label-position="top">
         <el-form-item label="工作区名称">
           <el-input v-model="addForm.name" placeholder="例如：备用号工作区 / 剧集专用" maxlength="40" />
@@ -169,7 +169,7 @@
     </el-dialog>
 
     <!-- 重命名弹窗 -->
-    <el-dialog v-model="renameVisible" title="重命名工作区" :width="'min(380px, calc(100vw - 36px))'" align-center destroy-on-close>
+    <el-dialog v-model="renameVisible" title="重命名工作区" :width="'min(420px, calc(100vw - 48px))'" align-center destroy-on-close>
       <el-input v-model="renameValue" placeholder="请输入新的工作区名称" maxlength="40" @keyup.enter="submitRename" />
       <template #footer>
         <el-button @click="renameVisible = false">取消</el-button>

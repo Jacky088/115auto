@@ -164,6 +164,7 @@ def move_matched_files_for_rule(source_dir: str, target_dir: str,
     cat_skip_cnt = 0
     cat_unknown_cnt = 0
     cat_other_cnt = 0
+    cat_claimed_cnt = 0
     cat_skip_samples: list[str] = []
 
     def _result(count, items):
@@ -178,6 +179,7 @@ def move_matched_files_for_rule(source_dir: str, target_dir: str,
                 "category": cat_skip_cnt,
                 "category_unknown": cat_unknown_cnt,
                 "category_other": cat_other_cnt,
+                "category_claimed": cat_claimed_cnt,
             })
         if dry_run:
             return count, {
@@ -194,6 +196,7 @@ def move_matched_files_for_rule(source_dir: str, target_dir: str,
                 "skip_category": cat_skip_cnt,
                 "skip_category_unknown": cat_unknown_cnt,
                 "skip_category_other": cat_other_cnt,
+                "skip_category_claimed": cat_claimed_cnt,
                 "skip_category_samples": list(cat_skip_samples)[:5],
             }
         return count, items
@@ -381,13 +384,19 @@ def move_matched_files_for_rule(source_dir: str, target_dir: str,
         file_cat = (category_by_top_id or {}).get(top_id, "")
         if not file_cat and category_by_folder:
             file_cat = category_by_folder.get(str(f.get("_top_folder_name") or ""), "")
-        if ((rule_category and file_cat != rule_category)
-                or (exclude_categories and file_cat in exclude_categories)):
+        cat_skip_reason = ""
+        if rule_category and file_cat != rule_category:
+            cat_skip_reason = "unknown" if not file_cat else "other"
+        elif exclude_categories and file_cat in exclude_categories:
+            cat_skip_reason = "claimed"
+        if cat_skip_reason:
             cat_skip_cnt += 1
-            if not file_cat:
+            if cat_skip_reason == "unknown":
                 cat_unknown_cnt += 1
-            else:
+            elif cat_skip_reason == "other":
                 cat_other_cnt += 1
+            else:
+                cat_claimed_cnt += 1
             if len(cat_skip_samples) < 5:
                 cat_skip_samples.append(fname)
             continue
@@ -610,9 +619,11 @@ def move_matched_files_for_rule(source_dir: str, target_dir: str,
         if cat_skip_cnt > 0:
             detail_parts = []
             if cat_unknown_cnt > 0:
-                detail_parts.append(f"未知分类 {cat_unknown_cnt} 个")
+                detail_parts.append(f"未知分类 {cat_unknown_cnt} 个（疑漏记落盘条目，可前往「记录查询 → 补全落盘记录」）")
             if cat_other_cnt > 0:
                 detail_parts.append(f"其他分类 {cat_other_cnt} 个")
+            if cat_claimed_cnt > 0:
+                detail_parts.append(f"被同源分类规则认领 {cat_claimed_cnt} 个")
             detail_txt = "，".join(detail_parts) or "分类不符/未知或由同源目录的分类规则认领"
             logstream.info("auto_move", f"转存分类条件跳过 {cat_skip_cnt} 个文件（{detail_txt}）："
                           f"{'、'.join(cat_skip_samples[:3])}")

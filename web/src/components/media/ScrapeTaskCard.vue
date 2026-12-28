@@ -7,10 +7,10 @@
           {{ taskStatusText(t) }}
         </el-tag>
         <el-tag v-if="groupedItems(t).length > 1" size="small" type="warning" effect="plain">
-          📦 合并 {{ groupedItems(t).length }} 集
+          合并 {{ groupedItems(t).length }} 集
         </el-tag>
         <el-tag v-if="t.select_source && t.status !== 'ignored'" size="small" type="info" effect="plain">
-          {{ t.select_source === 'tg' ? '📱 已在 TG 选片' : '🌐 已点选候选' }}
+          {{ t.select_source === 'tg' ? '已在 TG 选片' : '已点选候选' }}
         </el-tag>
         <span class="tc-orig" :title="t.orig_path">
           {{ t.orig_name }}<template v-if="groupedItems(t).length > 1"> 等共 {{ groupedItems(t).length }} 集</template>
@@ -23,7 +23,7 @@
           plain
           @click="$emit('manual-search', t, 'stage')"
         >
-          🔎 手动搜 TMDB
+          手动搜 TMDB
         </el-button>
         <el-button
           v-if="t.status === 'staged'"
@@ -32,7 +32,7 @@
           plain
           @click="$emit('unstage', t)"
         >
-          ↩ 撤销暂存
+          撤销暂存
         </el-button>
         <el-button
           v-if="t.status === 'need_confirm' || t.status === 'staged'"
@@ -46,14 +46,14 @@
           type="primary"
           plain
           @click="$emit('retry', t)"
-        >🔄 重试</el-button>
+        >重试</el-button>
         <el-button
           v-if="t.status === 'done' || t.status === 'skipped'"
           size="small"
           type="warning"
           plain
           @click="$emit('manual-search', t, 'rebind')"
-        >✏️ 纠偏改绑</el-button>
+        >纠偏改绑</el-button>
         <el-button
           v-if="t.local_meta_dir"
           size="small"
@@ -61,7 +61,7 @@
           plain
           @click="$emit('open-meta', t)"
         >
-          📄 本地元数据
+          本地元数据
         </el-button>
       </div>
     </div>
@@ -104,7 +104,7 @@
 
     <!-- 已暂存提示横幅 -->
     <div v-if="t.status === 'staged'" class="staged-banner">
-      🟡 已选定：<b>{{ t.selected_title }}</b>
+      已选定：<b>{{ t.selected_title }}</b>
       <template v-if="t.selected_year"> ({{ t.selected_year }})</template>
       <span>
         [{{ t.selected_kind === 'tv' ? '剧集' : '电影' }} ·
@@ -116,7 +116,7 @@
           class="tmdb-link"
         >tmdb={{ t.selected_tmdb_id }} ↗</a>]
       </span>
-      — 等待点击右上角「🚀 提交队列」生效（点击其他候选可直接改选）
+      — 等待点击右上角「提交队列」生效（点击其他候选可直接改选）
       <el-button
         v-if="t.parsed && t.parsed.title && t.selected_tmdb_id"
         size="small"
@@ -185,7 +185,7 @@
       </div>
     </div>
     <div v-else-if="t.status === 'need_confirm' && (!t.candidates || !t.candidates.length)" class="tip-box is-warn no-cand-tip">
-      ⚠️ 未从 TMDB 匹配到高相似候选，请点击右侧「🔎 手动搜 TMDB」指定正确条目。
+      未从 TMDB 匹配到高相似候选，请点击右侧「手动搜 TMDB」指定正确条目。
     </div>
   </div>
 </template>

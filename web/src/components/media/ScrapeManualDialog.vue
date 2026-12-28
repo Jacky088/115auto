@@ -3,7 +3,7 @@
     v-model="dialog.open"
     class="media-dialog"
     :title="dialog.mode === 'rebind' ? '手动搜索 TMDB 并纠偏改绑' : '手动搜索 TMDB 并暂存绑定'"
-    width="min(640px, calc(100vw - 36px))"
+    width="min(720px, calc(100vw - 48px))"
     align-center
   >
     <div class="mb12 meta-hint">

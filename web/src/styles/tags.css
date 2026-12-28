@@ -1,0 +1,82 @@
+/* ===== 分类风格标签（CategoryTag）：迷你柔彩方标 + 分类名，一个分类一种专属色 ===== */
+.cat-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px 0 2px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  vertical-align: middle;
+  box-sizing: border-box;
+}
+.cat-tag.is-sm { height: 21px; padding: 0 8px 0 2px; font-size: 11px; }
+.cat-tag .cat-ic { width: 20px; height: 20px; border-radius: 6px; }
+.cat-tag .cat-ic svg { width: 12px; height: 12px; }
+.cat-tag.is-sm .cat-ic { width: 17px; height: 17px; border-radius: 5px; }
+.cat-tag.is-sm .cat-ic svg { width: 10px; height: 10px; }
+.cat-tag .cat-name { overflow: hidden; text-overflow: ellipsis; max-width: 120px; }
+.cat-tag.tone-blue { color: #1d5fe6; background: rgba(37, 107, 245, .08); border-color: rgba(37, 107, 245, .22); }
+.cat-tag.tone-purple { color: #6d28d9; background: rgba(124, 58, 237, .08); border-color: rgba(124, 58, 237, .22); }
+.cat-tag.tone-pink { color: #be123c; background: rgba(225, 29, 72, .07); border-color: rgba(225, 29, 72, .22); }
+.cat-tag.tone-amber { color: #b45309; background: rgba(245, 158, 11, .10); border-color: rgba(245, 158, 11, .28); }
+.cat-tag.tone-green { color: #0f766e; background: rgba(22, 163, 148, .09); border-color: rgba(22, 163, 148, .25); }
+.cat-tag.tone-sub { color: #0e7490; background: rgba(13, 148, 136, .09); border-color: rgba(13, 148, 136, .25); }
+.cat-tag.tone-doc,
+.cat-tag.tone-gray { color: #475569; background: rgba(100, 116, 139, .09); border-color: rgba(100, 116, 139, .24); }
+
+html.dark .cat-tag.tone-blue { color: #93c5fd; background: rgba(59, 130, 246, .14); border-color: rgba(96, 165, 250, .34); }
+html.dark .cat-tag.tone-purple { color: #c4b5fd; background: rgba(167, 139, 250, .14); border-color: rgba(167, 139, 250, .34); }
+html.dark .cat-tag.tone-pink { color: #fda4af; background: rgba(251, 113, 133, .13); border-color: rgba(251, 113, 133, .32); }
+html.dark .cat-tag.tone-amber { color: #fbbf24; background: rgba(245, 158, 11, .13); border-color: rgba(245, 158, 11, .34); }
+html.dark .cat-tag.tone-green { color: #5eead4; background: rgba(45, 212, 191, .12); border-color: rgba(45, 212, 191, .32); }
+html.dark .cat-tag.tone-sub { color: #67e8f9; background: rgba(34, 211, 238, .12); border-color: rgba(34, 211, 238, .3); }
+html.dark .cat-tag.tone-doc,
+html.dark .cat-tag.tone-gray { color: #cbd5e1; background: rgba(148, 163, 184, .14); border-color: rgba(148, 163, 184, .3); }
+
+/* ===== 四模块状态风格标签（ModuleStatusTag）=====
+   分流=蓝 / 整理=紫 / 刮削=琥珀 / 清理=玫红：模块图标方标定模块，色点与文字定状态 */
+.ms-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  vertical-align: middle;
+  box-sizing: border-box;
+}
+.ms-tag .ms-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
+.ms-tag .ms-label { overflow: hidden; text-overflow: ellipsis; max-width: 128px; }
+
+.ms-tag.ms-ledger { background: rgba(37, 107, 245, .06); border-color: rgba(37, 107, 245, .22); }
+.ms-tag.ms-organize { background: rgba(124, 58, 237, .06); border-color: rgba(124, 58, 237, .22); }
+.ms-tag.ms-scrape { background: rgba(245, 158, 11, .07); border-color: rgba(245, 158, 11, .26); }
+.ms-tag.ms-dedupe { background: rgba(225, 29, 72, .06); border-color: rgba(225, 29, 72, .22); }
+
+.ms-tag.st-green { color: #0f8a7d; }
+.ms-tag.st-amber { color: #b45309; }
+.ms-tag.st-red { color: #dc2626; }
+.ms-tag.st-blue { color: #1d5fe6; }
+.ms-tag.st-purple { color: #6d28d9; }
+.ms-tag.st-gray { color: #64748b; }
+
+html.dark .ms-tag.ms-ledger { background: rgba(59, 130, 246, .10); border-color: rgba(96, 165, 250, .3); }
+html.dark .ms-tag.ms-organize { background: rgba(167, 139, 250, .10); border-color: rgba(167, 139, 250, .3); }
+html.dark .ms-tag.ms-scrape { background: rgba(245, 158, 11, .10); border-color: rgba(245, 158, 11, .3); }
+html.dark .ms-tag.ms-dedupe { background: rgba(251, 113, 133, .09); border-color: rgba(251, 113, 133, .28); }
+html.dark .ms-tag.st-green { color: #5eead4; }
+html.dark .ms-tag.st-amber { color: #fbbf24; }
+html.dark .ms-tag.st-red { color: #f87171; }
+html.dark .ms-tag.st-blue { color: #93c5fd; }
+html.dark .ms-tag.st-purple { color: #c4b5fd; }
+html.dark .ms-tag.st-gray { color: #94a3b8; }

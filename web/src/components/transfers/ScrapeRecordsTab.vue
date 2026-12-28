@@ -22,66 +22,70 @@
     </div>
 
     <el-table :data="rows" size="small" v-loading="loading" stripe style="width: 100%" class="pc-only-table" empty-text="暂无媒体刮削记录">
-      <el-table-column label="时间" width="150">
+      <el-table-column label="时间" width="148">
         <template #default="{ row }">{{ fmtTime(row.finished_at || row.updated_at || row.created_at) }}</template>
       </el-table-column>
-      <el-table-column label="影视标题" min-width="200" show-overflow-tooltip>
+      <el-table-column label="影视标题" min-width="160" show-overflow-tooltip>
         <template #default="{ row }">
-          <b>{{ row.selected_title || row.orig_name }}</b>
-          <span v-if="row.selected_year"> ({{ row.selected_year }})</span>
+          <div class="title-cell">
+            <SoftIcon name="spark" tone="amber" size="sm" />
+            <div class="tx"><span class="tx-title"><b>{{ row.selected_title || row.orig_name }}</b><span v-if="row.selected_year"> ({{ row.selected_year }})</span></span></div>
+          </div>
         </template>
       </el-table-column>
-      <el-table-column label="TMDB" width="110">
+      <el-table-column label="状态" width="132">
+        <template #default="{ row }">
+          <ModuleStatusTag module="scrape" :status="row.status" />
+        </template>
+      </el-table-column>
+      <el-table-column label="TMDB" width="92">
         <template #default="{ row }">
           <span v-if="row.selected_tmdb_id" class="mono">{{ row.selected_tmdb_id }}</span>
           <span v-else style="color: var(--text-muted)">-</span>
         </template>
       </el-table-column>
-      <el-table-column prop="orig_name" label="原文件名" min-width="180" show-overflow-tooltip />
-      <el-table-column prop="target_path" label="目标目录" min-width="200" show-overflow-tooltip />
-      <el-table-column label="本地元数据" width="105">
+      <el-table-column prop="orig_name" label="原文件名" min-width="140" show-overflow-tooltip />
+      <el-table-column prop="target_path" label="目标目录" min-width="160" show-overflow-tooltip />
+      <el-table-column label="本地元数据" width="96">
         <template #default="{ row }">
-          <el-tag v-if="row.local_meta_dir" type="success" effect="plain" size="small">已落盘</el-tag>
+          <span v-if="row.local_meta_dir" class="ui-pill is-green">已落盘</span>
           <span v-else style="color: var(--text-muted)">-</span>
         </template>
       </el-table-column>
-      <el-table-column label="状态" width="100">
-        <template #default="{ row }">
-          <el-tag :type="statusType(row.status)" size="small">{{ statusLabel(row.status) }}</el-tag>
-        </template>
-      </el-table-column>
-      <el-table-column label="原因 / 说明" min-width="170" show-overflow-tooltip>
+      <el-table-column label="原因 / 说明" min-width="140" show-overflow-tooltip>
         <template #default="{ row }">{{ reasonText(row) }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="170" fixed="right">
+      <el-table-column label="操作" width="164" align="center" fixed="right">
         <template #default="{ row }">
-          <el-button
-            v-if="row.status === 'done' && row.local_meta_dir"
-            link
-            type="primary"
-            size="small"
-            @click="openMetaModal(row)"
-          >
-            查看元数据
-          </el-button>
-          <el-button
-            v-if="row.status === 'done' || row.status === 'skipped'"
-            link
-            type="warning"
-            size="small"
-            @click="manualDialogRef?.open(row, 'rebind')"
-          >
-            纠偏改绑
-          </el-button>
-          <el-button
-            v-else-if="row.status === 'failed' || row.status === 'need_confirm' || row.status === 'staged'"
-            link
-            type="primary"
-            size="small"
-            @click="goProcessTask(row)"
-          >
-            前往处理
-          </el-button>
+          <div class="table-actions">
+            <el-button
+              v-if="row.status === 'done' && row.local_meta_dir"
+              link
+              type="primary"
+              size="small"
+              @click="openMetaModal(row)"
+            >
+              查看元数据
+            </el-button>
+            <el-button
+              v-if="row.status === 'done' || row.status === 'skipped'"
+              link
+              type="warning"
+              size="small"
+              @click="manualDialogRef?.open(row, 'rebind')"
+            >
+              纠偏改绑
+            </el-button>
+            <el-button
+              v-else-if="row.status === 'failed' || row.status === 'need_confirm' || row.status === 'staged'"
+              link
+              type="primary"
+              size="small"
+              @click="goProcessTask(row)"
+            >
+              前往处理
+            </el-button>
+          </div>
         </template>
       </el-table-column>
     </el-table>
@@ -90,12 +94,15 @@
       <el-empty v-if="!loading && !rows.length" :image-size="56" description="暂无媒体刮削记录" />
       <div v-for="row in rows" :key="row.id" class="m-card-item">
         <div class="m-card-head">
-          <div class="m-card-title">{{ row.selected_title || row.orig_name }}<span v-if="row.selected_year"> ({{ row.selected_year }})</span></div>
-          <el-tag :type="statusType(row.status)" size="small">{{ statusLabel(row.status) }}</el-tag>
+          <div class="m-card-title title-with-soft">
+            <SoftIcon name="spark" tone="amber" size="sm" />
+            <span>{{ row.selected_title || row.orig_name }}<template v-if="row.selected_year"> ({{ row.selected_year }})</template></span>
+          </div>
+          <ModuleStatusTag module="scrape" :status="row.status" />
         </div>
         <div class="m-card-meta">
           <span v-if="row.selected_tmdb_id" class="mono">TMDB {{ row.selected_tmdb_id }}</span>
-          <el-tag v-if="row.local_meta_dir" type="success" effect="plain" size="small">元数据已落盘</el-tag>
+          <span v-if="row.local_meta_dir" class="ui-pill is-green">元数据已落盘</span>
           <span>{{ fmtTime(row.finished_at || row.updated_at || row.created_at) }}</span>
         </div>
         <div class="m-card-sub">原名：{{ row.orig_name }}</div>
@@ -145,20 +152,6 @@ const search = ref('')
 const loading = ref(false)
 const manualDialogRef = ref(null)
 
-const STATUS_MAP = {
-  done: ['已完成', 'success'],
-  need_confirm: ['待确认', 'warning'],
-  staged: ['待提交执行', 'warning'],
-  replaced: ['已淘汰/替换', 'info'],
-  failed: ['失败', 'danger'],
-  skipped: ['已跳过', 'info'],
-  ignored: ['已忽略', 'info'],
-  queued: ['排队中', 'primary'],
-  running: ['执行中', 'primary'],
-}
-
-const statusLabel = (s) => (STATUS_MAP[s] ? STATUS_MAP[s][0] : s)
-const statusType = (s) => (STATUS_MAP[s] ? STATUS_MAP[s][1] : 'info')
 const reasonText = (row) => {
   if (row?.error) return row.error
   if (row?.status === 'need_confirm') return '等待人工选片确认'

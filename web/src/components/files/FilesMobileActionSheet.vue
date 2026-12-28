@@ -11,11 +11,7 @@
     <div v-if="row" class="fas-wrap">
       <div class="fas-grab" aria-hidden="true" />
       <div class="fas-head">
-        <div class="fas-icon-box" :class="row.is_dir ? 'folder-bg' : 'file-bg'">
-          <el-icon :size="20" :class="rowIconClass(row)">
-            <component :is="rowIconName(row)" />
-          </el-icon>
-        </div>
+        <FileTypeIcon :row="row" size="md" />
         <div class="fas-head-meta">
           <div class="fas-title">{{ row.name }}</div>
           <div class="fas-sub">
@@ -65,6 +61,16 @@
           <el-icon :size="18"><CopyDocument /></el-icon>
           <span>复制名称</span>
         </button>
+        <button
+          v-if="clipboard && clipboard.items && clipboard.items.length"
+          type="button"
+          class="fas-item is-paste"
+          :disabled="busy || isSearching"
+          @click="pick('paste_here')"
+        >
+          <el-icon :size="18"><Files /></el-icon>
+          <span>粘贴到此处（{{ clipboard.items.length }} 项）</span>
+        </button>
         <button type="button" class="fas-item" :disabled="busy" @click="pick('move_to')">
           <el-icon :size="18"><Rank /></el-icon>
           <span>移动到…</span>
@@ -103,13 +109,15 @@ import {
   Edit,
   FolderOpened,
   InfoFilled,
+  Files,
   Position,
   Rank,
   Scissor,
   Star,
 } from '@element-plus/icons-vue'
 import { fmtSize, fmtTime } from '../../api'
-import { formatDirStatSize, rowIconClass, rowIconName } from './fileIcons'
+import { formatDirStatSize } from './fileIcons'
+import FileTypeIcon from './FileTypeIcon.vue'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -119,6 +127,7 @@ const props = defineProps({
   dirStat: { type: Object, default: null },
   statLoading: { type: Boolean, default: false },
   bookmarked: { type: Boolean, default: false },
+  clipboard: { type: Object, default: null },
 })
 
 const emit = defineEmits(['update:modelValue', 'action'])

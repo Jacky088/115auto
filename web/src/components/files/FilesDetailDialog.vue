@@ -8,11 +8,7 @@
   >
     <template v-if="detailRow">
       <div class="detail-head">
-        <div class="detail-icon" :class="detailRow.is_dir ? 'folder-bg' : 'file-bg'">
-          <el-icon :size="22" :class="detailRow.is_dir ? '' : rowIconClass(detailRow)">
-            <component :is="rowIconName(detailRow)" />
-          </el-icon>
-        </div>
+        <FileTypeIcon :row="detailRow" size="lg" />
         <div class="detail-title">
           <div class="detail-name">{{ detailRow.name }}</div>
           <div class="detail-sub">{{ detailRow.is_dir ? '文件夹' : fileKindLabel(detailRow.name) }}</div>
@@ -98,7 +94,8 @@
 <script setup>
 import { Loading } from '@element-plus/icons-vue'
 import { fmtSize, fmtTime } from '../../api'
-import { fileKindLabel, formatDirStatSize, rowIconClass, rowIconName } from './fileIcons'
+import { fileKindLabel, formatDirStatSize } from './fileIcons'
+import FileTypeIcon from './FileTypeIcon.vue'
 
 defineProps({
   modelValue: { type: Boolean, default: false },

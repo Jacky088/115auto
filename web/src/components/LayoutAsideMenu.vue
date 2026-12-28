@@ -6,22 +6,22 @@
     </div>
     <el-menu :default-active="$route.path" router class="aside-menu" @select="$emit('select')">
       <div class="aside-group-label">概览与文件</div>
-      <el-menu-item index="/dashboard"><el-icon><Odometer /></el-icon>仪表盘</el-menu-item>
-      <el-menu-item index="/files"><el-icon><FolderOpened /></el-icon>网盘文件</el-menu-item>
+      <el-menu-item index="/dashboard"><SoftIcon name="grid" tone="blue" size="sm" />仪表盘</el-menu-item>
+      <el-menu-item index="/files"><SoftIcon name="folder" tone="amber" size="sm" />网盘文件</el-menu-item>
 
       <div class="aside-group-label">自动转存</div>
-      <el-menu-item index="/dirs"><el-icon><Collection /></el-icon>转存整理</el-menu-item>
-      <el-menu-item index="/match"><el-icon><Sort /></el-icon>匹配规则</el-menu-item>
-      <el-menu-item index="/subscriptions"><el-icon><VideoPlay /></el-icon>订阅追剧</el-menu-item>
-      <el-menu-item index="/transfers"><el-icon><List /></el-icon>记录查询</el-menu-item>
+      <el-menu-item index="/dirs"><SoftIcon name="swap" tone="blue" size="sm" />转存整理</el-menu-item>
+      <el-menu-item index="/match"><SoftIcon name="check-list" tone="purple" size="sm" />匹配规则</el-menu-item>
+      <el-menu-item index="/subscriptions"><SoftIcon name="tv" tone="pink" size="sm" />订阅追剧</el-menu-item>
+      <el-menu-item index="/transfers"><SoftIcon name="list" tone="doc" size="sm" />记录查询</el-menu-item>
 
       <div class="aside-group-label">媒体工作台</div>
-      <el-menu-item index="/media"><el-icon><MagicStick /></el-icon>媒体中心</el-menu-item>
+      <el-menu-item index="/media"><SoftIcon name="spark" tone="purple" size="sm" />媒体中心</el-menu-item>
 
       <div class="aside-group-label">系统与运维</div>
-      <el-menu-item index="/history"><el-icon><Tickets /></el-icon>系统日志</el-menu-item>
-      <el-menu-item index="/account"><el-icon><User /></el-icon>账号管理</el-menu-item>
-      <el-menu-item index="/settings"><el-icon><Setting /></el-icon>系统设置</el-menu-item>
+      <el-menu-item index="/history"><SoftIcon name="term" tone="green" size="sm" />系统日志</el-menu-item>
+      <el-menu-item index="/account"><SoftIcon name="user" tone="blue" size="sm" />账号管理</el-menu-item>
+      <el-menu-item index="/settings"><SoftIcon name="gear" tone="doc" size="sm" />系统设置</el-menu-item>
     </el-menu>
     <el-tooltip v-if="version" content="GitHub 仓库" placement="top" effect="dark">
       <a
@@ -68,6 +68,8 @@ defineEmits(['select'])
 }
 .logo-text { color: var(--saas-text-main); font-weight: 600; font-size: var(--fs-title); letter-spacing: .5px; }
 .aside-menu { flex: 1; min-height: 0; overflow-y: auto; }
+.aside-menu :deep(.el-menu-item) { gap: 10px; }
+.aside-menu :deep(.el-menu-item .soft-ic) { width: 26px; height: 26px; border-radius: 8px; }
 .aside-group-label {
   padding: 12px 20px 4px;
   font-size: 11px;

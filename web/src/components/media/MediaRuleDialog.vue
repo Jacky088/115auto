@@ -7,7 +7,7 @@
     :title="ruleDialog.mode === 'organize'
       ? (ruleDialog.id ? '编辑目录整理规则' : '新增目录整理规则')
       : (ruleDialog.id ? '编辑媒体刮削目录' : '新增媒体刮削目录')"
-    width="min(560px, calc(100vw - 36px))"
+    width="min(520px, calc(100vw - 48px))"
     align-center
   >
     <el-form :model="ruleDialog" :label-width="isMobile ? 'auto' : '110px'" :label-position="isMobile ? 'top' : 'left'">
@@ -23,13 +23,13 @@
         <el-form-item label="源扫描目录" required>
           <div class="dir-selector-wrap">
             <div v-if="ruleDialog.source_dir" class="dir-selected-box">
-              <span class="dir-icon">📁</span>
+              <SoftIcon name="folder" tone="amber" size="sm" />
               <span class="dir-path-text" :title="ruleDialog.source_dir">{{ ruleDialog.source_dir }}</span>
               <el-button size="small" type="primary" plain @click="openDirPicker('source_dir')">重新选取</el-button>
             </div>
             <div v-else class="dir-unselected-box">
               <el-button type="primary" plain @click="openDirPicker('source_dir')">
-                📁 选取网盘源目录
+                选取网盘源目录
               </el-button>
               <span class="required-warn">（必选）</span>
             </div>
@@ -39,7 +39,7 @@
         <el-form-item label="目标整理目录">
           <div class="dir-selector-wrap">
             <div v-if="ruleDialog.target_dir" class="dir-selected-box">
-              <span class="dir-icon">🎯</span>
+              <SoftIcon name="folder" tone="amber" size="sm" />
               <span class="dir-path-text" :title="ruleDialog.target_dir">{{ ruleDialog.target_dir }}</span>
               <div class="dir-btn-group">
                 <el-button size="small" type="primary" plain @click="openDirPicker('target_dir')">重新选取</el-button>
@@ -48,7 +48,7 @@
             </div>
             <div v-else class="dir-unselected-box">
               <el-button plain @click="openDirPicker('target_dir')">
-                📁 选取规范存放目录
+                选取规范存放目录
               </el-button>
               <el-tag type="info" size="small" effect="plain" class="ml8">未选目标：默认在源目录开展整理</el-tag>
             </div>
@@ -64,13 +64,13 @@
           </el-radio-group>
           <div class="tip-block" style="margin-top: 8px">
             <template v-if="ruleDialog.media_type === 'auto'">
-              ℹ️ <b>全部处理（不限类型）</b>：不区分电影与剧集统一整理；若需将电影和剧集分流到不同目录，请分别创建「仅电影」与「仅剧集 / 动漫」规则。
+              <b>全部处理（不限类型）</b>：不区分电影与剧集统一整理；若需将电影和剧集分流到不同目录，请分别创建「仅电影」与「仅剧集 / 动漫」规则。
             </template>
             <template v-else-if="ruleDialog.media_type === 'tv'">
-              ✨ <b>仅剧集 / 动漫</b>：精准互斥处理电视剧、动画番剧（有 SxxExx 或集数），扫描时遇到单部电影会自动跳过不碰，完整留给电影规则处理。
+              <b>仅剧集 / 动漫</b>：精准互斥处理电视剧、动画番剧（有 SxxExx 或集数），扫描时遇到单部电影会自动跳过不碰，完整留给电影规则处理。
             </template>
             <template v-else>
-              ✨ <b>仅电影</b>：精准互斥处理独立电影（无分集），扫描时遇到电视剧集会自动跳过不碰，完整留给剧集规则处理。
+              <b>仅电影</b>：精准互斥处理独立电影（无分集），扫描时遇到电视剧集会自动跳过不碰，完整留给剧集规则处理。
             </template>
           </div>
         </el-form-item>
@@ -81,13 +81,13 @@
         <el-form-item label="刮削媒体目录" required>
           <div class="dir-selector-wrap">
             <div v-if="ruleDialog.target_dir" class="dir-selected-box">
-              <span class="dir-icon">🎬</span>
+              <SoftIcon name="folder" tone="amber" size="sm" />
               <span class="dir-path-text" :title="ruleDialog.target_dir">{{ ruleDialog.target_dir }}</span>
               <el-button size="small" type="success" plain @click="openDirPicker('target_dir')">重新选取</el-button>
             </div>
             <div v-else class="dir-unselected-box">
               <el-button type="success" plain @click="openDirPicker('target_dir')">
-                📁 选取媒体库目录
+                选取媒体库目录
               </el-button>
               <span class="required-warn">（必选）</span>
             </div>
@@ -112,7 +112,7 @@
     </template>
   </el-dialog>
 
-    <DirPicker v-model="dirPicker.open" title="选择 115 网盘目录" @pick="onDirPicked" />
+    <DirPicker v-model="dirPicker.open" title="选择 115 网盘目录" :memory-key="`media-rule-${dirPicker.field}`" @pick="onDirPicked" />
   </div>
 </template>
 

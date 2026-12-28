@@ -104,26 +104,32 @@
   flex-wrap: wrap;
 }
 
-/* 「策略与设置」桌面端双列瀑布流自适应（与系统设置卡片风格一致，消除行高空白） */
+/* 「策略与设置」桌面端显式双列平衡布局（消除 CSS column-count 左空右堆与卡片跳列） */
 .media-page .cfg-cards-grid {
-  column-count: 2;
-  column-gap: 16px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 16px;
   margin-bottom: 16px;
 }
-.media-page .cfg-cards-grid > .section-card {
-  display: inline-block;
+.media-page .cfg-col {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+.media-page .cfg-cards-grid .section-card {
+  display: block;
   width: 100%;
   border: 1px solid var(--saas-line);
   border-radius: 12px;
   padding: 0 20px 12px;
-  margin-bottom: 16px;
+  margin-bottom: 0;
   background: var(--subcard-bg);
   overflow: hidden;
-  break-inside: avoid;
-  vertical-align: top;
   box-sizing: border-box;
 }
-.media-page .cfg-cards-grid > .section-card .section-title {
+.media-page .cfg-cards-grid .section-card .section-title {
   margin: 0 -20px 16px;
   padding: 12px 20px;
   background: var(--subcard-head-bg);
@@ -136,7 +142,7 @@
   align-items: center;
   gap: 9px;
 }
-.media-page .cfg-cards-grid > .section-card .section-title::before {
+.media-page .cfg-cards-grid .section-card .section-title::before {
   content: "";
   width: 4px;
   height: 15px;
@@ -168,6 +174,6 @@
 }
 @media (max-width: 1120px) {
   .media-page .cfg-cards-grid {
-    column-count: 1;
+    grid-template-columns: 1fr;
   }
 }

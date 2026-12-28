@@ -3,7 +3,7 @@
   <el-dialog
     v-model="undoDialog.visible"
     title="撤销分流"
-    width="min(480px, calc(100vw - 36px))"
+    width="min(520px, calc(100vw - 48px))"
     align-center
     :close-on-click-modal="!undoDialog.loading"
     :close-on-press-escape="!undoDialog.loading"
@@ -13,7 +13,7 @@
       将撤销 <b>{{ undoDialog.label }}</b>，文件会被移回分流前的源目录。
     </p>
     <div class="tip-box is-warn mb12">
-      ⚠️ 规则未停用时，下次定时分流会再次移走该文件
+      规则未停用时，下次定时分流会再次移走该文件
     </div>
     <div class="feature-switch-pill" :class="{ 'is-active': undoDialog.stopRules }">
       <div class="feature-meta">

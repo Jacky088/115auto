@@ -1,7 +1,12 @@
 @import './styles/tokens.css';
+@import './styles/soft-icons.css';
 @import './styles/element-overrides.css';
 @import './styles/element-widgets.css';
 @import './styles/element-tables.css';
 @import './styles/layout-and-dark.css';
 @import './styles/dark-theme.css';
 @import './styles/patterns.css';
+@import './styles/pill-tabs.css';
+@import './styles/tags.css';
+@import './styles/modal-dialog.css';
+@import './styles/scan-overlay.css';

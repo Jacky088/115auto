@@ -1,18 +1,15 @@
-import { ElLoading } from 'element-plus'
-
-// 扫描冻结遮罩（全局单例）：转存分流与整理刮削共用，保证一致的文案、配色与可读性。
-// 深底白字 + 白色 spinner，避免主题紫色文字压在浅色毛玻璃上不可读。
-// 遮罩期间锁定页面交互：焦点移出输入框、捕获阶段吞掉除 Esc 外的按键、禁止滚轮滚动
-// （Esc 放行，供预览任务的「按 Esc 取消扫描」使用）。
-let inst = null
+// 全屏防风控扫描冻结遮罩（全局单例）：转存分流、媒体整理、重复清理预览与历史落盘补全共用。
+// 采用 Aurora Glass 居中进度卡片，纯原生 DOM + textContent 安全赋值（无 XSS 风险、零额外 Vue 实例开销）。
+// 遮罩期间锁定页面交互：焦点移出输入框、捕获阶段拦截除 Esc（仅可取消时放行）外的按键及滚动。
+let state = null
 let guard = null
 
 export const SCAN_LOADING_TEXT = '正在扫描文件，请勿进行其他操作……（按 Esc 可取消扫描）'
 
-function installGuard() {
-  if (guard) return
+function installGuard(allowEscape) {
+  if (guard) removeGuard()
   const keys = (e) => {
-    if (e.key === 'Escape') return
+    if (allowEscape && e.key === 'Escape') return
     e.preventDefault()
     e.stopPropagation()
   }
@@ -34,27 +31,127 @@ function removeGuard() {
   guard = null
 }
 
-export function showScanLoading(text = SCAN_LOADING_TEXT) {
+function el(tag, className, text) {
+  const node = document.createElement(tag)
+  if (className) node.className = className
+  if (text != null) node.textContent = text
+  return node
+}
+
+function normalizeOpts(input) {
+  if (typeof input === 'string') {
+    const clean = input.replace(/[（(]按\s*Esc\s*可取消扫描[)）]/g, '').trim()
+    return {
+      title: '正在扫描文件',
+      desc: clean || '扫描期间请勿进行其他操作',
+      cancelable: true,
+      onCancel: null,
+    }
+  }
+  const opts = input || {}
+  return {
+    title: opts.title || '正在扫描文件',
+    desc: opts.desc || '扫描期间请勿进行其他操作',
+    cancelable: opts.cancelable !== false,
+    onCancel: typeof opts.onCancel === 'function' ? opts.onCancel : null,
+  }
+}
+
+export function showScanLoading(input = SCAN_LOADING_TEXT) {
   closeScanLoading()
+  const opts = normalizeOpts(input)
   try {
     document.activeElement?.blur?.()
   } catch {
     // 忽略：极端情况下 blur 不可用不影响遮罩
   }
-  inst = ElLoading.service({
-    lock: true,
-    text,
-    background: 'rgba(15, 18, 34, 0.72)',
-    customClass: 'scan-loading-mask',
-  })
-  installGuard()
-  return inst
+
+  const root = el('div', 'scan-overlay')
+  root.setAttribute('role', 'dialog')
+  root.setAttribute('aria-modal', 'true')
+  root.setAttribute('aria-busy', 'true')
+
+  const card = el('div', 'scan-card')
+  const spinWrap = el('div', 'scan-spinner-wrap')
+  spinWrap.appendChild(el('div', 'scan-spinner'))
+  const titleEl = el('div', 'scan-title', opts.title)
+  const descEl = el('div', 'scan-desc', opts.desc)
+
+  const metricsEl = el('div', 'scan-metrics')
+  metricsEl.style.display = 'none'
+  const mkMetric = (label) => {
+    const box = el('div', 'scan-metric')
+    const val = el('div', 'scan-metric-val', '-')
+    box.appendChild(val)
+    box.appendChild(el('div', 'scan-metric-lbl', label))
+    metricsEl.appendChild(box)
+    return val
+  }
+  const dirsVal = mkMetric('目录数')
+  const reqVal = mkMetric('请求数')
+  const elapsedVal = mkMetric('已耗时')
+
+  const actionsEl = el('div', 'scan-actions')
+  let cancelBtn = null
+  if (opts.cancelable && opts.onCancel) {
+    cancelBtn = el('button', 'scan-cancel-btn', '取消扫描')
+    cancelBtn.type = 'button'
+    cancelBtn.addEventListener('click', () => {
+      if (cancelBtn.disabled) return
+      opts.onCancel()
+    })
+    actionsEl.appendChild(cancelBtn)
+    actionsEl.appendChild(el('div', 'scan-foot-hint scan-esc-hint', '桌面端按 Esc 也可取消，完成后自动解除锁定'))
+  } else {
+    actionsEl.appendChild(el('div', 'scan-foot-hint', '扫描期间已锁定操作，完成后自动解除'))
+  }
+
+  card.appendChild(spinWrap)
+  card.appendChild(titleEl)
+  card.appendChild(descEl)
+  card.appendChild(metricsEl)
+  card.appendChild(actionsEl)
+  root.appendChild(card)
+  document.body.appendChild(root)
+
+  const update = (patch = {}) => {
+    if (!state || state.root !== root) return
+    if (patch.title != null) titleEl.textContent = String(patch.title)
+    if (patch.desc != null) descEl.textContent = String(patch.desc)
+    const hasMetrics = patch.dirs != null || patch.requests != null || patch.elapsed != null
+    if (hasMetrics) {
+      metricsEl.style.display = ''
+      if (patch.dirs != null) dirsVal.textContent = String(patch.dirs)
+      if (patch.requests != null) reqVal.textContent = String(patch.requests)
+      if (patch.elapsed != null) elapsedVal.textContent = String(patch.elapsed)
+    }
+    if (patch.cancelling != null) {
+      const flag = Boolean(patch.cancelling)
+      root.classList.toggle('is-cancelling', flag)
+      if (cancelBtn) {
+        cancelBtn.disabled = flag
+        cancelBtn.textContent = flag ? '正在取消扫描…' : '取消扫描'
+      }
+    }
+  }
+
+  const handle = {
+    update,
+    setText(text) {
+      update({ desc: text })
+    },
+    close: closeScanLoading,
+  }
+
+  state = { root, handle }
+  installGuard(opts.cancelable)
+  return handle
 }
 
 export function closeScanLoading() {
   removeGuard()
-  if (inst) {
-    inst.close()
-    inst = null
+  if (state) {
+    state.root.remove()
+    state = null
   }
 }

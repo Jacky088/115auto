@@ -4,24 +4,24 @@
 
     <div class="cfg-card-body">
       <div v-if="!cfg.media_strm_enabled" class="tip-box mb12">
-        ℹ️ 「STRM 生成」总开关当前未开启，可先在此预先配置；开启上方「STRM 生成」总开关并点击「保存设置」即可生效。
+        「STRM 生成」总开关当前未开启，可先在此预先配置；开启上方「STRM 生成」总开关并点击「保存设置」即可生效。
       </div>
 
       <!-- 待重建 STRM 常驻告警（切换模式 / 改地址 / 轮换密钥） -->
       <div v-if="cfg.strm_rebuild_needed" class="tip-box is-warn mb12 rebuild-warn-bar">
-        <span>⚠️ <strong>待重建 .strm：</strong>{{ cfg.strm_rebuild_needed.label || '播放模式或地址已变更' }}。历史 .strm 不会自动改写，可能新旧混存。</span>
+        <span><strong>待重建 .strm：</strong>{{ cfg.strm_rebuild_needed.label || '播放模式或地址已变更' }}。历史 .strm 不会自动改写，可能新旧混存。</span>
         <el-button type="warning" plain size="small" @click="goStrmTab">前往重建 →</el-button>
       </div>
 
       <!-- 部署地域总闸横幅 -->
       <div v-if="cfg.media_strm_deploy_region === 'overseas'" class="tip-box is-success mb12">
-        🛡 <strong>海外 VPS 隔离模式已开启（全局硬锁）：</strong>主 Cookie 仅用于低频浏览、整理与 TG 分享转存；302 播放与字幕下载强制走内网 OpenList，故障时严格返回 503，<strong>绝不静默回退 Cookie</strong>。
+        <strong>海外 VPS 隔离模式已开启（全局硬锁）：</strong>主 Cookie 仅用于低频浏览、整理与 TG 分享转存；302 播放与字幕下载强制走内网 OpenList，故障时严格返回 503，<strong>绝不静默回退 Cookie</strong>。
       </div>
       <div v-else-if="cfg.pan115_login_risk_flag" class="tip-box is-warn mb12">
-        ⚠️ 检测到本机曾命中 115 登录风控（{{ cfg.pan115_login_risk_flag.reason || '机房 IP 异常' }}），强烈建议切换为「海外 VPS 隔离模式」以保护主 Cookie。
+        检测到本机曾命中 115 登录风控（{{ cfg.pan115_login_risk_flag.reason || '机房 IP 异常' }}），强烈建议切换为「海外 VPS 隔离模式」以保护主 Cookie。
       </div>
       <div v-else class="tip-box mb12">
-        💡 当前为「国内直取模式」：国内 NAS / VPS 可直接走 <code>p115 Cookie</code> 302 直取，无需部署 OpenList。
+        当前为「国内直取模式」：国内 NAS / VPS 可直接走 <code>p115 Cookie</code> 302 直取，无需部署 OpenList。
       </div>
 
       <el-form-item>
@@ -75,7 +75,7 @@
           </template>
           <el-input v-model="cfg.media_strm_gateway_url" placeholder="https://autosave.example.com" clearable />
           <div v-if="isGwLoopback && !cfg.media_strm_gateway_allow_loopback" class="tip-box is-warn mt6">
-            ⚠️ 检测到本机回环地址，手机/电视播放器 302 跳转后将无法连接；若仅同机 Docker 内网 Emby 使用，请开启下方显式允许开关。
+            检测到本机回环地址，手机/电视播放器 302 跳转后将无法连接；若仅同机 Docker 内网 Emby 使用，请开启下方显式允许开关。
           </div>
           <div v-if="savedSnapshot.gatewayUrl" class="saved-echo mt6">
             <el-tag type="success" effect="plain" size="small">✓ 已保存网关地址：{{ savedSnapshot.gatewayUrl }}</el-tag>
@@ -112,7 +112,7 @@
             />
           </el-select>
           <div v-if="cfg.media_strm_link_channel === 'openlist'" class="tip-box is-warn mt6">
-            ℹ️ OpenList 内网代取通道仍依赖本地索引记录的网盘路径（在 115 App 外部手动改名后需重建索引）；且部分带 <code>f=1</code> 的直链若播放器 UA 与 OpenList 请求 UA 不一致可能返回 403，请真机实测确认。
+            OpenList 内网代取通道仍依赖本地索引记录的网盘路径（在 115 App 外部手动改名后需重建索引）；且部分带 <code>f=1</code> 的直链若播放器 UA 与 OpenList 请求 UA 不一致可能返回 403，请真机实测确认。
           </div>
         </el-form-item>
 
@@ -153,7 +153,7 @@
           </template>
           <el-input v-model="cfg.media_strm_openlist_url" placeholder="https://ol.example.com" clearable />
           <div v-if="isLoopbackUrl" class="tip-box is-warn mt6">
-            ⚠️ 检测到本机回环地址，手机/电视上的播放器 302 跳转后将无法连接，请改为公网或局域网 IP/域名。
+            检测到本机回环地址，手机/电视上的播放器 302 跳转后将无法连接，请改为公网或局域网 IP/域名。
           </div>
         </el-form-item>
 
@@ -187,7 +187,7 @@
       <el-form-item label="链路自检">
         <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
           <el-button type="primary" plain size="small" :loading="checking" @click="runCheck">
-            🔍 一键链路自检
+            一键链路自检
           </el-button>
           <el-button plain size="small" :loading="loadingStats" @click="loadStats">刷新计数</el-button>
           <el-button link type="primary" size="small" @click="switchTab?.('strm')">
@@ -196,7 +196,7 @@
         </div>
         <div v-if="checkResult" class="tip-box mt8" style="width: 100%">
           <div v-for="s in checkResult.steps" :key="s.key" class="strm-check-row">
-            <span>{{ s.skipped ? '⏭️' : (s.ok ? '✅' : '❌') }}</span>
+            <span>{{ s.skipped ? '跳过' : (s.ok ? '通过' : '失败') }}</span>
             <b>{{ s.title }}：</b>
             <span>{{ s.detail }}</span>
           </div>

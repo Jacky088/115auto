@@ -211,28 +211,21 @@ html.dark .settings-page .tip-box--warn {
   }
 }
 
-/* 标签页导航与自适应手势滑动 */
+/* 标签页导航：统一全站胶囊分段皮肤，仅保留设置页字号微调 */
 .settings-page .settings-tabs .el-tabs__header {
-  margin-bottom: 20px;
-  border-bottom: 1px solid var(--saas-line);
+  margin-bottom: 14px;
+  border-bottom: none;
 }
 
 .settings-page .settings-tabs .el-tabs__item {
-  font-size: 14px;
-  font-weight: 500;
-  padding: 0 16px;
-  transition: color 0.2s cubic-bezier(0.4, 0, 0.2, 1), font-weight 0.2s ease;
-}
-
-.settings-page .settings-tabs .el-tabs__item.is-active {
-  font-weight: 700;
-  color: var(--el-color-primary);
+  font-size: 12.5px;
+  padding: 0 12px;
 }
 
 @media (max-width: 768px) {
   .settings-page .settings-tabs .el-tabs__item {
     padding: 0 10px;
-    font-size: 13px;
+    font-size: 12px;
   }
 }
 
@@ -242,37 +235,46 @@ html.dark .settings-page .tip-box--warn {
   margin-bottom: 16px;
 }
 
-/* 各 Tab 内卡片瀑布流：双列纵向紧凑排布，短卡自动上提填补空白；窄屏单列 */
+/* 各 Tab 内卡片布局：显式双列平衡网格（避免 CSS columns 左空右堆与单卡半宽留白）；窄屏单列 */
 .settings-page .transfer-settings-group,
 .settings-page .notify-settings-group,
 .settings-page .schedule-settings-group,
-.settings-page .wash-settings-group,
-.settings-page .backup-settings-group,
-.settings-page .api-settings-group {
-  columns: 2;
-  column-gap: 16px;
+.settings-page .backup-settings-group {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 16px;
 }
 
-.settings-page .transfer-settings-group > .section-card,
-.settings-page .notify-settings-group > .section-card,
-.settings-page .schedule-settings-group > .section-card,
-.settings-page .wash-settings-group > .section-card,
-.settings-page .backup-settings-group > .section-card,
-.settings-page .api-settings-group > .section-card {
-  break-inside: avoid;
-  -webkit-column-break-inside: avoid;
-  page-break-inside: avoid;
-  margin-bottom: 16px;
+.settings-page .wash-settings-group,
+.settings-page .api-settings-group {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 16px;
+}
+
+.settings-page .settings-col {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.settings-page .transfer-settings-group .section-card,
+.settings-page .notify-settings-group .section-card,
+.settings-page .schedule-settings-group .section-card,
+.settings-page .wash-settings-group .section-card,
+.settings-page .backup-settings-group .section-card,
+.settings-page .api-settings-group .section-card {
+  margin-bottom: 0;
 }
 
 @media (max-width: 960px) {
   .settings-page .transfer-settings-group,
   .settings-page .notify-settings-group,
   .settings-page .schedule-settings-group,
-  .settings-page .wash-settings-group,
-  .settings-page .backup-settings-group,
-  .settings-page .api-settings-group {
-    columns: 1;
+  .settings-page .backup-settings-group {
+    grid-template-columns: 1fr;
   }
 }
 
@@ -330,6 +332,11 @@ html.dark .settings-page .tip-box--warn {
 .settings-search-popper .search-tab-tag {
   flex-shrink: 0;
   font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.settings-search-popper .search-tab-tag.is-route {
+  color: var(--text-warn, #b45309);
 }
 
 /* 搜索直达微光高亮动画 */
@@ -394,6 +401,12 @@ html.dark .settings-page .tip-box--warn {
   white-space: normal;
   word-break: break-word;
   line-height: 1.5;
+}
+@media (max-width: 768px) {
+  .settings-page .switch-row,
+  .settings-page .backup-channel-switches .switch-row {
+    min-height: 34px;
+  }
 }
 
 /* 洗版归档目录 */

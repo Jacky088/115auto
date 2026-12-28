@@ -19,36 +19,35 @@
     </div>
 
     <el-table :data="rows" size="small" v-loading="loading" stripe style="width: 100%" class="pc-only-table" empty-text="暂无目录整理记录">
-      <el-table-column label="时间" width="150">
+      <el-table-column label="时间" width="148">
         <template #default="{ row }">{{ fmtTime(row.created_at) }}</template>
       </el-table-column>
-      <el-table-column prop="orig_name" label="原文件名" min-width="190" show-overflow-tooltip />
-      <el-table-column prop="orig_path" label="源位置" min-width="170" show-overflow-tooltip />
-      <el-table-column prop="dest_path" label="目标目录" min-width="200" show-overflow-tooltip />
-      <el-table-column prop="dest_name" label="目标文件名" min-width="190" show-overflow-tooltip />
-      <el-table-column label="状态" width="95">
+      <el-table-column prop="orig_name" label="原文件名" min-width="160" show-overflow-tooltip />
+      <el-table-column label="状态" width="124">
         <template #default="{ row }">
-          <el-tag v-if="row.undone" type="info" size="small">已撤销</el-tag>
-          <el-tag v-else-if="row.status === 'skipped'" type="warning" size="small">未整理</el-tag>
-          <el-tag v-else-if="row.status === 'failed'" type="danger" size="small">失败</el-tag>
-          <el-tag v-else type="success" size="small">已整理</el-tag>
+          <ModuleStatusTag module="organize" :status="row.undone ? 'undone' : (row.status || 'done')" />
         </template>
       </el-table-column>
-      <el-table-column label="原因 / 说明" min-width="170" show-overflow-tooltip>
+      <el-table-column prop="orig_path" label="源位置" min-width="120" show-overflow-tooltip />
+      <el-table-column prop="dest_path" label="目标目录" min-width="150" show-overflow-tooltip />
+      <el-table-column prop="dest_name" label="目标文件名" min-width="150" show-overflow-tooltip />
+      <el-table-column label="原因 / 说明" min-width="140" show-overflow-tooltip>
         <template #default="{ row }">{{ row.note || row.undo_note || '—' }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="90" fixed="right">
+      <el-table-column label="操作" width="84" align="center" fixed="right">
         <template #default="{ row }">
-          <el-button
-            v-if="!row.undone && (!row.status || row.status === 'done')"
-            link
-            type="danger"
-            size="small"
-            :loading="undoingId === row.id"
-            :disabled="undoingId > 0 && undoingId !== row.id"
-            @click="undoOne(row)"
-          >撤销</el-button>
-          <el-button v-else-if="row.status === 'failed'" link type="primary" size="small" @click="$router.push('/media?tab=organize')">前往重扫</el-button>
+          <div class="table-actions">
+            <el-button
+              v-if="!row.undone && (!row.status || row.status === 'done')"
+              link
+              type="danger"
+              size="small"
+              :loading="undoingId === row.id"
+              :disabled="undoingId > 0 && undoingId !== row.id"
+              @click="undoOne(row)"
+            >撤销</el-button>
+            <el-button v-else-if="row.status === 'failed'" link type="primary" size="small" @click="$router.push('/media?tab=organize')">前往重扫</el-button>
+          </div>
         </template>
       </el-table-column>
     </el-table>
@@ -57,11 +56,11 @@
       <el-empty v-if="!loading && !rows.length" :image-size="56" description="暂无目录整理记录" />
       <div v-for="row in rows" :key="row.id" class="m-card-item">
         <div class="m-card-head">
-          <div class="m-card-title">{{ row.dest_name || row.orig_name }}</div>
-          <el-tag v-if="row.undone" type="info" size="small">已撤销</el-tag>
-          <el-tag v-else-if="row.status === 'skipped'" type="warning" size="small">未整理</el-tag>
-          <el-tag v-else-if="row.status === 'failed'" type="danger" size="small">失败</el-tag>
-          <el-tag v-else type="success" size="small">已整理</el-tag>
+          <div class="m-card-title title-with-soft">
+            <SoftIcon name="folder" tone="purple" size="sm" />
+            <span>{{ row.dest_name || row.orig_name }}</span>
+          </div>
+          <ModuleStatusTag module="organize" :status="row.undone ? 'undone' : (row.status || 'done')" />
         </div>
         <div class="m-card-meta"><span>{{ fmtTime(row.created_at) }}</span></div>
         <div class="m-card-sub">源：{{ row.orig_path }}/{{ row.orig_name }}</div>

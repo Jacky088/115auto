@@ -52,7 +52,7 @@
     </div>
 
     <!-- Userbot 登录对话框 -->
-    <el-dialog v-model="loginVisible" title="Userbot 登录" :width="'min(480px, calc(100vw - 36px))'" align-center destroy-on-close @close="onDialogClose">
+    <el-dialog v-model="loginVisible" title="Userbot 登录" :width="'min(520px, calc(100vw - 48px))'" align-center destroy-on-close @close="onDialogClose">
       <UserbotLogin ref="ubLoginRef" compact @update="onUbUpdate" @logged-in="onUbLoggedIn" />
     </el-dialog>
   </el-card>

@@ -42,13 +42,13 @@
           <el-button v-if="f.wash_archive_dir" text @click="clearArchiveDir">清空</el-button>
         </div>
         <div v-if="f.wash_enabled && !f.wash_archive_dir" class="tip-box is-warn" style="width: 100%; margin-top: 6px">
-          ⚠️ 已开启「洗版升级」，请先选择上方「旧版归档目录」，否则无法保存。
+          已开启「洗版升级」，请先选择上方「旧版归档目录」，否则无法保存。
         </div>
         <div class="tip-box mt8" style="width: 100%">开启洗版升级（或媒体中心「高画质替换」）必须先在此选择该目录，两处共用同一目录；升级/替换时旧版只会被移入此处，不会删除。</div>
       </el-form-item>
     </div>
 
-    <DirPicker v-model="washPickerOpen" title="选择洗版旧版归档目录" @pick="onWashArchivePicked" />
+    <DirPicker v-model="washPickerOpen" title="选择洗版旧版归档目录" memory-key="wash-archive" @pick="onWashArchivePicked" />
   </div>
 </template>
 

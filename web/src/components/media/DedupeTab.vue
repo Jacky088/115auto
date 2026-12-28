@@ -6,7 +6,7 @@
   <div class="pipe-node">
     <div class="pipe-box">
       <div class="pipe-head has-body">
-        <div class="pipe-title">清理规则（按 SHA1 查重）</div>
+        <div class="pipe-title"><SoftIcon name="layers" tone="purple" size="sm" />清理规则（按 SHA1 查重）</div>
         <div class="step-ops">
           <el-button type="warning" size="small" @click="ruleDialogRef?.open()">+ 添加清理规则</el-button>
         </div>
@@ -31,11 +31,13 @@
             <el-switch :model-value="!!row.enabled" size="small" @change="(v) => toggleDedupeRule(row, v)" />
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="155" align="center">
+        <el-table-column label="操作" width="164" align="center">
           <template #default="{ row }">
-            <el-button link type="primary" size="small" :disabled="!row.enabled || !dedupeEnabled || !status.running || isBusy || dedupePreviewing" @click="previewDedupeRule(row)">扫描预览</el-button>
-            <el-button link type="primary" size="small" @click="ruleDialogRef?.open(row)">编辑</el-button>
-            <el-button link type="danger" size="small" @click="delDedupeRule(row.id)">删除</el-button>
+            <div class="table-actions">
+              <el-button link type="primary" size="small" :disabled="!row.enabled || !dedupeEnabled || !status.running || isBusy || dedupePreviewing" @click="previewDedupeRule(row)">扫描预览</el-button>
+              <el-button link type="primary" size="small" @click="ruleDialogRef?.open(row)">编辑</el-button>
+              <el-button link type="danger" size="small" @click="delDedupeRule(row.id)">删除</el-button>
+            </div>
           </template>
         </el-table-column>
       </el-table>
@@ -70,7 +72,7 @@
   <div class="pipe-node">
     <div class="pipe-box">
       <div class="pipe-head">
-        <div class="pipe-title">执行控制</div>
+        <div class="pipe-title"><SoftIcon name="play" tone="blue" size="sm" />执行控制</div>
         <div class="step-actions">
           <span class="step-meta">
             启用规则 {{ activeDedupeRules.length }} 条 · 上次清理：{{ status.last_run.dedupe ? fmtTime(status.last_run.dedupe) : '尚未执行' }}
@@ -84,7 +86,7 @@
                 :loading="dedupePreviewing"
                 @click="openDedupePreview()"
               >
-                🔍 扫描并预览重复文件
+                扫描并预览重复文件
               </el-button>
             </span>
           </el-tooltip>
@@ -92,7 +94,7 @@
       </div>
 
       <div v-if="!dedupeEnabled" class="tip-box is-warn mt12" style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap">
-        <span>⚠️ 「重复清理」功能总开关已关闭，扫描预览与移入回收站均已停用（既有清理规则已保留）。</span>
+        <span>「重复清理」功能总开关已关闭，扫描预览与移入回收站均已停用（既有清理规则已保留）。</span>
         <el-button type="primary" plain size="small" @click="switchTab('settings')">前往开启 →</el-button>
       </div>
       <div v-if="status.gate.active_mode === 'dedupe'" class="running-banner">
@@ -120,9 +122,9 @@
   <div class="pipe-node">
     <div class="pipe-box pipe-ledger">
       <div class="pipe-head has-body">
-        <div class="pipe-title">最近一轮清理战报</div>
+        <div class="pipe-title"><SoftIcon name="clock" tone="green" size="sm" />最近一轮清理战报</div>
         <div class="step-ops">
-          <el-button size="small" plain :loading="reportLoading" @click="loadDedupeRecords">🔄 刷新</el-button>
+          <el-button size="small" plain :loading="reportLoading" @click="loadDedupeRecords">刷新</el-button>
           <el-button link type="primary" size="small" @click="$router.push('/transfers?tab=dedupe')">
             查看详细清理记录 →
           </el-button>

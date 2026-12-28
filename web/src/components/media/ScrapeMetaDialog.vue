@@ -3,7 +3,7 @@
     :model-value="modelValue"
     class="media-dialog"
     title="本地元数据与 STRM 详情（仅保存在本机，不上传 115）"
-    width="min(760px, calc(100vw - 36px))"
+    width="min(720px, calc(100vw - 48px))"
     align-center
     @update:model-value="$emit('update:modelValue', $event)"
   >

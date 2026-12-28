@@ -1,5 +1,11 @@
 <template>
   <div class="account-page" v-loading="pageLoading">
+    <PageHeader
+      title="账号管理"
+      icon="user"
+      tone="blue"
+      desc="管理 115 账户、Cookie 登录状态与 Telegram 监控频道"
+    />
     <div v-if="loadError" class="tip-box is-warn" style="margin-bottom: 12px; display: flex; align-items: center; justify-content: space-between; gap: 10px">
       <span>部分状态加载失败：{{ loadError }}</span>
       <el-button size="small" type="danger" plain @click="load">重试</el-button>
@@ -23,7 +29,7 @@
       <template #header>
         <div class="toolbar" style="margin-bottom: 0">
           <div style="display: flex; align-items: center; gap: 8px">
-            <b>Telegram 监控频道</b>
+            <span class="title-with-soft"><SoftIcon name="tv" tone="blue" size="sm" /><b>Telegram 监控频道</b></span>
             <el-tag size="small" class="count-tag">共 {{ channels.length }} 个频道</el-tag>
           </div>
           <el-button type="primary" @click="addVisible = true">
@@ -37,7 +43,12 @@
           <el-empty :image-size="60" description="还没有监控频道，点击右上角「添加频道」开始添加" />
         </template>
         <el-table-column prop="name" label="频道" min-width="160">
-          <template #default="{ row }"><span class="mono">@{{ row.name }}</span></template>
+          <template #default="{ row }">
+            <div class="title-cell">
+              <SoftIcon name="tv" tone="pink" size="sm" />
+              <span class="mono">@{{ row.name }}</span>
+            </div>
+          </template>
         </el-table-column>
         <el-table-column prop="type" label="接入方式" width="200">
           <template #default="{ row }">
@@ -100,12 +111,12 @@
             </el-tooltip>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="220" fixed="right">
+        <el-table-column label="操作" width="188" align="center" fixed="right">
           <template #default="{ row }">
             <div class="table-actions">
-              <el-button type="primary" text @click="preview(row)">预览</el-button>
-              <el-button type="warning" text :disabled="isChBusy(row.id)" @click="reset(row)">重置进度</el-button>
-              <el-button type="danger" text :disabled="isChBusy(row.id)" @click="del(row)">删除</el-button>
+              <el-button type="primary" text size="small" @click="preview(row)">预览</el-button>
+              <el-button type="warning" text size="small" :disabled="isChBusy(row.id)" @click="reset(row)">重置进度</el-button>
+              <el-button type="danger" text size="small" :disabled="isChBusy(row.id)" @click="del(row)">删除</el-button>
             </div>
           </template>
         </el-table-column>
@@ -115,7 +126,7 @@
         <el-empty v-if="!channels.length" :image-size="60" description="还没有监控频道，点击右上角「添加频道」开始添加" />
         <div v-for="row in channels" :key="row.id" class="m-card-item ch-m-card">
           <div class="m-card-head ch-m-head">
-            <span class="mono ch-m-name">@{{ row.name }}</span>
+            <span class="mono ch-m-name title-with-soft"><SoftIcon name="tv" tone="pink" size="sm" />@{{ row.name }}</span>
             <span :class="row.fail_count > 0 ? 'health-bad' : 'health-ok'">
               {{ row.fail_count > 0 ? `连续失败 ${row.fail_count} 轮` : '抓取正常' }}
             </span>
@@ -155,7 +166,7 @@
     </el-card>
 
     <!-- 添加频道对话框 -->
-    <el-dialog v-model="addVisible" title="添加监控频道" :width="'min(460px, calc(100vw - 36px))'" align-center
+    <el-dialog v-model="addVisible" title="添加监控频道" :width="'min(420px, calc(100vw - 48px))'" align-center
                @close="addForm.name = ''; addForm.type = 'polling'; addForm.subOnly = null">
       <el-form label-width="96px">
         <el-form-item label="频道">
@@ -177,7 +188,7 @@
               全盘转存：转存该频道全部资源；仅订阅：仅转存命中订阅关键词的内容。
             </div>
             <div v-if="addForm.subOnly === null" class="tip-box is-warn" style="margin-top: 6px">
-              ⚠️ 请先选择订阅模式
+              请先选择订阅模式
             </div>
           </div>
         </el-form-item>

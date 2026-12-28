@@ -291,6 +291,53 @@ def test_pick_dest_entry_and_backfill():
         _clean()
 
 
+def test_dest_match_episode_disambiguation():
+    """同剧多集：标题带集号/SxxEyy 时必须排除其他集，避免并列放弃或误配。"""
+    entries = [
+        {"id": "125", "name": "新聊斋.S01E25.第25集.2160p.WEB-DL.H265.DDP5.1.mkv"},
+        {"id": "126", "name": "新聊斋.S01E26.第26集.2160p.WEB-DL.H265.DDP5.1.mkv"},
+    ]
+    p26 = dest_match.pick_dest_entry(entries, ["新聊斋 (2026) S01E26"])
+    assert p26 and p26["id"] == "126"
+    p25 = dest_match.pick_dest_entry(entries, ["新聊斋 (2026) S01E25"])
+    assert p25 and p25["id"] == "125"
+    # 中文第x集 与 SxxEyy 互认
+    p26_cn = dest_match.pick_dest_entry(entries, ["新聊斋 第26集"])
+    assert p26_cn and p26_cn["id"] == "126"
+    # 集号冲突直接否决
+    assert dest_match.best_score(entries[0]["name"], ["新聊斋 (2026) S01E26"]) == 0
+    # 季号冲突否决
+    assert dest_match.best_score("新聊斋.S01E01.第1集.1080p.mkv", ["新聊斋 (2026) S02E01"]) == 0
+
+
+def test_backfill_dest_ids_disambiguates_same_drama_episodes():
+    """多条同剧未补全记录同时存在于目标目录时，按集号精确回填到各自条目。"""
+    _clean()
+    try:
+        now = time.time()
+        for code, title in (("ambep25", "新聊斋 (2026) S01E25"), ("ambep26", "新聊斋 (2026) S01E26")):
+            db.execute(
+                "INSERT INTO transfers(account_id,kind,share_code,title,category,target_dir,status,created_at)"
+                " VALUES(1,'share',?,?,'电视剧','/最近接收','success',?)",
+                (code, title, now),
+            )
+        entries = [
+            {"id": "125", "name": "新聊斋.S01E25.第25集.2160p.WEB-DL.H265.DDP5.1.mkv", "is_dir": False},
+            {"id": "126", "name": "新聊斋.S01E26.第26集.2160p.WEB-DL.H265.DDP5.1.mkv", "is_dir": False},
+        ]
+        with patch.object(pan, "resolve_dir_cid", return_value=100), \
+             patch.object(pan, "list_entries", return_value=entries), \
+             patch.object(dest_backfill.time, "sleep", lambda *_: None):
+            stats = dest_backfill.backfill_dest_ids(AID, limit=2)
+        assert stats["scanned"] == 2 and stats["updated"] == 2 and stats["unmatched"] == 0
+        r25 = db.query("SELECT dest_ids FROM transfers WHERE share_code='ambep25'", one=True)
+        r26 = db.query("SELECT dest_ids FROM transfers WHERE share_code='ambep26'", one=True)
+        assert json.loads(r25["dest_ids"]) == ["125"]
+        assert json.loads(r26["dest_ids"]) == ["126"]
+    finally:
+        _clean()
+
+
 def test_offline_check_fallback_resolves_file_id_and_dest_cid():
     _clean()
     try:

@@ -1,5 +1,6 @@
 <template>
   <div class="backup-settings-group">
+    <div class="settings-col">
     <!-- 定时自动备份 -->
     <div class="section-card">
       <div class="section-title">定时自动备份</div>
@@ -94,7 +95,7 @@
           请先开启上方「自动备份」总开关以激活所选途径的定时备份任务
         </div>
         <div v-else-if="selectedChannels.length === 0" class="tip-box is-warn" style="width: 100%">
-          ⚠️ 当前尚未勾选任何备份途径，定时备份任务触发时将不会分发到任何目标。请至少勾选一种备份途径并保存设置。
+          当前尚未勾选任何备份途径，定时备份任务触发时将不会分发到任何目标。请至少勾选一种备份途径并保存设置。
         </div>
         <div v-else class="channel-status-list">
           <!-- TG Bot 状态与恢复说明 -->
@@ -108,7 +109,7 @@
               <b>恢复方式：</b>在 Telegram 私聊中把备份文件发送/转发给 Bot，并回复 <code>/restore confirm</code> 即可一键恢复业务数据。
             </div>
             <div v-if="!hasTgBot" class="tip warn-text" style="margin-top: 4px">
-              ⚠️ 检测到尚未配置 Telegram Bot，请前往「消息通知」设置 Bot Token 与 Chat ID，否则定时备份无法推送。
+              检测到尚未配置 Telegram Bot，请前往「消息通知」设置 Bot Token 与 Chat ID，否则定时备份无法推送。
             </div>
           </div>
 
@@ -224,6 +225,9 @@
       </el-form-item>
     </div>
 
+    </div>
+
+    <div class="settings-col">
     <!-- 整机迁移包（ZIP · 跨机完整迁移） -->
     <MigrationBundleCard
       ref="bundleCardRef"
@@ -247,6 +251,7 @@
       @backup-done="bundleCardRef?.loadBundleEstimate()"
       @clear-dirty="emit('clear-dirty')"
     />
+    </div>
 
     <!-- 本地备份历史与恢复弹窗 -->
     <LocalBackupRestoreDialog v-model="localRestoreVisible" @clear-dirty="emit('clear-dirty')" />

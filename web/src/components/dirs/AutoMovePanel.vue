@@ -5,7 +5,7 @@
     <template #header>
       <div class="organize-header-toolbar">
         <div class="header-left">
-          <span class="organize-main-title">定时自动归档分流</span>
+          <span class="organize-main-title title-with-soft"><SoftIcon name="swap" tone="blue" size="sm" />定时自动归档分流</span>
           <el-switch
             v-model="moveSettings.auto_move_enabled"
             class="organize-master-switch"
@@ -43,11 +43,11 @@
     </div>
 
     <div v-if="!systemRunning" class="tip-box is-warn" style="margin-bottom: 12px">
-      ⚠️ 系统未运行，自动归档仅保留开关与规则配置、暂停定时触发，请先点击顶栏「开始运行」。
+      系统未运行，自动归档仅保留开关与规则配置、暂停定时触发，请先点击顶栏「开始运行」。
     </div>
 
     <div v-if="isMediaMutexActive" class="tip-box is-warn" style="margin-bottom: 12px">
-      ⚠️ 互斥任务执行中：当前正在执行「{{ ({ organize: '目录整理', scrape: '媒体刮削', strm: 'STRM 生成', dedupe: '重复清理' }[activeMode] || '独占任务') }}」，当前任务结束后自动解除。
+      互斥任务执行中：当前正在执行「{{ ({ organize: '目录整理', scrape: '媒体刮削', strm: 'STRM 生成', dedupe: '重复清理' }[activeMode] || '独占任务') }}」，当前任务结束后自动解除。
     </div>
 
     <!-- 规则说明与风控隔离保护 -->
@@ -56,7 +56,7 @@
     </div>
 
     <div v-if="mixedSources.length" class="tip-box is-warn" style="margin-bottom: 12px; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap">
-      <span>⚠️ 源目录 <strong>{{ mixedSources.join('、') }}</strong> 下同时存在「限定分类」与「未限定分类」的启用规则；未限定分类的规则会自动避开已被限定分类规则认领的分类，建议给同源目录所有规则都设置分类，避免同名剧被总库规则误认领。</span>
+      <span>源目录 <strong>{{ mixedSources.join('、') }}</strong> 下同时存在「限定分类」与「未限定分类」的启用规则；未限定分类的规则会自动避开已被限定分类规则认领的分类，建议给同源目录所有规则都设置分类，避免同名剧被总库规则误认领。</span>
       <el-button size="small" type="warning" plain @click="openBatchCat">批量补全分类</el-button>
     </div>
 
@@ -120,7 +120,7 @@
   </el-card>
 
   <!-- 目录选择器（供表格行路径修改使用） -->
-  <DirPicker v-model="pickerVisible" :title="pickerTitle" @pick="onPickDir" @closed="pickerRow = null" />
+  <DirPicker v-model="pickerVisible" :title="pickerTitle" :memory-key="`auto-move-${pickerKind}`" @pick="onPickDir" @closed="pickerRow = null" />
 
   <!-- 添加归档规则弹窗子组件 -->
   <AutoMoveRuleDialog
@@ -133,7 +133,7 @@
 
   <AutoMovePreviewDialog ref="previewDlgRef" @started="onPreviewStarted" />
 
-  <el-dialog v-model="batchCatVisible" title="批量补全归档规则分类" width="min(460px, calc(100vw - 36px))" align-center destroy-on-close>
+  <el-dialog v-model="batchCatVisible" title="批量补全归档规则分类" width="min(520px, calc(100vw - 48px))" align-center destroy-on-close>
     <el-form label-width="90px" size="small">
       <el-form-item label="源目录">
         <el-select v-model="batchCatForm.source_dir" style="width: 100%" placeholder="选择源目录">

@@ -3,7 +3,7 @@
     v-model="preview.visible"
     class="media-dialog"
     title="重复文件预览 — 确认后移入 115 回收站"
-    width="min(980px, calc(100vw - 36px))"
+    width="min(860px, calc(100vw - 48px))"
     align-center
   >
     <el-alert
@@ -19,9 +19,9 @@
       <el-tag type="danger" size="small">将释放 {{ fmtSizeMb(selectedFreeableBytes) || '0 MB' }}</el-tag>
       <el-tag size="small">已勾选删除 {{ deleteCount }} 个</el-tag>
       <el-tag type="info" size="small">已扫描 {{ preview.stats.scanned || 0 }} 个文件</el-tag>
-      <span class="step-meta">
-        SHA1 为空跳过 {{ preview.stats.no_sha1 || 0 }} · 小于阈值跳过 {{ preview.stats.small_skipped || 0 }}
-      </span>
+    </div>
+    <div class="tip-box mb12">
+      已跳过：SHA1 为空 {{ preview.stats.no_sha1 || 0 }} · 小于阈值 {{ preview.stats.small_skipped || 0 }}
     </div>
 
     <div class="mb12" style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center">
@@ -89,7 +89,7 @@
         :disabled="!deleteCount"
         @click="onConfirm"
       >
-        🗑 确认执行（移入回收站 {{ deleteCount }} 个文件）
+        确认执行（移入回收站 {{ deleteCount }} 个文件）
       </el-button>
     </template>
   </el-dialog>

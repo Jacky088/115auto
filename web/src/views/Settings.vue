@@ -1,5 +1,11 @@
 <template>
   <div class="settings-page">
+    <PageHeader
+      title="系统设置"
+      icon="gear"
+      tone="doc"
+      :desc="saveHint"
+    />
     <el-card v-if="loadError" shadow="never" class="page-card">
       <el-result icon="warning" title="设置加载失败" :sub-title="loadError">
         <template #extra>
@@ -12,13 +18,9 @@
       <template #header>
         <div class="settings-toolbar">
           <div class="toolbar-left">
-            <span class="settings-title">系统设置</span>
             <el-tag v-if="dirty" type="danger" effect="plain" size="small">● 有未保存的更改</el-tag>
             <el-button v-if="dirty" type="primary" size="small" :loading="saving" :disabled="saving || canceling" @click="save">保存设置</el-button>
             <el-button size="small" class="doctor-btn" :loading="doctorLoading" @click="onDoctorClick">系统自检</el-button>
-            <span class="tip pc-only-tip" style="margin-left: 4px">
-              {{ saveHint }}
-            </span>
           </div>
 
           <div class="toolbar-right">
@@ -44,14 +46,9 @@
                     </span>
                     <span v-if="scope.item.desc" class="search-desc">{{ scope.item.desc }}</span>
                   </div>
-                  <el-tag
-                    size="small"
-                    :type="scope.item.route ? 'warning' : 'info'"
-                    effect="plain"
-                    class="search-tab-tag"
-                  >
+                  <span class="search-tab-tag" :class="{ 'is-route': scope.item.route }">
                     {{ scope.item.route ? `${scope.item.pageLabel || '跳转'} →` : tabLabel(scope.item.tab) }}
-                  </el-tag>
+                  </span>
                 </div>
               </template>
             </el-autocomplete>
@@ -133,7 +130,7 @@
     <SaveDock :visible="loaded && dirty" :loading="saving" :canceling="canceling" @save="save" @cancel="cancelChanges" />
 
     <!-- 系统自检弹窗 -->
-    <el-dialog v-model="doctorOpen" title="系统自检" width="min(760px, calc(100vw - 36px))" align-center>
+    <el-dialog v-model="doctorOpen" title="系统自检" width="min(720px, calc(100vw - 48px))" align-center>
       <div v-if="doctor" class="toolbar" style="margin-bottom: 10px">
         <el-tag :type="doctorTagType(doctor.overall)" effect="dark">
           {{ doctorTagText(doctor.overall) }}

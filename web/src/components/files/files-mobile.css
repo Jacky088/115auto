@@ -1,23 +1,38 @@
-/* 文件管理移动端卡片列表与底部操作面板样式 */
+/* 文件管理移动端扁平分组列表与底部操作面板样式 */
 .files-page .files-m-list {
-  gap: 8px;
+  gap: 0;
+  margin: 0 -10px;
 }
-.files-page .fm-card {
+.files-page .fm-section-label {
+  padding: 12px 14px 6px;
+  font-size: var(--fs-caption);
+  font-weight: 500;
+  color: var(--text-muted);
+  border-top: 1px solid var(--saas-line);
+  margin-top: 2px;
+}
+.files-page .fm-row {
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 8px 6px 8px 4px;
-  border: 1px solid var(--glass-border);
-  border-radius: var(--r-md);
-  background: var(--subcard-bg);
-  transition: border-color 0.15s ease, background-color 0.15s ease;
+  gap: 2px;
+  padding: 0 4px 0 0;
+  background: transparent;
+  transition: background-color 0.14s ease;
+  -webkit-touch-callout: none;
+  user-select: none;
 }
-.files-page .fm-card.is-selected {
-  border-color: var(--el-color-primary);
-  background: var(--el-color-primary-light-9, rgba(37, 107, 245, 0.08));
+.files-page .fm-row.is-selected {
+  background: rgba(37, 107, 245, 0.08);
 }
-html.dark .files-page .fm-card.is-selected {
-  background: rgba(37, 107, 245, 0.16);
+html.dark .files-page .fm-row.is-selected {
+  background: rgba(59, 130, 246, 0.16);
+}
+.files-page .fm-row.is-selected .fm-name {
+  color: var(--el-color-primary, #256bf5);
+  font-weight: 600;
+}
+html.dark .files-page .fm-row.is-selected .fm-name {
+  color: #60a5fa;
 }
 .files-page .fm-check-zone {
   width: 44px;
@@ -37,11 +52,11 @@ html.dark .files-page .fm-card.is-selected {
 .files-page .fm-check-zone .el-checkbox__inner {
   width: 20px;
   height: 20px;
-  border-color: #94a3b8;
-  border-radius: 5px;
+  border-color: #cbd5e1;
+  border-radius: 6px;
 }
 html.dark .files-page .fm-check-zone .el-checkbox__inner {
-  border-color: rgba(148, 163, 184, 0.58);
+  border-color: rgba(148, 163, 184, 0.5);
 }
 .files-page .fm-check-zone .el-checkbox__inner::after {
   box-sizing: content-box;
@@ -58,27 +73,29 @@ html.dark .files-page .fm-check-zone .el-checkbox__inner {
 .files-page .fm-check-zone .el-checkbox__input.is-checked .el-checkbox__inner::after {
   transform: translate(-50%, -62%) rotate(45deg) scaleY(1);
 }
-.files-page .fm-main {
+.files-page .fm-row-main {
   flex: 1;
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 2px 4px;
+  gap: 12px;
+  padding: 2px 0;
   cursor: pointer;
 }
-.files-page .fm-icon {
-  flex: none;
-}
-.files-page .fm-info {
+.files-page .fm-content {
   flex: 1;
   min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
+  padding: 10px 4px 10px 0;
+  border-bottom: 1px solid var(--saas-line);
+}
+.files-page .fm-content.no-divider {
+  border-bottom-color: transparent;
+}
+.files-page .fm-row.is-selected .fm-content {
+  border-bottom-color: rgba(37, 107, 245, 0.14);
 }
 .files-page .fm-name {
-  font-size: var(--fs-body);
+  font-size: 14.5px;
   font-weight: 500;
   color: var(--saas-text-main);
   line-height: 1.38;
@@ -89,21 +106,15 @@ html.dark .files-page .fm-check-zone .el-checkbox__inner {
   word-break: break-all;
 }
 .files-page .fm-meta {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+  margin-top: 3px;
   font-size: var(--fs-caption);
   color: var(--text-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.files-page .fm-dir-lbl {
-  color: #d97706;
-  font-weight: 500;
-}
 .files-page .fm-more-btn {
-  width: 40px;
+  width: 36px;
   height: 44px;
   flex: none;
   border: 0;
@@ -218,6 +229,14 @@ html.dark .files-page .fm-check-zone .el-checkbox__inner {
   color: var(--el-color-primary, #256bf5);
   font-weight: 600;
 }
+.fas-item.is-paste {
+  color: var(--el-color-primary, #256bf5);
+  font-weight: 600;
+  background: rgba(37, 107, 245, 0.08);
+}
+html.dark .fas-item.is-paste {
+  background: rgba(59, 130, 246, 0.16);
+}
 .fas-item.is-danger {
   color: var(--el-color-danger, #ef4444);
   font-weight: 600;
@@ -233,4 +252,28 @@ html.dark .files-page .fm-check-zone .el-checkbox__inner {
   height: 1px;
   margin: 4px 8px;
   background: var(--saas-line);
+}
+
+/* 移动端头部、工具行与分页精简适配 */
+@media (max-width: 768px) {
+  .files-page .nav-btn { height: 32px; min-width: 32px; padding: 4px 6px; }
+  .files-page .files-toolbar { flex-wrap: nowrap; gap: 8px; }
+  .files-page .files-toolbar .el-button { height: 30px; padding: 0 10px; margin-left: 0 !important; }
+  .files-page .toolbar-filters { margin-left: auto; width: auto; }
+  .files-page .sort-trigger { height: 30px; padding: 0 9px; }
+  .files-page .search-box { flex: 1 1 auto; min-width: 0; height: 36px; }
+  .files-page .search-box .search-input { width: auto; flex: 1 1 auto; min-width: 0; }
+  .files-page .refresh-btn { width: 34px; height: 34px; }
+  .files-page .bookmark-bar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .files-page .bookmark-bar::-webkit-scrollbar { display: none; }
+  .files-page .bookmark-label { flex: none; }
+  .files-page .pager-desktop { display: none; }
+  .files-page .pager-mobile { display: inline-flex; align-items: center; gap: 10px; }
+  .files-page .m-page-btn {
+    width: 34px; height: 34px; border-radius: 10px; border: 1px solid var(--saas-line, rgba(148, 163, 184, .35));
+    background: var(--glass-bg-strong, #fff); color: var(--saas-text-sub);
+    display: inline-flex; align-items: center; justify-content: center; font-size: 16px; cursor: pointer;
+  }
+  .files-page .m-page-btn:disabled { opacity: .4; cursor: not-allowed; }
+  .files-page .m-page-num { min-width: 46px; text-align: center; font-size: var(--fs-caption); font-weight: 600; color: var(--saas-text-main); }
 }

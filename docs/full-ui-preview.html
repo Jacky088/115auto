@@ -1,0 +1,981 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>115AutoSave · 全站 UI 统一优化预览</title>
+<style>
+:root{
+  --primary:#256bf5; --primary-soft:rgba(37,107,245,.09); --primary-line:rgba(37,107,245,.35);
+  --bg:#f5f7fb; --card:#ffffff; --subcard:#f8fafc;
+  --line:#e3e9f3; --line-soft:#eef2f8;
+  --text:#0f172a; --sub:#475569; --muted:#64748b;
+  --green:#0f8a7d; --amber:#d97706; --red:#dc2626; --purple:#7c3aed; --pink:#e11d48; --cyan:#0d9488;
+  --r-md:12px; --shadow:0 2px 10px rgba(15,23,42,.05);
+  --glass:rgba(255,255,255,.86); --glass-brd:rgba(255,255,255,.65);
+  --mono:ui-monospace,SFMono-Regular,Consolas,monospace;
+}
+html.dark{
+  --bg:#0d1220; --card:#151c2c; --subcard:#1a2234;
+  --line:rgba(148,163,184,.2); --line-soft:rgba(148,163,184,.12);
+  --text:#e6ecf7; --sub:#a5b4cb; --muted:#7c8ca6;
+  --primary-soft:rgba(59,130,246,.16); --primary-line:rgba(96,165,250,.45);
+  --glass:rgba(22,29,45,.9); --glass-brd:rgba(148,163,184,.18);
+  --shadow:0 10px 30px rgba(0,0,0,.35);
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{
+  font-family:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  background:
+    radial-gradient(1100px 460px at 10% -8%, rgba(37,107,245,.08), transparent 60%),
+    radial-gradient(900px 420px at 96% 2%, rgba(124,58,237,.07), transparent 62%),
+    var(--bg);
+  color:var(--text); font-size:14px; line-height:1.55; padding-bottom:64px;
+  -webkit-font-smoothing:antialiased;
+}
+button{font-family:inherit}
+.ico{width:18px;height:18px;display:inline-block;flex:none;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+/* ── 顶栏 ── */
+.topbar{
+  position:sticky; top:0; z-index:80; display:flex; flex-wrap:wrap; align-items:center; gap:10px 16px;
+  padding:11px 22px; background:var(--glass); backdrop-filter:blur(16px) saturate(1.4);
+  border-bottom:1px solid var(--line);
+}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:15px}
+.brand-dot{width:28px;height:28px;border-radius:9px;background:linear-gradient(135deg,#256bf5,#7c3aed);display:grid;place-items:center;color:#fff;font-size:12px;font-weight:800}
+.brand small{font-weight:500;color:var(--muted);font-size:12px;margin-left:2px}
+.top-links{display:flex;gap:4px;flex-wrap:wrap}
+.top-links a{font-size:12.5px;color:var(--sub);text-decoration:none;padding:6px 10px;border-radius:8px;font-weight:500}
+.top-links a:hover{background:var(--primary-soft);color:var(--primary)}
+.top-ctl{margin-left:auto;display:flex;gap:10px;align-items:center}
+.ghost-btn{border:1px solid var(--line);background:var(--card);color:var(--sub);height:32px;padding:0 12px;border-radius:9px;font-size:12.5px;font-weight:600;cursor:pointer}
+.ghost-btn:hover{color:var(--primary);border-color:var(--primary-line)}
+.wrap{max-width:1240px;margin:0 auto;padding:22px 22px 0}
+/* ── 区块 ── */
+.sec{margin-top:26px;scroll-margin-top:70px}
+.sec-head{display:flex;align-items:center;gap:10px;margin-bottom:12px;flex-wrap:wrap}
+.sec-kicker{font-size:11px;font-weight:700;letter-spacing:.08em;color:var(--primary);background:var(--primary-soft);padding:3px 9px;border-radius:999px}
+.sec-title{font-size:17px;font-weight:700;margin:0}
+.sec-desc{font-size:12.5px;color:var(--muted);margin-left:auto}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow)}
+.pad{padding:16px 18px}
+.grid{display:grid;gap:14px}
+.g2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.g3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.g4{grid-template-columns:repeat(4,minmax(0,1fr))}
+@media (max-width:980px){.g3,.g4{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:700px){.g2,.g3,.g4{grid-template-columns:1fr}.wrap{padding:16px 12px 0}.topbar{padding:10px 12px}}
+h4{margin:0 0 10px;font-size:13px;font-weight:700;display:flex;align-items:center;gap:7px}
+h4 .sub{font-weight:500;color:var(--muted);font-size:11.5px}
+/* ── 柔彩圆角方标（全站统一图标系统） ── */
+.soft{display:inline-flex;align-items:center;justify-content:center;flex:none;border-radius:10px;width:38px;height:38px}
+.soft.sm{width:28px;height:28px;border-radius:8px}
+.soft.lg{width:42px;height:42px;border-radius:11px}
+.soft.sm .ico{width:15px;height:15px}
+.soft .ico{width:20px;height:20px}
+.soft.lg .ico{width:22px;height:22px}
+.t-folder{background:rgba(245,158,11,.16);color:#d97706}
+.t-video{background:rgba(37,107,245,.13);color:#256bf5}
+.t-archive{background:rgba(124,58,237,.13);color:#7c3aed}
+.t-audio{background:rgba(225,29,72,.12);color:#e11d48}
+.t-image{background:rgba(234,88,12,.12);color:#ea580c}
+.t-sub{background:rgba(13,148,136,.13);color:#0d9488}
+.t-doc{background:rgba(100,116,139,.14);color:#64748b}
+.t-green{background:rgba(22,163,148,.13);color:#0f8a7d}
+.t-amber{background:rgba(245,158,11,.15);color:#d97706}
+.t-red{background:rgba(239,68,68,.12);color:#dc2626}
+.t-blue{background:rgba(37,107,245,.12);color:#256bf5}
+.t-purple{background:rgba(124,58,237,.12);color:#7c3aed}
+html.dark .t-folder{color:#fbbf24;background:rgba(245,158,11,.2)}
+html.dark .t-video{color:#60a5fa;background:rgba(59,130,246,.2)}
+html.dark .t-archive{color:#c4b5fd;background:rgba(167,139,250,.2)}
+html.dark .t-audio{color:#fda4af;background:rgba(251,113,133,.2)}
+html.dark .t-image{color:#fdba74;background:rgba(251,146,60,.2)}
+html.dark .t-sub{color:#5eead4;background:rgba(45,212,191,.2)}
+html.dark .t-doc{color:#cbd5e1;background:rgba(148,163,184,.2)}
+html.dark .t-green{color:#5eead4;background:rgba(45,212,191,.18)}
+html.dark .t-amber{color:#fbbf24;background:rgba(245,158,11,.2)}
+html.dark .t-red{color:#f87171;background:rgba(239,68,68,.18)}
+html.dark .t-blue{color:#60a5fa;background:rgba(59,130,246,.2)}
+html.dark .t-purple{color:#c4b5fd;background:rgba(167,139,250,.2)}
+/* ── 胶囊 / 标签 / 按钮 ── */
+.chip{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 12px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--sub);font-size:12.5px;font-weight:500;cursor:pointer;white-space:nowrap}
+.chip.on{background:var(--primary);border-color:var(--primary);color:#fff;font-weight:600;box-shadow:0 2px 8px rgba(37,107,245,.25)}
+.chip .cnt{font-size:11px;opacity:.75;font-weight:600}
+.pill{display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 8px;border-radius:999px;font-size:11.5px;font-weight:600;white-space:nowrap}
+.pill.blue{background:var(--primary-soft);color:var(--primary)}
+.pill.green{background:rgba(22,163,148,.13);color:var(--green)}
+.pill.amber{background:rgba(245,158,11,.15);color:var(--amber)}
+.pill.red{background:rgba(239,68,68,.12);color:var(--red)}
+.pill.gray{background:var(--subcard);color:var(--muted);border:1px solid var(--line)}
+.pill .dot{width:6px;height:6px;border-radius:50%;background:currentColor}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:32px;padding:0 13px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--text);font-size:13px;font-weight:500;cursor:pointer;white-space:nowrap}
+.btn .ico{width:15px;height:15px}
+.btn:hover{border-color:var(--primary-line);color:var(--primary)}
+.btn.primary{background:var(--primary);border-color:var(--primary);color:#fff}
+.btn.primary-plain{background:var(--primary-soft);border-color:var(--primary-line);color:var(--primary);font-weight:600}
+.btn.danger{background:var(--red);border-color:var(--red);color:#fff}
+.btn.danger-plain{background:rgba(239,68,68,.07);border-color:rgba(239,68,68,.35);color:var(--red)}
+.btn.ghost{background:transparent;border-color:transparent;color:var(--sub)}
+.btn.icon{width:32px;padding:0}
+.btn.sm{height:28px;padding:0 10px;font-size:12px;border-radius:7px}
+.btn.xs{height:24px;padding:0 8px;font-size:11.5px;border-radius:6px}
+.seg{display:inline-flex;background:var(--subcard);border:1px solid var(--line);border-radius:9px;padding:3px;gap:2px}
+.seg button{border:0;background:transparent;color:var(--sub);padding:5px 12px;border-radius:7px;font-size:12px;font-weight:600;cursor:pointer}
+.seg button.on{background:var(--primary);color:#fff;box-shadow:0 1px 4px rgba(37,107,245,.3)}
+/* ── 表单 ── */
+.field{width:100%;height:34px;border:1px solid var(--line);border-radius:8px;background:var(--card);display:flex;align-items:center;gap:6px;padding:0 10px;font-size:12.5px;color:var(--muted)}
+.field .ico{width:14px;height:14px;color:var(--muted)}
+.field .val{color:var(--text)}
+.field .scope{display:inline-flex;align-items:center;gap:3px;height:24px;padding:0 8px;border-radius:6px;background:var(--primary-soft);color:var(--primary);font-size:11.5px;font-weight:600;flex:none}
+.tip{display:flex;gap:8px;align-items:flex-start;padding:8px 11px;border-radius:8px;border:1px dashed var(--primary-line);background:rgba(37,107,245,.045);color:var(--sub);font-size:12px;line-height:1.6}
+.tip .ico{width:14px;height:14px;color:var(--primary);margin-top:2px}
+.tip.warn{border-color:rgba(217,119,6,.45);background:rgba(245,158,11,.08);color:#8a5a0a}
+.tip.warn .ico{color:var(--amber)}
+.tip.ok{border-color:rgba(22,163,148,.42);background:rgba(22,163,148,.07);color:#0b6b61}
+.tip.ok .ico{color:var(--green)}
+html.dark .tip.warn{color:#fbbf24}
+html.dark .tip.ok{color:#5eead4}
+html.dark .tip{color:var(--sub)}
+.switch-pill{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--card)}
+.switch-pill.on{border-color:var(--primary-line);background:var(--primary-soft)}
+.switch-pill .m{min-width:0}
+.switch-pill b{display:block;font-size:13px;font-weight:600}
+.switch-pill span{display:block;font-size:11.5px;color:var(--muted);margin-top:1px}
+.sw{width:38px;height:22px;border-radius:999px;background:#cbd5e1;position:relative;flex:none;transition:background .18s}
+.sw::after{content:"";position:absolute;width:18px;height:18px;border-radius:50%;background:#fff;top:2px;left:2px;box-shadow:0 1px 3px rgba(0,0,0,.2);transition:left .18s}
+.sw.on{background:var(--primary)}
+.sw.on::after{left:18px}
+.stepper{display:inline-flex;align-items:center;height:32px;border:1px solid var(--line);border-radius:999px;background:var(--card);overflow:hidden}
+.stepper button{width:30px;height:100%;border:0;background:transparent;color:var(--sub);font-size:15px;cursor:pointer}
+.stepper button:hover{background:var(--primary-soft);color:var(--primary)}
+.stepper .v{min-width:44px;text-align:center;font-weight:600;font-size:13px;font-variant-numeric:tabular-nums}
+.secret{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--subcard)}
+.secret .k{font-size:12px;color:var(--muted);min-width:0}
+.secret .k b{display:block;font-size:13px;color:var(--text);font-weight:600}
+.secret .st{display:inline-flex;align-items:center;gap:4px;color:var(--green);font-weight:600;font-size:12px}
+/* ── 表格 ── */
+.tbl{width:100%;border-collapse:collapse;font-size:12.5px}
+.tbl th{text-align:left;font-size:11.5px;font-weight:600;color:var(--muted);padding:8px 10px;background:var(--subcard);border-top:1px solid var(--line-soft);border-bottom:1px solid var(--line-soft);white-space:nowrap}
+.tbl td{padding:9px 10px;border-bottom:1px solid var(--line-soft);vertical-align:middle}
+.tbl th:last-child,.tbl td:last-child{white-space:nowrap;width:1%}
+.tbl tr:last-child td{border-bottom:0}
+.tbl tbody tr:hover td{background:color-mix(in srgb, var(--primary-soft) 55%, transparent)}
+.cell-main{display:flex;align-items:center;gap:9px;min-width:0}
+.cell-main .tx{min-width:0}
+.cell-main .tx b{display:block;font-weight:600;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cell-main .tx span{display:block;font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mono{font-variant-numeric:tabular-nums;color:var(--sub);white-space:nowrap;font-size:12px}
+.ops{display:flex;gap:2px;justify-content:flex-end;align-items:center}
+.link{width:28px;height:28px;border:0;border-radius:7px;background:none;color:var(--sub);display:inline-grid;place-items:center;cursor:pointer}
+.link:hover{background:var(--primary-soft);color:var(--primary)}
+.link.danger:hover{background:rgba(239,68,68,.1);color:var(--red)}
+.link .ico{width:14px;height:14px}
+/* ── 页面示例外壳 ── */
+.page-mock{background:var(--card);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);overflow:hidden}
+.pm-head{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:14px 16px;border-bottom:1px solid var(--line-soft);background:color-mix(in srgb,var(--subcard) 55%,var(--card))}
+.pm-title{display:flex;align-items:center;gap:10px;min-width:0}
+.pm-title h3{margin:0;font-size:15.5px;font-weight:700}
+.pm-title .desc{font-size:11.5px;color:var(--muted);margin-top:1px}
+.pm-actions{margin-left:auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.pm-body{padding:14px 16px}
+.stat-row{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+@media (max-width:900px){.stat-row{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.stat{position:relative;padding:13px 14px;border:1px solid var(--line);border-radius:12px;background:var(--card)}
+.stat .top{display:flex;align-items:center;gap:9px}
+.stat .lbl{font-size:12px;color:var(--muted);font-weight:500}
+.stat .arr{margin-left:auto;color:var(--muted);font-size:12px}
+.stat .num{font-size:22px;font-weight:800;letter-spacing:-.01em;margin-top:9px;font-variant-numeric:tabular-nums}
+.stat .num small{font-size:12px;color:var(--muted);font-weight:500;margin-left:3px}
+.stat .sub{font-size:11.5px;color:var(--muted);margin-top:2px}
+.bar{height:6px;border-radius:999px;background:var(--line-soft);overflow:hidden;margin-top:9px}
+.bar>i{display:block;height:100%;border-radius:999px;background:var(--primary)}
+.pm-cols{display:grid;grid-template-columns:1.15fr .85fr;gap:12px;margin-top:12px}
+@media (max-width:860px){.pm-cols{grid-template-columns:1fr}}
+.subcard{border:1px solid var(--line);border-radius:12px;background:var(--subcard);padding:12px 14px}
+.subcard-t{font-size:12.5px;font-weight:700;display:flex;align-items:center;gap:7px;margin-bottom:9px}
+.subcard-t .more{margin-left:auto;font-size:11.5px;color:var(--primary);font-weight:500}
+.metric-3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px}
+.metric-3 .m{background:var(--card);border:1px solid var(--line-soft);border-radius:9px;padding:8px 10px}
+.metric-3 .m span{display:block;font-size:11px;color:var(--muted)}
+.metric-3 .m b{display:block;font-size:14.5px;font-weight:700;margin-top:1px;font-variant-numeric:tabular-nums}
+.ring{width:86px;height:86px;border-radius:50%;background:conic-gradient(#256bf5 0 42%, #7c3aed 42% 58%, #d97706 58% 70%, #e11d48 70% 78%, #cbd5e1 78% 100%);display:grid;place-items:center;flex:none}
+.ring::after{content:"128";width:60px;height:60px;border-radius:50%;background:var(--card);display:grid;place-items:center;font-weight:800;font-size:15px}
+.legend-list{font-size:11.5px;color:var(--sub);display:grid;gap:5px;min-width:0}
+.legend-list span{display:flex;align-items:center;gap:6px}
+.legend-list i{width:8px;height:8px;border-radius:3px;flex:none}
+.log-box{background:#0b1220;color:#cbd5e1;border-radius:10px;padding:10px 12px;font-family:var(--mono);font-size:11.5px;line-height:1.75;overflow:hidden}
+.log-box .t{color:#64748b;margin-right:6px}
+.log-box .g{color:#5eead4}.log-box .b{color:#7dd3fc}.log-box .y{color:#fcd34d}
+/* 设置类标本 */
+.set-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+@media (max-width:720px){.set-grid{grid-template-columns:1fr}}
+.fbox{border:1px solid var(--line);border-radius:12px;padding:12px 14px;background:var(--card)}
+.fbox .lb{font-size:12.5px;font-weight:600;display:flex;align-items:center;gap:5px;margin-bottom:6px}
+.fbox .lb .ico{width:13px;height:13px;color:var(--muted)}
+.fbox .hint{font-size:11.5px;color:var(--muted);margin-top:6px;line-height:1.6}
+/* 弹窗标本 */
+.modal-demo{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+@media (max-width:800px){.modal-demo{grid-template-columns:1fr}}
+.glass-dialog{background:var(--glass);backdrop-filter:blur(18px) saturate(1.4);border:1px solid var(--glass-brd);border-radius:16px;box-shadow:0 18px 44px rgba(15,23,42,.18);padding:18px 18px 14px}
+.gd-ic{width:40px;height:40px;border-radius:12px;display:grid;place-items:center;margin-bottom:10px}
+.gd-title{font-size:14.5px;font-weight:700}
+.gd-msg{font-size:12.5px;color:var(--sub);margin:5px 0 14px;line-height:1.6}
+.gd-list{font-size:12px;border:1px dashed var(--line);border-radius:8px;padding:8px 10px;color:var(--sub);margin-bottom:14px;display:grid;gap:3px}
+.gd-actions{display:flex;justify-content:flex-end;gap:8px}
+.toast-demo{display:flex;flex-direction:column;gap:8px;align-items:flex-start}
+.toast{display:inline-flex;align-items:center;gap:7px;padding:8px 13px;border-radius:999px;background:var(--card);border:1px solid var(--line);box-shadow:0 6px 18px rgba(15,23,42,.1);font-size:12.5px;font-weight:500}
+.toast .ok{width:18px;height:18px;border-radius:50%;background:rgba(22,163,148,.15);color:var(--green);display:grid;place-items:center}
+.toast .ok .ico{width:11px;height:11px;stroke-width:2.6}
+.toast .err .ico{color:var(--red)}
+.toast.error{border-color:rgba(239,68,68,.3)}
+/* 图标网格 */
+.ic-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px}
+@media (max-width:900px){.ic-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media (max-width:560px){.ic-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+.ic-cell{border:1px solid var(--line);border-radius:10px;background:var(--card);padding:10px 6px;display:flex;flex-direction:column;align-items:center;gap:6px;text-align:center}
+.ic-cell span{font-size:11px;color:var(--sub)}
+.ic-cell code{font-size:10px;color:var(--muted);font-family:var(--mono)}
+.dodont{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+@media (max-width:700px){.dodont{grid-template-columns:1fr}}
+.do,.dont{border-radius:10px;padding:10px 12px;font-size:12px;line-height:1.65}
+.do{background:rgba(22,163,148,.06);border:1px dashed rgba(22,163,148,.4)}
+.dont{background:rgba(239,68,68,.05);border:1px dashed rgba(239,68,68,.32)}
+.do b,.dont b{display:block;font-size:12px;margin-bottom:4px}
+.do b{color:var(--green)}.dont b{color:var(--red)}
+.emoji-sample{font-size:16px;margin-right:4px}
+/* 交互规范矩阵 */
+.rules{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+@media (max-width:760px){.rules{grid-template-columns:1fr}}
+.rule{display:flex;gap:10px;padding:11px 12px;border:1px solid var(--line);border-radius:11px;background:var(--card)}
+.rule .soft{width:34px;height:34px;border-radius:9px}
+.rule .soft .ico{width:17px;height:17px}
+.rule b{display:block;font-size:12.5px;margin-bottom:2px}
+.rule p{margin:0;font-size:11.5px;color:var(--sub);line-height:1.6}
+.rule code{font-family:var(--mono);font-size:10.5px;background:var(--subcard);padding:1px 4px;border-radius:4px;color:var(--primary)}
+/* 移动端样机 */
+.phones{display:flex;gap:22px;justify-content:center;flex-wrap:wrap}
+.phone{width:380px;height:780px;border-radius:40px;padding:9px;background:#0b1020;box-shadow:0 24px 56px rgba(15,23,42,.3), inset 0 0 0 2px rgba(255,255,255,.06);position:relative;flex:none}
+.p-screen{position:relative;width:100%;height:100%;border-radius:32px;overflow:hidden;background:var(--bg);display:flex;flex-direction:column}
+.p-notch{position:absolute;top:9px;left:50%;transform:translateX(-50%);width:106px;height:22px;border-radius:13px;background:#0b1020;z-index:9}
+.p-scroll{flex:1;overflow-y:auto;padding:40px 12px 16px;scrollbar-width:thin}
+.p-scroll::-webkit-scrollbar{width:0}
+.p-head{display:flex;align-items:center;gap:8px;padding:2px 2px 10px}
+.p-head h3{margin:0;font-size:16px;font-weight:700}
+.p-head .soft{width:32px;height:32px;border-radius:9px}
+.p-head .soft .ico{width:17px;height:17px}
+.m-chips{display:flex;gap:6px;overflow-x:auto;padding:0 0 10px;scrollbar-width:none}
+.m-chips::-webkit-scrollbar{display:none}
+.m-chips .chip{height:28px;padding:0 11px;font-size:12px}
+.m-rec{border:1px solid var(--line);border-radius:12px;background:var(--card);padding:11px 12px;margin-bottom:9px;box-shadow:0 1px 4px rgba(15,23,42,.03)}
+.m-rec .top{display:flex;gap:10px;align-items:flex-start}
+.m-rec .tx{flex:1;min-width:0}
+.m-rec .tx b{display:block;font-size:13.5px;font-weight:600;line-height:1.4;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-break:break-all}
+.m-rec .tx .meta{margin-top:3px;font-size:11.5px;color:var(--muted);display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center}
+.m-rec .foot{display:flex;align-items:center;justify-content:space-between;margin-top:9px;padding-top:8px;border-top:1px dashed var(--line-soft);font-size:11.5px;color:var(--muted)}
+.m-rec .acts{display:flex;gap:6px}
+.m-dock{position:absolute;left:9px;right:9px;bottom:10px;background:var(--card);border:1px solid var(--line);border-radius:16px;box-shadow:0 14px 34px rgba(15,23,42,.22);overflow:hidden;z-index:8}
+.m-dock .dh{display:flex;align-items:center;justify-content:space-between;padding:8px 12px;border-bottom:1px solid var(--line-soft);font-size:12px;font-weight:600}
+.m-dock .dg{display:grid;grid-template-columns:repeat(4,1fr);padding:4px 2px}
+.m-dock .it{border:0;background:none;display:flex;flex-direction:column;align-items:center;gap:4px;padding:8px 2px;border-radius:10px;font-size:11.5px;color:var(--text)}
+.m-dock .it .soft{width:30px;height:30px;border-radius:9px}
+.m-dock .it .soft .ico{width:15px;height:15px}
+.m-dock .it.danger{color:var(--red)}
+.sheet{position:absolute;left:0;right:0;bottom:0;background:var(--card);border-radius:20px 20px 0 0;padding:8px 14px 16px;box-shadow:0 -14px 36px rgba(15,23,42,.22);z-index:10}
+.sheet .grab{width:38px;height:4px;border-radius:999px;background:rgba(148,163,184,.45);margin:2px auto 12px}
+.sheet h4{margin:0 0 4px;font-size:14px;font-weight:700;padding:0 2px}
+.sheet .sh-sub{font-size:11.5px;color:var(--muted);padding:0 2px 10px;border-bottom:1px solid var(--line-soft)}
+.sheet .tiles{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:10px 0}
+.sheet .tile{border:1px solid var(--line);border-radius:12px;background:var(--subcard);padding:10px 4px 8px;display:flex;flex-direction:column;align-items:center;gap:5px;font-size:11.5px;color:var(--text)}
+.sheet .tile.primary{border-color:var(--primary-line);background:var(--primary-soft);color:var(--primary);font-weight:600}
+.sheet .rows{display:grid;grid-template-columns:1fr 1fr;gap:4px}
+.sheet .row{display:flex;align-items:center;gap:8px;padding:9px 10px;border-radius:10px;background:var(--subcard);font-size:12.5px;color:var(--text)}
+.sheet .row .ico{width:15px;height:15px;color:var(--sub)}
+.sheet .row.danger{color:var(--red);margin-top:6px;background:rgba(239,68,68,.07)}
+.sheet .row.danger .ico{color:var(--red)}
+/* 落地清单 */
+.check-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+@media (max-width:760px){.check-list{grid-template-columns:1fr}}
+.check{display:flex;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--card);font-size:12px;line-height:1.6}
+.check .n{width:22px;height:22px;border-radius:7px;background:var(--primary-soft);color:var(--primary);font-weight:700;font-size:11px;display:grid;place-items:center;flex:none}
+.check b{display:block;font-size:12.5px}
+.check span{color:var(--sub)}
+.footnote{margin-top:18px;font-size:12px;color:var(--muted);line-height:1.7;text-align:center}
+</style>
+</head>
+<body>
+
+<!-- SVG 图标库：统一线性微图标（stroke 1.9 / 24px 网格） -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M10 9.5v5l4.2-2.5z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-music" viewBox="0 0 24 24"><path d="M9 18V5l11-2v13"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/></symbol>
+  <symbol id="i-archive" viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M9 13h2M9 17h2M13 14h2M13 18h2"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 15l-5-5L5 20"/></symbol>
+  <symbol id="i-doc" viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h5"/></symbol>
+  <symbol id="i-sub" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="15" rx="3"/><path d="M6 12h4M14 12h4M6 16h6M15 16h3"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></symbol>
+  <symbol id="i-swap" viewBox="0 0 24 24"><path d="M4 8h14l-3-3M20 16H6l3 3"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/></symbol>
+  <symbol id="i-check-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/></symbol>
+  <symbol id="i-tv" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="3"/><path d="M8 21h8M12 18v3M10 8.5v5l4-2.5z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/></symbol>
+  <symbol id="i-term" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M7 9l3 3-3 3M12 15h5"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 4.5-3.2 7.8-8 9-4.8-1.2-8-4.5-8-9V6z"/><path d="M9 12l2 2 4-4"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.6-4M4 5v4h4"/><path d="M4 13a8 8 0 0 0 14.6 4M20 19v-4h-4"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></symbol>
+  <symbol id="i-warn" viewBox="0 0 24 24"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17h.01"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5 9-10"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20l4-.8L20 7.2a2 2 0 0 0-2.8-2.8L5 16.2z"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/></symbol>
+  <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="M12 20V5M6 11l6-6 6 6"/></symbol>
+  <symbol id="i-play-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M10 8.5v7l6-3.5z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><rect x="9" y="9" width="6" height="6" rx="1" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V5M7 9l5-5 5 5M4 19h16"/></symbol>
+  <symbol id="i-filter" viewBox="0 0 24 24"><path d="M4 5h16l-6 7v6l-4 2v-8z"/></symbol>
+  <symbol id="i-sort" viewBox="0 0 24 24"><path d="M8 5v14M5 8l3-3 3 3M16 19V5M13 16l3 3 3-3"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+</svg>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-dot">115</span>
+    全站 UI 统一优化预览
+    <small>对齐网盘文件风格 · 仅预览不改代码</small>
+  </div>
+  <nav class="top-links" aria-label="页内导航">
+    <a href="#lang">设计语言</a>
+    <a href="#icons">图标体系</a>
+    <a href="#components">组件标本</a>
+    <a href="#pages">页面示例</a>
+    <a href="#mobile">移动端</a>
+    <a href="#rollout">落地清单</a>
+  </nav>
+  <div class="top-ctl">
+    <span class="pill green"><span class="dot"></span>纯前端 · 0 新增请求</span>
+    <button class="ghost-btn" onclick="document.documentElement.classList.toggle('dark')">🌓 日/暗切换</button>
+  </div>
+</header>
+
+<div class="wrap">
+
+  <!-- ══════════ 1. 设计语言 ══════════ -->
+  <section class="sec" id="lang">
+    <div class="sec-head">
+      <span class="sec-kicker">01</span>
+      <h2 class="sec-title">设计语言：把网盘文件的成熟规范推广到全站</h2>
+      <span class="sec-desc">现有规范保留 · 缺口统一补齐 · 不改业务逻辑</span>
+    </div>
+    <div class="grid g3">
+      <div class="card pad">
+        <h4><span class="soft sm t-blue"><svg class="ico"><use href="#i-grid"/></svg></span> 统一图标体系 <span class="sub">柔彩圆角方标 + 线性微图标</span></h4>
+        <p style="margin:0;font-size:12.5px;color:var(--sub);line-height:1.7">内容图标（模块、文件类型、状态、统计卡）统一为 <code>38px</code> 柔彩圆角方标（小号 <code>28px</code> / 大号 <code>42px</code>，圆角 = 边长 × 0.26）；工具类微操作（关闭、更多、箭头、复制）继续使用 14–16px 线性 <code>el-icon</code>。清除正文中的 emoji 标题与零散内联色块。</p>
+      </div>
+      <div class="card pad">
+        <h4><span class="soft sm t-purple"><svg class="ico"><use href="#i-link"/></svg></span> 统一交互语言 <span class="sub">入口、反馈、确认一条线</span></h4>
+        <p style="margin:0;font-size:12.5px;color:var(--sub);line-height:1.7">筛选统一实心蓝胶囊；结果展示用轻提示，阻塞校验用居中告警弹窗，危险/覆盖/停止用红色确认框；说明文字一律虚线胶囊提示条；截断文案悬停/点击出完整气泡；弹窗与悬浮条挂载 <code>body</code>。</p>
+      </div>
+      <div class="card pad">
+        <h4><span class="soft sm t-green"><svg class="ico"><use href="#i-check-list"/></svg></span> 统一页面骨架 <span class="sub">页头 / 筛选 / 卡片 / 空态</span></h4>
+        <p style="margin:0;font-size:12.5px;color:var(--sub);line-height:1.7">每个页面顶部统一「图标 + 标题 + 计数胶囊 + 右侧主操作」页头；筛选条胶囊化后收进一行；表格行操作统一图标按钮；移动端统一为扁平列表行 + 底部操作栏 / 底部面板，触控热区 ≥32px。</p>
+      </div>
+    </div>
+
+    <div class="card pad" style="margin-top:14px">
+      <h4>色彩语义令牌 <span class="sub">与 FileTypeIcon 完全一致的语义映射，全站通用</span></h4>
+      <div style="display:flex;flex-wrap:wrap;gap:8px">
+        <span class="pill" style="background:rgba(245,158,11,.16);color:#d97706">● 文件夹 / 收纳</span>
+        <span class="pill blue">● 视频 / 转存</span>
+        <span class="pill" style="background:rgba(124,58,237,.13);color:#7c3aed">● 压缩包 / 媒体整理</span>
+        <span class="pill" style="background:rgba(225,29,72,.12);color:#e11d48">● 音频 / 提醒</span>
+        <span class="pill" style="background:rgba(234,88,12,.12);color:#ea580c">● 图片 / 待处理</span>
+        <span class="pill" style="background:rgba(13,148,136,.13);color:#0d9488">● 字幕 / 成功</span>
+        <span class="pill gray">● 文档 / 中性信息</span>
+        <span class="pill" style="background:rgba(239,68,68,.12);color:#dc2626">● 危险 / 失败</span>
+      </div>
+      <div class="rules" style="margin-top:12px">
+        <div class="rule">
+          <span class="soft t-red"><svg class="ico"><use href="#i-warn"/></svg></span>
+          <div><b>阻塞性前置校验 → 居中告警弹窗</b><p>必填缺失、开关未开、参数不合规等无法继续执行的关键提示统一 <code>alertWarning</code> 醒目告知，不再用一闪而过的顶部轻提示。</p></div>
+        </div>
+        <div class="rule">
+          <span class="soft t-green"><svg class="ico"><use href="#i-check"/></svg></span>
+          <div><b>结果性结论 → 胶囊轻提示</b><p>「已保存」「已入队」「删除成功」等统一 <code>toast.success</code> / <code>saveOk</code>，不打断当前操作。</p></div>
+        </div>
+        <div class="rule">
+          <span class="soft t-red"><svg class="ico"><use href="#i-trash"/></svg></span>
+          <div><b>删除 / 清空 / 覆盖 / 停止 → 红色确认框</b><p>统一 <code>confirmAction</code> 居中 Aurora Glass 弹窗，主按钮 <code>danger</code> 红底，列出受影响对象清单。</p></div>
+        </div>
+        <div class="rule">
+          <span class="soft t-blue"><svg class="ico"><use href="#i-info"/></svg></span>
+          <div><b>解释 / 指引 / 注意事项 → 虚线胶囊提示条</b><p>蓝紫=功能说明，橙黄=警告与重启注意，柔绿=安全保证；开关右侧伴随文字保持自然文本流，不加框。</p></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════ 2. 图标体系 ══════════ -->
+  <section class="sec" id="icons">
+    <div class="sec-head">
+      <span class="sec-kicker">02</span>
+      <h2 class="sec-title">图标体系：一套柔彩圆角方标覆盖全站</h2>
+      <span class="sec-desc">尺寸 28 / 38 / 42 · 圆角 8 / 10 / 11 · 线性 1.9 描边</span>
+    </div>
+    <div class="card pad">
+      <h4>文件类型（沿用网盘文件 <code>FileTypeIcon</code>）</h4>
+      <div class="ic-grid">
+        <div class="ic-cell"><span class="soft t-folder"><svg class="ico"><use href="#i-folder"/></svg></span><span>文件夹</span><code>t-folder</code></div>
+        <div class="ic-cell"><span class="soft t-video"><svg class="ico"><use href="#i-play"/></svg></span><span>视频</span><code>t-video</code></div>
+        <div class="ic-cell"><span class="soft t-image"><svg class="ico"><use href="#i-image"/></svg></span><span>图片</span><code>t-image</code></div>
+        <div class="ic-cell"><span class="soft t-archive"><svg class="ico"><use href="#i-archive"/></svg></span><span>压缩包</span><code>t-archive</code></div>
+        <div class="ic-cell"><span class="soft t-audio"><svg class="ico"><use href="#i-music"/></svg></span><span>音频</span><code>t-audio</code></div>
+        <div class="ic-cell"><span class="soft t-sub"><svg class="ico"><use href="#i-sub"/></svg></span><span>字幕</span><code>t-sub</code></div>
+        <div class="ic-cell"><span class="soft t-doc"><svg class="ico"><use href="#i-doc"/></svg></span><span>文档</span><code>t-doc</code></div>
+      </div>
+      <h4 style="margin-top:16px">模块与导航（侧栏 / 页头 / 统计卡 / 操作面板共用）</h4>
+      <div class="ic-grid">
+        <div class="ic-cell"><span class="soft t-blue"><svg class="ico"><use href="#i-grid"/></svg></span><span>仪表盘</span><code>dash</code></div>
+        <div class="ic-cell"><span class="soft t-folder"><svg class="ico"><use href="#i-folder"/></svg></span><span>网盘文件</span><code>files</code></div>
+        <div class="ic-cell"><span class="soft t-blue"><svg class="ico"><use href="#i-swap"/></svg></span><span>转存整理</span><code>dirs</code></div>
+        <div class="ic-cell"><span class="soft t-purple"><svg class="ico"><use href="#i-layers"/></svg></span><span>匹配规则</span><code>match</code></div>
+        <div class="ic-cell"><span class="soft t-pink" style="background:rgba(225,29,72,.12);color:#e11d48"><svg class="ico"><use href="#i-tv"/></svg></span><span>订阅追剧</span><code>subs</code></div>
+        <div class="ic-cell"><span class="soft t-doc"><svg class="ico"><use href="#i-list"/></svg></span><span>记录查询</span><code>records</code></div>
+        <div class="ic-cell"><span class="soft t-purple"><svg class="ico"><use href="#i-spark"/></svg></span><span>媒体中心</span><code>media</code></div>
+        <div class="ic-cell"><span class="soft t-green"><svg class="ico"><use href="#i-term"/></svg></span><span>系统日志</span><code>logs</code></div>
+        <div class="ic-cell"><span class="soft t-blue"><svg class="ico"><use href="#i-user"/></svg></span><span>账号管理</span><code>account</code></div>
+        <div class="ic-cell"><span class="soft t-doc"><svg class="ico"><use href="#i-gear"/></svg></span><span>系统设置</span><code>settings</code></div>
+        <div class="ic-cell"><span class="soft t-amber"><svg class="ico"><use href="#i-shield"/></svg></span><span>风控保护</span><code>risk</code></div>
+        <div class="ic-cell"><span class="soft t-green"><svg class="ico"><use href="#i-check-list"/></svg></span><span>自检通过</span><code>ok</code></div>
+      </div>
+      <div class="grid g2" style="margin-top:14px">
+        <div>
+          <h4>尺寸阶梯</h4>
+          <div style="display:flex;align-items:center;gap:18px;flex-wrap:wrap">
+            <div style="text-align:center"><span class="soft sm t-blue"><svg class="ico"><use href="#i-folder"/></svg></span><div style="font-size:11px;color:var(--muted);margin-top:5px">28 · 行内/标签</div></div>
+            <div style="text-align:center"><span class="soft t-blue"><svg class="ico"><use href="#i-play"/></svg></span><div style="font-size:11px;color:var(--muted);margin-top:5px">38 · 列表/卡片</div></div>
+            <div style="text-align:center"><span class="soft lg t-archive"><svg class="ico"><use href="#i-spark"/></svg></span><div style="font-size:11px;color:var(--muted);margin-top:5px">42 · 弹窗/空态</div></div>
+            <div style="text-align:center"><span class="soft sm t-doc" style="background:transparent;border:1px dashed var(--line)"><svg class="ico" style="color:var(--muted)"><use href="#i-more"/></svg></span><div style="font-size:11px;color:var(--muted);margin-top:5px">14–16 · 微操作</div></div>
+          </div>
+        </div>
+        <div class="dodont">
+          <div class="do"><b>✓ 统一做法</b>页头 / 统计卡 / 操作面板一律柔彩方标；状态信息用胶囊标签；微操作用线性图标 + 悬浮提示；颜色只表达语义，不随意换色。</div>
+          <div class="dont"><b>✕ 现有不一致</b><span class="emoji-sample">📋</span>订阅标题 emoji、<span class="emoji-sample">⚠️</span>告警 emoji、仪表盘内联渐变色块、各页零散图标尺寸混用——全部收口到同一套方标与令牌。</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════ 3. 组件标本 ══════════ -->
+  <section class="sec" id="components">
+    <div class="sec-head">
+      <span class="sec-kicker">03</span>
+      <h2 class="sec-title">组件标本：统一后的标准件长什么样</h2>
+      <span class="sec-desc">直接复用现有全局 class，不新增设计体系</span>
+    </div>
+    <div class="grid g2">
+      <!-- 筛选与工具条 -->
+      <div class="card pad">
+        <h4>筛选胶囊 · 分段控件 · 工具条 <span class="sub">实心蓝激活，工具条单行</span></h4>
+        <div style="display:flex;gap:7px;flex-wrap:wrap;margin-bottom:10px">
+          <span class="chip on">全部 <span class="cnt">128</span></span>
+          <span class="chip">成功 <span class="cnt">96</span></span>
+          <span class="chip">失败 <span class="cnt">12</span></span>
+          <span class="chip">重试中 <span class="cnt">4</span></span>
+          <span class="chip">已跳过 <span class="cnt">16</span></span>
+        </div>
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
+          <div class="seg"><button class="on">转存记录</button><button>分流归档</button><button>重复清理</button></div>
+          <button class="btn sm"><svg class="ico"><use href="#i-sort"/></svg> 时间 · 降序 ▾</button>
+          <span class="tip" style="padding:4px 9px;flex:1;min-width:150px"><svg class="ico"><use href="#i-info"/></svg>筛选条件变化后立即刷新</span>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <div class="field" style="width:220px"><svg class="ico"><use href="#i-search"/></svg> 搜索标题 / 分享码</div>
+          <div class="field" style="width:120px"><span class="val">全部类型</span><span style="margin-left:auto">▾</span></div>
+          <button class="btn"><svg class="ico"><use href="#i-refresh"/></svg></button>
+          <button class="btn primary-plain" style="margin-left:auto"><svg class="ico"><use href="#i-upload"/></svg>手动转存</button>
+        </div>
+      </div>
+
+      <!-- 表格行与操作 -->
+      <div class="card pad">
+        <h4>表格行 · 状态胶囊 · 图标操作 <span class="sub">与网盘文件行操作一致</span></h4>
+        <div style="border:1px solid var(--line);border-radius:10px;overflow:hidden">
+          <table class="tbl">
+            <thead><tr><th>任务</th><th>类型</th><th>状态</th><th style="text-align:right">操作</th></tr></thead>
+            <tbody>
+              <tr>
+                <td><div class="cell-main"><span class="soft sm t-video"><svg class="ico"><use href="#i-play"/></svg></span><div class="tx"><b>流浪地球2.2023.2160p.HDR.mkv</b><span>2026-12-25 09:12 · 电影</span></div></div></td>
+                <td><span class="pill blue">分享</span></td>
+                <td><span class="pill green"><span class="dot"></span>成功</span></td>
+                <td><div class="ops"><button class="link" title="查看详情"><svg class="ico"><use href="#i-info"/></svg></button><button class="link" title="复制链接"><svg class="ico"><use href="#i-link"/></svg></button><button class="link" title="重试"><svg class="ico"><use href="#i-refresh"/></svg></button><button class="link" title="更多"><svg class="ico"><use href="#i-more"/></svg></button></div></td>
+              </tr>
+              <tr>
+                <td><div class="cell-main"><span class="soft sm t-archive"><svg class="ico"><use href="#i-archive"/></svg></span><div class="tx"><b>2024 纪录片合集（全 12 集）</b><span>2026-12-25 08:40 · 纪录片</span></div></div></td>
+                <td><span class="pill amber">云下载</span></td>
+                <td><span class="pill amber"><span class="dot"></span>重试中</span></td>
+                <td><div class="ops"><button class="link" title="查看详情"><svg class="ico"><use href="#i-info"/></svg></button><button class="link" title="重试"><svg class="ico"><use href="#i-refresh"/></svg></button><button class="link danger" title="删除"><svg class="ico"><use href="#i-trash"/></svg></button></div></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="tip" style="margin-top:10px"><svg class="ico"><use href="#i-info"/></svg>行内操作全部带悬浮提示；危险动作独立分隔并悬浮变红；长标题单行省略并由全局气泡补全。</div>
+      </div>
+
+      <!-- 表单标本 -->
+      <div class="card pad">
+        <h4>表单：开关胶囊 · 步进器 · 敏感字段 · 提示条</h4>
+        <div class="set-grid">
+          <div class="switch-pill on"><div class="m"><b>自动恢复转存</b><span>风控冷却结束后自动继续队列</span></div><span class="sw on"></span></div>
+          <div class="switch-pill"><div class="m"><b>通知推送</b><span>任务完成后推送纯文本战报</span></div><span class="sw"></span></div>
+        </div>
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:10px">
+          <div class="stepper"><button>−</button><span class="v">30</span><button>+</button></div><span style="font-size:12px;color:var(--muted)">秒 · 转存间隔</span>
+          <div class="stepper"><button>−</button><span class="v">50</span><button>+</button></div><span style="font-size:12px;color:var(--muted)">条 · 每日上限</span>
+        </div>
+        <div class="secret" style="margin-top:10px">
+          <div class="k"><b>Telegram Bot Token</b>用于推送任务战报</div>
+          <span class="st"><svg class="ico" style="width:13px;height:13px"><use href="#i-check"/></svg>已配置（不回显）</span>
+          <button class="btn xs">更换</button>
+        </div>
+        <div style="display:grid;gap:6px;margin-top:10px">
+          <div class="tip"><svg class="ico"><use href="#i-info"/></svg>普通功能说明：统一主色虚线胶囊，跟随日/暗模式。</div>
+          <div class="tip warn"><svg class="ico"><use href="#i-warn"/></svg>重启生效项：修改后需保存并重启容器。</div>
+          <div class="tip ok"><svg class="ico"><use href="#i-shield"/></svg>风控保护：所有 115 写操作经冷却门禁后的串行队列执行。</div>
+        </div>
+      </div>
+
+      <!-- 反馈标本 -->
+      <div class="card pad">
+        <h4>反馈与弹窗：告警弹窗 / 确认框 / 轻提示 <span class="sub">职责分离</span></h4>
+        <div class="modal-demo">
+          <div>
+            <div class="glass-dialog">
+              <div class="gd-ic t-red"><svg class="ico"><use href="#i-warn"/></svg></div>
+              <div class="gd-title">删除选中的 2 项内容？</div>
+              <div class="gd-msg">删除后可在 115 回收站中找回。请确认以下对象：</div>
+              <div class="gd-list"><span>[文件] 流浪地球2.2023.2160p.HDR.mkv</span><span>[文件夹] 2024 纪录片合集</span></div>
+              <div class="gd-actions"><button class="btn">取消</button><button class="btn danger">删除</button></div>
+            </div>
+          </div>
+          <div style="display:grid;gap:9px;align-content:start">
+            <div class="glass-dialog" style="padding:14px 15px">
+              <div style="display:flex;gap:10px;align-items:flex-start">
+                <span class="soft sm t-amber"><svg class="ico"><use href="#i-warn"/></svg></span>
+                <div><div style="font-size:13px;font-weight:700">请先填写目标目录</div><div style="font-size:12px;color:var(--sub);margin-top:3px">未选择目录时无法创建分类路由。</div></div>
+              </div>
+              <div class="gd-actions" style="margin-top:12px"><button class="btn primary sm">知道了</button></div>
+            </div>
+            <div class="toast-demo">
+              <span class="toast"><span class="ok"><svg class="ico"><use href="#i-check"/></svg></span>已保存，设置立即生效</span>
+              <span class="toast error"><span class="ok err" style="background:rgba(239,68,68,.12)"><svg class="ico"><use href="#i-x"/></svg></span>保存失败：请检查代理地址</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════ 4. 页面示例 ══════════ -->
+  <section class="sec" id="pages">
+    <div class="sec-head">
+      <span class="sec-kicker">04</span>
+      <h2 class="sec-title">页面示例：统一后的桌面端主要页面</h2>
+      <span class="sec-desc">仅调整图标、排版与交互控件，数据与接口不变</span>
+    </div>
+
+    <!-- 4A 仪表盘 -->
+    <div class="page-mock">
+      <div class="pm-head">
+        <div class="pm-title">
+          <span class="soft t-blue"><svg class="ico"><use href="#i-grid"/></svg></span>
+          <div><h3>仪表盘</h3><div class="desc">运行状态 · 空间 · 最近转存 · 实时日志</div></div>
+          <span class="pill green" style="margin-left:4px"><span class="dot"></span>运行中</span>
+          <span class="pill amber">风控冷却 12s</span>
+        </div>
+        <div class="pm-actions">
+          <button class="btn"><svg class="ico"><use href="#i-user"/></svg>默认账户 ▾</button>
+          <button class="btn danger-plain"><svg class="ico"><use href="#i-stop"/></svg>停止运行</button>
+        </div>
+      </div>
+      <div class="pm-body">
+        <div class="stat-row">
+          <div class="stat">
+            <div class="top"><span class="soft sm t-green"><svg class="ico"><use href="#i-check"/></svg></span><span class="lbl">今日转存</span><span class="arr">↗</span></div>
+            <div class="num">18<small>/ 50 条</small></div>
+            <div class="bar"><i style="width:36%"></i></div>
+          </div>
+          <div class="stat">
+            <div class="top"><span class="soft sm t-blue"><svg class="ico"><use href="#i-swap"/></svg></span><span class="lbl">今日分流归档</span><span class="arr">↗</span></div>
+            <div class="num">42<small>项</small></div>
+            <div class="sub">自动匹配规则 3 条</div>
+          </div>
+          <div class="stat">
+            <div class="top"><span class="soft sm t-amber"><svg class="ico"><use href="#i-clock"/></svg></span><span class="lbl">待处理队列</span><span class="arr">↗</span></div>
+            <div class="num">3<small>个任务</small></div>
+            <div class="sub">重试 1 · 等待 2</div>
+          </div>
+          <div class="stat">
+            <div class="top"><span class="soft sm t-purple"><svg class="ico"><use href="#i-spark"/></svg></span><span class="lbl">媒体整理</span><span class="arr">↗</span></div>
+            <div class="num">128<small>部作品</small></div>
+            <div class="sub">今日新增 4 部</div>
+          </div>
+        </div>
+
+        <div class="pm-cols">
+          <div class="subcard">
+            <div class="subcard-t"><span class="soft sm t-folder"><svg class="ico"><use href="#i-folder"/></svg></span> 115 网盘空间 <span class="more">管理账户 →</span></div>
+            <div class="bar" style="height:8px"><i style="width:62%;background:linear-gradient(90deg,#256bf5,#7c3aed)"></i></div>
+            <div class="metric-3">
+              <div class="m"><span>总容量</span><b>12.0 TB</b></div>
+              <div class="m"><span>已使用</span><b>7.44 TB</b></div>
+              <div class="m"><span>剩余可用</span><b>4.56 TB</b></div>
+            </div>
+            <div class="tip" style="margin-top:10px"><svg class="ico"><use href="#i-shield"/></svg>空间不足时转存队列会自动暂停，待清理空间后恢复（可在「系统设置 → 转存控制」关闭此项保护）。</div>
+          </div>
+          <div class="subcard">
+            <div class="subcard-t"><span class="soft sm t-purple"><svg class="ico"><use href="#i-layers"/></svg></span> 全历史分类占比</div>
+            <div style="display:flex;gap:14px;align-items:center">
+              <div class="ring"></div>
+              <div class="legend-list">
+                <span><i style="background:#256bf5"></i>电影 <b style="margin-left:auto;color:var(--text)">54</b></span>
+                <span><i style="background:#7c3aed"></i>电视剧 <b style="margin-left:auto;color:var(--text)">21</b></span>
+                <span><i style="background:#d97706"></i>动漫 <b style="margin-left:auto;color:var(--text)">15</b></span>
+                <span><i style="background:#e11d48"></i>纪录片 <b style="margin-left:auto;color:var(--text)">10</b></span>
+                <span><i style="background:#cbd5e1"></i>其他 <b style="margin-left:auto;color:var(--text)">28</b></span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="pm-cols" style="grid-template-columns:1.4fr .6fr">
+          <div class="subcard" style="padding:12px 14px">
+            <div class="subcard-t"><span class="soft sm t-doc"><svg class="ico"><use href="#i-clock"/></svg></span> 最近转存 <span class="pill gray" style="font-weight:500">最新 20 条</span><span class="more">查看全部 →</span></div>
+            <div style="background:var(--card);border:1px solid var(--line-soft);border-radius:10px;overflow:hidden">
+              <table class="tbl">
+                <thead><tr><th>任务</th><th>类型</th><th>状态</th><th>时间</th></tr></thead>
+                <tbody>
+                  <tr><td><div class="cell-main"><span class="soft sm t-video"><svg class="ico"><use href="#i-play"/></svg></span><div class="tx"><b>沙丘2.Dune.Part.Two.2024.2160p.mkv</b><span>电影 · 22.1 GB</span></div></div></td><td><span class="pill blue">分享</span></td><td><span class="pill green">成功</span></td><td class="mono">14:22</td></tr>
+                  <tr><td><div class="cell-main"><span class="soft sm t-archive"><svg class="ico"><use href="#i-archive"/></svg></span><div class="tx"><b>2026 跨年演唱会合集</b><span>综艺 · 8.4 GB</span></div></div></td><td><span class="pill amber">云下载</span></td><td><span class="pill amber">等待中</span></td><td class="mono">13:58</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+          <div class="subcard">
+            <div class="subcard-t"><span class="soft sm t-green"><svg class="ico"><use href="#i-term"/></svg></span> 实时日志 <span class="pill green" style="font-weight:500">已连接</span></div>
+            <div class="log-box">
+              <div><span class="t">14:22:01</span><span class="g">[转存]</span> 接入目标目录成功</div>
+              <div><span class="t">14:22:03</span><span class="b">[风控]</span> 只读节流 0.5s</div>
+              <div><span class="t">14:22:06</span><span class="y">[队列]</span> 下一个任务出队</div>
+            </div>
+            <div style="display:flex;gap:6px;margin-top:8px">
+              <button class="btn xs">暂停滚动</button>
+              <button class="btn xs">清屏</button>
+              <button class="btn xs" style="margin-left:auto">系统日志 →</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="notes-line" style="margin-top:8px;font-size:12px;color:var(--sub)">
+      <b>统一点：</b>页头图标 + 状态胶囊合并；4 张统计卡沿用柔彩方标语义色；「分类占比」补回缺失的层叠图标；日志区统一终端方标与等宽字体；成功/等待/云下载状态全部胶囊化。
+    </div>
+
+    <!-- 4B 记录查询 -->
+    <div class="page-mock" style="margin-top:16px">
+      <div class="pm-head">
+        <div class="pm-title">
+          <span class="soft t-doc"><svg class="ico"><use href="#i-list"/></svg></span>
+          <div><h3>记录查询</h3><div class="desc">转存记录 · 分流归档 · 重复清理 · 媒体记录</div></div>
+          <span class="pill blue">共 128 条</span>
+        </div>
+        <div class="pm-actions">
+          <button class="btn icon" title="刷新"><svg class="ico"><use href="#i-refresh"/></svg></button>
+          <button class="btn primary-plain"><svg class="ico"><use href="#i-upload"/></svg>手动转存</button>
+        </div>
+      </div>
+      <div class="pm-body">
+        <div class="seg" style="margin-bottom:10px"><button class="on">转存记录</button><button>分流归档</button><button>重复清理</button><button>媒体整理</button><button>STRM 生成</button></div>
+        <div style="display:flex;gap:7px;flex-wrap:wrap;margin-bottom:10px">
+          <span class="chip on">全部 <span class="cnt">128</span></span>
+          <span class="chip">成功 <span class="cnt">96</span></span>
+          <span class="chip">失败 <span class="cnt">12</span></span>
+          <span class="chip">等待中 <span class="cnt">4</span></span>
+          <span class="chip">已跳过 <span class="cnt">16</span></span>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px">
+          <div class="field" style="width:230px"><svg class="ico"><use href="#i-search"/></svg> 搜索标题 / 分享码</div>
+          <div class="field" style="width:118px"><span class="val">全部类型</span><span style="margin-left:auto">▾</span></div>
+          <div class="field" style="width:118px"><span class="val">全部分类</span><span style="margin-left:auto">▾</span></div>
+          <button class="btn sm"><svg class="ico"><use href="#i-filter"/></svg>更多筛选</button>
+          <button class="btn sm danger-plain" style="margin-left:auto"><svg class="ico"><use href="#i-refresh"/></svg>批量重试失败</button>
+        </div>
+        <div style="border:1px solid var(--line);border-radius:10px;overflow:hidden">
+          <table class="tbl">
+            <thead><tr><th>任务</th><th>来源</th><th>类型</th><th>状态</th><th>时间</th><th style="text-align:right">操作</th></tr></thead>
+            <tbody>
+              <tr>
+                <td><div class="cell-main"><span class="soft sm t-video"><svg class="ico"><use href="#i-play"/></svg></span><div class="tx"><b>流浪地球2.2023.2160p.HDR.国语中字.mkv</b><span>@movie_4k_hub · 电影 · 18.6 GB</span></div></div></td>
+                <td><span class="mono">@movie_4k_hub</span></td>
+                <td><span class="pill blue">分享</span></td>
+                <td><span class="pill green"><span class="dot"></span>成功</span></td>
+                <td class="mono">09:12</td>
+                <td><div class="ops"><button class="link" title="详情"><svg class="ico"><use href="#i-info"/></svg></button><button class="link" title="复制名称"><svg class="ico"><use href="#i-copy"/></svg></button><button class="link" title="重新入队"><svg class="ico"><use href="#i-refresh"/></svg></button><button class="link" title="更多"><svg class="ico"><use href="#i-more"/></svg></button></div></td>
+              </tr>
+              <tr>
+                <td><div class="cell-main"><span class="soft sm t-archive"><svg class="ico"><use href="#i-archive"/></svg></span><div class="tx"><b>藏海传 4K 全 40 集 合集</b><span>@hd_series · 电视剧 · 68.2 GB · 上次失败：目录无权限</span></div></div></td>
+                <td><span class="mono">@hd_series</span></td>
+                <td><span class="pill amber">云下载</span></td>
+                <td><span class="pill red"><span class="dot"></span>失败</span></td>
+                <td class="mono">昨天</td>
+                <td><div class="ops"><button class="link" title="详情"><svg class="ico"><use href="#i-info"/></svg></button><button class="link" title="重试"><svg class="ico"><use href="#i-refresh"/></svg></button><button class="link danger" title="删除"><svg class="ico"><use href="#i-trash"/></svg></button><button class="link" title="更多"><svg class="ico"><use href="#i-more"/></svg></button></div></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;font-size:12px;color:var(--muted);flex-wrap:wrap;gap:8px">
+          <span>共 128 项 · 已选 2 项 · 右键 / Shift 连选 · Ctrl+A 全选</span>
+          <div style="display:flex;gap:6px;align-items:center"><button class="btn xs">‹</button><button class="btn xs primary">1</button><button class="btn xs">2</button><button class="btn xs">3</button><button class="btn xs">›</button></div>
+        </div>
+      </div>
+    </div>
+    <div style="margin-top:8px;font-size:12px;color:var(--sub)">
+      <b>统一点：</b>页头补统一图标与计数胶囊；子 Tab 统一分段控件；状态筛选从下拉 + 胶囊混用改为纯胶囊（数量本地已知，不新增请求）；主操作固定右上角；行操作统一图标按钮并带悬浮提示；错误信息保留在标题副行，不额外占列。
+    </div>
+
+    <!-- 4C 订阅 + 设置 并排 -->
+    <div class="grid g2" style="margin-top:16px">
+      <div class="page-mock">
+        <div class="pm-head">
+          <div class="pm-title">
+            <span class="soft t-pink" style="background:rgba(225,29,72,.12);color:#e11d48"><svg class="ico"><use href="#i-tv"/></svg></span>
+            <div><h3>订阅追剧</h3><div class="desc">关键词追更 · 匹配测试 · TMDB 海报墙</div></div>
+            <span class="pill blue">共 23 条</span>
+          </div>
+          <div class="pm-actions"><button class="btn sm primary-plain">＋ 添加订阅</button></div>
+        </div>
+        <div class="pm-body">
+          <div style="display:flex;gap:7px;flex-wrap:wrap;margin-bottom:10px">
+            <span class="chip on">已启用 <span class="cnt">18</span></span>
+            <span class="chip">已停用 <span class="cnt">5</span></span>
+            <button class="btn sm" style="margin-left:auto"><svg class="ico"><use href="#i-filter"/></svg>匹配测试</button>
+          </div>
+          <div class="tip" style="margin-bottom:10px"><svg class="ico"><use href="#i-info"/></svg>可在「账号管理」为每个频道单独设置「仅订阅」或「全盘转存」；命中后自动转存并追更。</div>
+          <div style="display:grid;gap:8px">
+            <div style="display:flex;align-items:center;gap:10px;border:1px solid var(--line);border-radius:10px;padding:9px 10px;background:var(--card)">
+              <span class="soft sm t-pink" style="background:rgba(225,29,72,.12);color:#e11d48"><svg class="ico"><use href="#i-tv"/></svg></span>
+              <div style="flex:1;min-width:0"><b style="font-size:12.5px;display:block">藏海传</b><span style="font-size:11.5px;color:var(--muted)">别名 2 · 最近命中 2 小时前</span></div>
+              <span class="sw on"></span>
+              <button class="link" title="编辑"><svg class="ico"><use href="#i-edit"/></svg></button>
+            </div>
+            <div style="display:flex;align-items:center;gap:10px;border:1px solid var(--line);border-radius:10px;padding:9px 10px;background:var(--card)">
+              <span class="soft sm t-video"><svg class="ico"><use href="#i-play"/></svg></span>
+              <div style="flex:1;min-width:0"><b style="font-size:12.5px;display:block">沙丘</b><span style="font-size:11.5px;color:var(--muted)">别名 1 · 最近命中 昨天</span></div>
+              <span class="sw"></span>
+              <button class="link" title="编辑"><svg class="ico"><use href="#i-edit"/></svg></button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="page-mock">
+        <div class="pm-head">
+          <div class="pm-title">
+            <span class="soft t-doc"><svg class="ico"><use href="#i-gear"/></svg></span>
+            <div><h3>系统设置</h3><div class="desc">转存控制 · 通知 · 备份 · 媒体策略</div></div>
+            <span class="pill amber">● 有未保存的更改</span>
+          </div>
+          <div class="pm-actions">
+            <button class="btn sm"><svg class="ico"><use href="#i-shield"/></svg>系统自检</button>
+            <button class="btn sm primary">保存设置</button>
+          </div>
+        </div>
+        <div class="pm-body">
+          <div class="seg" style="margin-bottom:10px"><button class="on">转存控制</button><button>通知推送</button><button>WebDAV 备份</button><button>媒体策略</button></div>
+          <div class="tip" style="margin-bottom:10px"><svg class="ico"><use href="#i-info"/></svg><span><strong>作用域提示：</strong>转存开关、每日上限、体积下限按当前工作区「<strong>默认账户</strong>」独立保存；Telegram 相关配置为全局共享。</span></div>
+          <div class="set-grid">
+            <div class="switch-pill on"><div class="m"><b>分享转存</b><span>开启后自动处理频道分享链接</span></div><span class="sw on"></span></div>
+            <div class="switch-pill on"><div class="m"><b>云下载</b><span>支持磁力 / ED2K 离线任务</span></div><span class="sw on"></span></div>
+            <div class="switch-pill"><div class="m"><b>空间不足自动暂停</b><span>剩余空间低于阈值时暂停队列</span></div><span class="sw"></span></div>
+            <div class="switch-pill"><div class="m"><b>同名去重</b><span>目标目录已存在同名内容时跳过</span></div><span class="sw on"></span></div>
+          </div>
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:10px">
+            <div class="stepper"><button>−</button><span class="v">30</span><button>+</button></div><span style="font-size:12px;color:var(--muted)">秒 · 转存间隔</span>
+            <div class="stepper"><button>−</button><span class="v">50</span><button>+</button></div><span style="font-size:12px;color:var(--muted)">条 · 每日上限</span>
+          </div>
+          <div class="secret" style="margin-top:10px">
+            <div class="k"><b>115 Cookie</b>当前使用 Cookie 登录（海外 VPS）</div>
+            <span class="st"><svg class="ico" style="width:13px;height:13px"><use href="#i-check"/></svg>已配置（不回显）</span>
+            <button class="btn xs">更换</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div style="margin-top:8px;font-size:12px;color:var(--sub)">
+      <b>统一点：</b>订阅标题 emoji 改为柔彩方标；订阅列表项统一开关胶囊与图标操作；设置页布尔项统一开关胶囊卡片、说明统一虚线提示条、敏感凭据统一「已配置（不回显）+ 更换」，全部沿用现有全局样式类。
+    </div>
+  </section>
+
+  <!-- ══════════ 5. 移动端 ══════════ -->
+  <section class="sec" id="mobile">
+    <div class="sec-head">
+      <span class="sec-kicker">05</span>
+      <h2 class="sec-title">移动端：延续网盘文件的扁平行 + 底部面板语言</h2>
+      <span class="sec-desc">390 × 780 · 触控热区 ≥ 32px · 不使用悬停交互</span>
+    </div>
+    <div class="phones">
+      <!-- 手机 1：记录查询列表 -->
+      <div class="phone">
+        <div class="p-notch"></div>
+        <div class="p-screen">
+          <div class="p-scroll">
+            <div class="p-head">
+              <span class="soft t-doc"><svg class="ico"><use href="#i-list"/></svg></span>
+              <h3>记录查询</h3>
+              <span class="pill blue" style="margin-left:auto">128 条</span>
+              <button class="btn icon" style="width:34px;height:34px"><svg class="ico"><use href="#i-refresh"/></svg></button>
+            </div>
+            <div class="m-chips">
+              <span class="chip on">全部</span>
+              <span class="chip">成功</span>
+              <span class="chip">失败</span>
+              <span class="chip">等待中</span>
+              <span class="chip">已跳过</span>
+            </div>
+            <div class="m-rec">
+              <div class="top">
+                <span class="soft t-video"><svg class="ico"><use href="#i-play"/></svg></span>
+                <div class="tx">
+                  <b>流浪地球2.2023.2160p.HDR.国语中字.mkv</b>
+                  <div class="meta"><span class="pill blue">分享</span><span>电影 · 18.6 GB</span></div>
+                </div>
+              </div>
+              <div class="foot"><span>09:12 · 目标：/媒体库/电影</span><div class="acts"><button class="btn xs">重试</button><button class="btn xs danger-plain">删除</button></div></div>
+            </div>
+            <div class="m-rec">
+              <div class="top">
+                <span class="soft t-archive"><svg class="ico"><use href="#i-archive"/></svg></span>
+                <div class="tx">
+                  <b>藏海传 4K 全 40 集 合集</b>
+                  <div class="meta"><span class="pill amber">云下载</span><span>电视剧 · 68.2 GB</span></div>
+                </div>
+              </div>
+              <div class="foot"><span>昨天 · 失败</span><div class="acts"><button class="btn xs">重试</button><button class="btn xs danger-plain">删除</button></div></div>
+            </div>
+            <div class="m-rec">
+              <div class="top">
+                <span class="soft t-sub"><svg class="ico"><use href="#i-sub"/></svg></span>
+                <div class="tx">
+                  <b>沙丘2.Dune.Part.Two.2024.2160p.WEB-DL.mkv</b>
+                  <div class="meta"><span class="pill green">成功</span><span>电影 · 22.1 GB</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="m-dock">
+            <div class="dh"><span>已选 2 项 · 共 86.8 GB</span><span style="border:0;color:var(--primary)">取消选择</span></div>
+            <div class="dg">
+              <button class="it"><span class="soft t-blue"><svg class="ico"><use href="#i-refresh"/></svg></span>重试</button>
+              <button class="it"><span class="soft t-folder"><svg class="ico"><use href="#i-folder"/></svg></span>归档</button>
+              <button class="it"><span class="soft t-doc"><svg class="ico"><use href="#i-copy"/></svg></span>复制</button>
+              <button class="it danger"><span class="soft t-red"><svg class="ico"><use href="#i-trash"/></svg></span>删除</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 手机 2：底部操作面板 -->
+      <div class="phone">
+        <div class="p-notch"></div>
+        <div class="p-screen">
+          <div class="p-scroll" style="filter:brightness(.55)">
+            <div class="p-head">
+              <span class="soft t-folder"><svg class="ico"><use href="#i-folder"/></svg></span>
+              <h3>网盘文件</h3>
+              <span class="pill blue" style="margin-left:auto">128 项</span>
+            </div>
+            <div class="m-rec"><div class="top"><span class="soft t-video"><svg class="ico"><use href="#i-play"/></svg></span><div class="tx"><b>流浪地球2.2023.2160p.HDR.mkv</b><div class="meta"><span>18.6 GB · 2026-12-14</span></div></div></div></div>
+            <div class="m-rec"><div class="top"><span class="soft t-archive"><svg class="ico"><use href="#i-archive"/></svg></span><div class="tx"><b>2026 跨年演唱会合集</b><div class="meta"><span>8.4 GB · 2026-12-20</span></div></div></div></div>
+          </div>
+          <div class="sheet">
+            <div class="grab"></div>
+            <h4>流浪地球2.2023.2160p.HDR.mkv</h4>
+            <div class="sh-sub">视频 · 18.6 GB · 2026-12-14 21:08</div>
+            <div class="tiles">
+              <div class="tile primary"><span class="soft sm t-blue"><svg class="ico"><use href="#i-play"/></svg></span>查看详情</div>
+              <div class="tile"><span class="soft sm t-green"><svg class="ico"><use href="#i-copy"/></svg></span>复制名称</div>
+              <div class="tile"><span class="soft sm t-folder"><svg class="ico"><use href="#i-folder"/></svg></span>移动到</div>
+              <div class="tile"><span class="soft sm t-doc"><svg class="ico"><use href="#i-edit"/></svg></span>重命名</div>
+            </div>
+            <div class="rows">
+              <div class="row"><svg class="ico"><use href="#i-link"/></svg>复制路径</div>
+              <div class="row"><svg class="ico"><use href="#i-star"/></svg>收藏到常用</div>
+              <div class="row"><svg class="ico"><use href="#i-copy"/></svg>复制</div>
+              <div class="row"><svg class="ico"><use href="#i-upload"/></svg>粘贴到此处</div>
+            </div>
+            <div class="row danger" style="display:flex;align-items:center;gap:8px;padding:9px 10px;border-radius:10px;font-size:12.5px"><svg class="ico"><use href="#i-trash"/></svg>删除</div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="card pad" style="margin-top:14px">
+      <h4>移动端交互规范清单</h4>
+      <div class="check-list">
+        <div class="check"><span class="n">1</span><div><b>触控与密度</b><span>列表行高 ≥ 52px，图标 38px 柔彩方标；按钮与关闭热区 ≥ 32px；文字允许两行截断并支持气泡查看全文。</span></div></div>
+        <div class="check"><span class="n">2</span><div><b>多选与底部栏</b><span>默认不显示复选框，长按/点击进入多选；底部悬浮栏挂载 <code>body</code> 并预留列表滚动空间；只保留核心动作 + 危险操作隔离。</span></div></div>
+        <div class="check"><span class="n">3</span><div><b>筛选与排序</b><span>筛选用横滑胶囊条（实心蓝激活）；排序/更多筛选收进底部面板或下拉按钮，不堆叠多行下拉框。</span></div></div>
+        <div class="check"><span class="n">4</span><div><b>弹层与菜单</b><span>全部使用底部上滑面板（打开 / 详情 / 移动 / 重命名宫格 + 次级操作两列），删除独立底部红条；所有下拉显式 <code>trigger="click"</code>。</span></div></div>
+        <div class="check"><span class="n">5</span><div><b>横向溢出</b><span>路径、标签、筛选条统一横滑 + 渐隐箭头提示，固定操作（返回/复制/收藏）置于滚动区外侧。</span></div></div>
+        <div class="check"><span class="n">6</span><div><b>双列布局</b><span>禁止 CSS 多列瀑布流，统一显式双列 Grid + 手动均衡分组；单卡配置用全宽单列。</span></div></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════ 6. 落地清单 ══════════ -->
+  <section class="sec" id="rollout">
+    <div class="sec-head">
+      <span class="sec-kicker">06</span>
+      <h2 class="sec-title">落地范围与零影响说明</h2>
+      <span class="sec-desc">先确认稿，确认后再改代码</span>
+    </div>
+    <div class="grid g2">
+      <div class="card pad">
+        <h4>按模块落地清单</h4>
+        <div class="check-list" style="grid-template-columns:1fr">
+          <div class="check"><span class="n">1</span><div><b>全局壳层（Layout / 侧栏 / 顶栏）</b><span>侧栏导航图标统一柔彩方标或统一线性风格；顶栏状态胶囊与移动端状态下拉统一视觉；保持现有菜单结构与路由。</span></div></div>
+          <div class="check"><span class="n">2</span><div><b>仪表盘</b><span>统计卡统一方标语义色；空间 / 分类占比 / 最近转存 / 实时日志统一卡片头部方标、状态胶囊与等宽数值。</span></div></div>
+          <div class="check"><span class="n">3</span><div><b>记录查询 / 订阅追剧 / 匹配规则</b><span>页头补图标与计数胶囊；筛选下拉与胶囊混用统一为胶囊优先；移除正文 emoji；表格状态胶囊化、行操作图标化。</span></div></div>
+          <div class="check"><span class="n">4</span><div><b>转存整理 / 媒体中心 / 系统设置</b><span>布尔开关统一胶囊开关卡；说明统一虚线提示条；敏感凭据统一「已配置（不回显）+ 更换」；数字统一胶囊步进器；弹窗标题带方标。</span></div></div>
+          <div class="check"><span class="n">5</span><div><b>移动端全局</b><span>统一扁平列表行范本；底部操作栏 / 底部面板视觉对齐网盘文件；分页、筛选、状态胶囊统一触控尺寸。</span></div></div>
+        </div>
+      </div>
+      <div class="card pad">
+        <h4>风控与行为零影响</h4>
+        <div style="display:grid;gap:8px">
+          <div class="tip"><svg class="ico"><use href="#i-info"/></svg><span>本次仅调整样式、图标、文案与交互控件形态，<b>不新增任何接口请求</b>，不改动轮询频率、缓存与队列逻辑。</span></div>
+          <div class="tip ok"><svg class="ico"><use href="#i-shield"/></svg><span><b>Cookie 登录 / 海外 VPS 风控边界不变：</b>不新增输入即搜、自动刷新、自动统计、批量重试等隐式触发；所有写操作仍受原有冷却与串行保护。</span></div>
+          <div class="tip warn"><svg class="ico"><use href="#i-warn"/></svg><span>现有已达标模块（网盘文件、确认弹窗、胶囊筛选、提示条等）<b>只做对齐不改结构</b>，避免破坏已上线交互与大文件行数红线。</span></div>
+        </div>
+        <h4 style="margin-top:14px">待确认事项</h4>
+        <div style="font-size:12.5px;color:var(--sub);line-height:1.8">
+          ① 侧栏导航图标是否统一改为柔彩方标（更活泼），还是保留线性图标仅统一尺寸与颜色（更克制）？<br>
+          ② 页面级示例优先落地顺序：先仪表盘 + 记录查询，还是先设置 + 移动端？<br>
+          ③ emoji（如警告标记、订阅标题）是否全部替换为线性图标方标，还是仅移除装饰性 emoji、保留纯文本警示？
+        </div>
+      </div>
+    </div>
+    <div class="footnote">静态高保真原型 · 未修改任何项目源码 · 预览文件：docs/full-ui-preview.html</div>
+  </section>
+</div>
+
+</body>
+</html>

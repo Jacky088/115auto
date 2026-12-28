@@ -2,7 +2,7 @@
   <el-dialog
     :model-value="modelValue"
     title="本地历史备份查看与恢复（data/backups/）"
-    width="740px"
+    width="min(720px, calc(100vw - 48px))"
     align-center
     :close-on-click-modal="!restoringFile"
     :close-on-press-escape="!restoringFile"
@@ -26,7 +26,7 @@
         <el-table-column label="备份时间" width="160">
           <template #default="{ row }">{{ row.mtime_str || (row.mtime ? fmtTime(row.mtime) : '-') }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="190" fixed="right">
+        <el-table-column label="操作" width="168" align="center" fixed="right">
           <template #default="{ row }">
             <div class="table-actions">
               <el-button
@@ -240,11 +240,5 @@ defineExpose({
   gap: 8px;
   font-size: 13px;
   color: var(--text-muted);
-}
-
-.table-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
 }
 </style>

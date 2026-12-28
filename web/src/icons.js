@@ -6,11 +6,14 @@
  */
 import {
   ArrowDown,
+  ArrowRight,
+  ArrowUp,
   Back,
   Bell,
   Brush,
   Calendar,
   CaretRight,
+  Clock,
   CircleCheck,
   CircleCheckFilled,
   CircleClose,
@@ -63,11 +66,14 @@ import {
 
 export default {
   ArrowDown,
+  ArrowRight,
+  ArrowUp,
   Back,
   Bell,
   Brush,
   Calendar,
   CaretRight,
+  Clock,
   CircleCheck,
   CircleCheckFilled,
   CircleClose,

@@ -96,9 +96,15 @@ def test_backfill_base_title_normalizes_release_variants():
     assert b("伟大的长征 全39集 S01E01-E03 4K") == "伟大的长征"
     assert b("The.Show.2025.S01E01.2160p.WEB-DL.H265") == "theshow"
     assert b("某剧 第二季 更至12集") == "某剧"
-    # 同剧不同发布格式仍能跨帖匹配
+    # 同剧不同发布格式仍能跨帖匹配；第 1 季（S01）与无季号（第03集/EP03）互认，S02 仍严格隔离
     assert episode_backfill._match_post(
         "伟大的长征 (2026) S01E03 2160p WEB-DL H265 https://115.com/s/x", "伟大的长征", 1, 5) == 3
+    assert episode_backfill._match_post(
+        "伟大的长征 第03集 2160p https://115.com/s/x", "伟大的长征", 1, 5) == 3
+    assert episode_backfill._match_post(
+        "伟大的长征 S01E03 2160p https://115.com/s/x", "伟大的长征", None, 5) == 3
+    assert episode_backfill._match_post(
+        "伟大的长征 第03集 2160p https://115.com/s/x", "伟大的长征", 2, 5) is None
     assert episode_backfill._match_post(
         "尚公主 (2026) S01E03 2160p https://115.com/s/x", "伟大的长征", 1, 5) is None
     assert episode_backfill._match_post(

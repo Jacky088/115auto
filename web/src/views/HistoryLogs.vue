@@ -1,20 +1,22 @@
 <template>
-  <el-card shadow="never" class="page-card">
-    <template #header>
-      <div class="card-head">
-        <div class="title-with-badge">
-          <span class="card-title">系统日志</span>
-          <el-tag size="small" class="count-tag">共 {{ total }} 条日志</el-tag>
-          <span class="tip">系统自动保留最近 7 天日志，到期自动清理</span>
-        </div>
-        <el-button :loading="exporting" :disabled="exporting" @click="exportTxt">
-          {{ selDate ? '导出当天全部日志' : '导出近 7 天全部日志' }}
-        </el-button>
-      </div>
+  <div class="history-page">
+  <PageHeader
+    title="系统日志"
+    icon="term"
+    tone="green"
+    desc="系统自动保留最近 7 天日志，到期自动清理"
+  >
+    <template #actions>
+      <el-tag size="small" class="count-tag">共 {{ total }} 条日志</el-tag>
+      <el-button :loading="exporting" :disabled="exporting" @click="exportTxt">
+        {{ selDate ? '导出当天全部日志' : '导出近 7 天全部日志' }}
+      </el-button>
     </template>
+  </PageHeader>
+  <el-card shadow="never" class="page-card">
 
     <div v-if="daysError" class="tip-box is-warn mb12" style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap">
-      <span>⚠️ 按天统计加载失败：{{ daysError }}（已为你回退查询最近 7 天日志）</span>
+      <span>按天统计加载失败：{{ daysError }}（已为你回退查询最近 7 天日志）</span>
       <el-button size="small" type="warning" plain @click="loadDays()">重新加载</el-button>
     </div>
 
@@ -72,9 +74,11 @@
       <el-table-column label="时间" width="165">
         <template #default="{ row }">{{ fmtDateTimeSec(row.created_at) }}</template>
       </el-table-column>
-      <el-table-column label="级别" width="80">
+      <el-table-column label="级别" width="92">
         <template #default="{ row }">
-          <el-tag :type="levelTag(row.level)" size="small">{{ levelLabel[row.level] || row.level }}</el-tag>
+          <span class="ui-pill" :class="`is-${levelTone(row.level)}`">
+            <span class="dot"></span>{{ levelLabel[row.level] || row.level }}
+          </span>
         </template>
       </el-table-column>
       <el-table-column label="工作区" width="130">
@@ -82,8 +86,13 @@
           <span>{{ row.account_id ? accountLabel(row.account_id) : '系统' }}</span>
         </template>
       </el-table-column>
-      <el-table-column prop="module" label="模块" width="115">
-        <template #default="{ row }"><span>{{ moduleLabel(row.module) }}</span></template>
+      <el-table-column prop="module" label="模块" width="132">
+        <template #default="{ row }">
+          <div class="title-cell">
+            <SoftIcon name="term" tone="doc" size="sm" />
+            <span>{{ moduleLabel(row.module) }}</span>
+          </div>
+        </template>
       </el-table-column>
       <el-table-column label="内容" min-width="480">
         <template #default="{ row }">
@@ -96,7 +105,9 @@
       <el-empty v-if="!loading && !items.length" :image-size="56" description="暂无符合条件的日志记录" />
       <div v-for="row in items" :key="row.id || row.created_at + row.message" class="m-card-item">
         <div class="m-card-head">
-          <el-tag :type="levelTag(row.level)" size="small">{{ levelLabel[row.level] || row.level }}</el-tag>
+          <span class="ui-pill" :class="`is-${levelTone(row.level)}`">
+            <span class="dot"></span>{{ levelLabel[row.level] || row.level }}
+          </span>
           <span class="m-card-meta">
             {{ row.account_id ? accountLabel(row.account_id) : '系统' }} · {{ moduleLabel(row.module) }} · {{ fmtDateTimeSec(row.created_at) }}
           </span>
@@ -111,6 +122,7 @@
                    v-model:current-page="page" v-model:page-size="size"
                    @current-change="load" @size-change="onSizeChange" />
   </el-card>
+  </div>
 </template>
 
 <script setup>
@@ -152,7 +164,7 @@ const filter = reactive({ level: '', module: '', search: '' })
 // 切换每页条数：回到第 1 页并重新加载
 const onSizeChange = () => { page.value = 1; load() }
 
-const levelTag = (lv) => ({ info: 'info', warn: 'warning', error: 'danger' }[lv] || 'info')
+const levelTone = (lv) => ({ info: 'blue', warn: 'amber', error: 'red' }[lv] || 'blue')
 const levelLabel = LOG_LEVEL_LABELS
 
 const dayLabel = (d) => {

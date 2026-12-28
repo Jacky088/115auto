@@ -4,7 +4,7 @@
     <el-card shadow="never" class="ov-card space-card">
       <template #header>
         <div class="ov-header">
-          <span class="ov-title">115 空间</span>
+          <span class="ov-title title-with-soft"><SoftIcon name="folder" tone="amber" size="sm" />115 空间</span>
           <span v-if="space.total" class="space-badge" :class="spaceLevel">
             <span class="space-badge-dot"></span>
             {{ spaceRatioLabel }}
@@ -58,7 +58,7 @@
       <template #header>
         <div class="ov-header">
           <div class="ov-title-group">
-            <span class="ov-title">转存分类占比</span>
+            <span class="ov-title title-with-soft"><SoftIcon name="layers" tone="purple" size="sm" />转存分类占比</span>
             <el-tooltip content="统计已成功转存及已提交云下载的有效记录" placement="top" effect="dark">
               <el-icon class="info-tip-icon" :size="14" tabindex="0"><InfoFilled /></el-icon>
             </el-tooltip>

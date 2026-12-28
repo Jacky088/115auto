@@ -54,6 +54,13 @@
    - **敏感凭据/密钥输入统一隐匿与更换规范**：全站所有敏感凭据字段（如 API Key、Token、密码、Secret、WebDAV 凭据等），保存后界面**必须自动隐去明文输入框**，仅展示脱敏/已配置状态（`✓ 已配置（不回显）` 等绿标）与「更换」按钮；点击「更换」后才展开输入框与独立「保存」按钮（参考 `WebDAVSettings.vue` 与 `MediaStrmCard.vue`），且接口返回前端时禁止下发明文密钥。
    - **下拉菜单文字不准截断规范**：全站所有 `<el-select>` 下拉框**严禁**添加 `fit-input-width` 属性锁死弹层宽度，避免窄触发器导致选项文字被截断为 `…`（如 `云...`）；同时由 `web/src/style.css` 全局保证 `.el-select__popper .el-select-dropdown` 采用 `width: max-content !important; min-width: 100%; max-width: 92vw;`，确保弹层至少与输入框等宽且长选项可自动撑开完整展示。
    - **截断文案气泡完整展示规范**：全站所有因布局限制采用单行省略（`text-overflow: ellipsis`）或多行截断（`-webkit-line-clamp`）的文案（如 `.feature-hint`、长路径、长标题等），**严禁**为迁就文字而破坏既有布局；必须通过全局 `installEllipsisTooltips`（[ellipsisTip.js](web/src/composables/ellipsisTip.js)）在桌面端鼠标悬停、移动端点击时自动弹出深色气泡展示完整文案（如有额外完整文案可挂载 `data-full-tip` 属性），确保任何情况下用户都能查看全文。
+   - **移动端触控、悬浮层与布局规范**：
+     - **可点击/可关闭标签（`el-tag`、`closable`、`bookmark-tag`）**：禁止使用 `size="small"` 裸排充当交互按钮，统一保证桌面端 `min-height: 28px`、移动端（`≤768px`）`min-height: 32px` 且 `×` 关闭图标热区 `≥18×18px`（由 `web/src/styles/element-widgets.css` 全局兜底）；与上方搜索/工具区必须保留 `≥10px` 间距。
+     - **底部悬浮栏（`position: fixed`）**：必须使用 `<Teleport to="body">` 避开父容器滚动与合成层裁剪；居中统一用 `left: 0; right: 0; margin: 0 auto` + 独立上下滑入过渡（禁止与 `transform: translateX(-50%)` 混用），移动端按钮高度 `≥32~34px`。
+     - **下拉菜单与右键菜单**：所有 `<el-dropdown>` 必须显式指定 `trigger="click"`（避免手机触屏下默认 `hover` 失灵）；桌面自定义右键菜单（如 `FileContextMenu`）必须在移动端/无悬停设备（`<=768px` 或 `hover: none`）屏蔽。
+     - **横滑容器与固定操作**：路径栏、日期栏、分类胶囊等可能溢出的横向条优先复用 `ScrollStrip.vue` 提供渐隐/箭头提示，左侧返回与右侧复制/收藏等固定图标必须置于滚动区外侧，防止被裁切。
+     - **多卡片双列布局**：**严禁**使用 CSS `column-count` / `columns: 2`（易导致左空右堆与卡片跳列），统一使用显式双列 CSS Grid（`grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 16px;`）+ `.cfg-col`/`.settings-col` 手动均衡分组；单卡分组使用全宽 `1fr`。
+     - **网盘文件图标统一**：网盘列表（桌面/手机）、详情弹窗与底部操作面板统一复用 `FileTypeIcon.vue` 柔彩圆角方标，确保双端视觉一致。
 
 ---
 

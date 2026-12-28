@@ -53,7 +53,7 @@
     </div>
 
     <!-- 115 扫码对话框 -->
-    <el-dialog v-model="qrVisible" title="115 扫码登录" :width="'min(380px, calc(100vw - 36px))'" align-center destroy-on-close @close="stopQrPoll">
+    <el-dialog v-model="qrVisible" title="115 扫码登录" :width="'min(420px, calc(100vw - 48px))'" align-center destroy-on-close @close="stopQrPoll">
       <div style="text-align: center; min-height: 220px">
         <template v-if="qr.svg">
           <!-- 后端生成的 SVG 改用 data URI 承载：不再以 v-html 直插外部接口数据 -->
@@ -61,8 +61,8 @@
                @click="createQr" @keydown.enter="createQr" @keydown.space.prevent="createQr">
             <img :src="qrSvgUrl" alt="115 登录二维码">
           </div>
-          <p v-if="qr.err" class="qr-err">❌ {{ qr.err }}</p>
-          <p v-else-if="qr.scanned" style="color: var(--el-color-success); margin: 4px">✅ 已扫描，请在手机上确认</p>
+          <p v-if="qr.err" class="qr-err">{{ qr.err }}</p>
+          <p v-else-if="qr.scanned" style="color: var(--el-color-success); margin: 4px">已扫描，请在手机上确认</p>
           <p v-else style="color: var(--text-muted); font-size: var(--fs-caption)">请用 115 App 扫码，点击二维码可刷新</p>
         </template>
         <el-button v-else type="primary" :loading="qr.loading" @click="createQr">生成二维码</el-button>

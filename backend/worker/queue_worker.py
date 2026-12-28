@@ -52,6 +52,30 @@ from .queue_guard import (  # noqa: F401
 )
 
 
+def _supplement_dest_ids(cid: int, snap: dict, target: str) -> tuple[list[str], str]:
+    """转存成功后补录落盘顶层条目 id；首次查不到时自动重试一次，仍失败返回可见告警文案。
+
+    仅当快照确实带有候选文件名/顶层名时才会发起目录列表请求，避免无意义的 115 读请求。
+    """
+    names = [f.get("fn") for f in (snap.get("files") or [])[:10] if f.get("fn")]
+    names += [n for n in (snap.get("top_names") or [])[:10] if n]
+    if not any(names):
+        return [], ""
+    ids = queue_guard._lookup_dest_ids(cid, snap)
+    if ids:
+        return ids, ""
+    try:
+        time.sleep(0.4 * max(1.0, float(pan.pace_factor() or 1)))
+    except Exception:
+        pass
+    ids = queue_guard._lookup_dest_ids(cid, snap)
+    if ids:
+        return ids, ""
+    msg = "转存已成功，但未能自动记录落盘条目，请前往「记录查询 → 补全落盘记录」补齐，否则自动分流可能按未知分类跳过"
+    logstream.warn("transfer", f"{msg}（目标目录：{target}）")
+    return [], msg
+
+
 def _process_one(job: dict):
     """同步执行一次转存（跑在线程池）。"""
     aid = int(job.get("account_id") or 1)
@@ -337,17 +361,19 @@ def _process_one_inner(job: dict, aid: int):
         raise RuntimeError("转存接口已返回成功，但反查目标目录暂未查到文件（多为 115 落库延迟，"
                            "系统将自动重试确认，无需手动处理）；多次重试仍失败时，"
                            "请到 115 网页核对目标目录或检查回收站")
-    # 重试预检命中或「文件已接收」跳过了 _verify_receive，此处尽力补录 dest_ids，
-    # 避免 transfers.dest_ids 为空导致自动归档的「转存分类联动」把文件当成未知分类跳过。
-    if confirmed and not found.get("ids"):
-        found["ids"] = queue_guard._lookup_dest_ids(cid, snap)
+    # 重试预检命中或「文件已接收」跳过了 _verify_receive，或反查虽命中但条目 id 未取到时，
+    # 补录 dest_ids（失败自动重试一次并写可见告警），避免自动归档分类联动把文件当未知分类跳过。
+    dest_warn = ""
+    if not found.get("ids"):
+        ids, dest_warn = _supplement_dest_ids(cid, snap, target)
+        found["ids"] = ids
 
     dest_ids = json.dumps([str(i) for i in (found.get("ids") or [])], ensure_ascii=False) \
         if found.get("ids") else ""
     changed = db.execute("UPDATE transfers SET status='success', title=?, size=?, file_count=?, "
-                         "dest_cid=?, dest_ids=?, force_dedup=0, finished_at=?, running_at=NULL, next_retry_at=NULL"
+                         "dest_cid=?, dest_ids=?, error=?, force_dedup=0, finished_at=?, running_at=NULL, next_retry_at=NULL"
                          " WHERE id=? AND status='running'",
-                         (title, snap["total_size"], file_total, cid, dest_ids,
+                         (title, snap["total_size"], file_total, cid, dest_ids, dest_warn,
                           time.time(), job["id"]))
     if changed == 0:
         # 看门狗已把本任务重新排队（或已被人工终止）：旧线程迟到返回不能再改终态，

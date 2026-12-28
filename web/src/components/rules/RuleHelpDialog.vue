@@ -2,7 +2,7 @@
   <el-dialog
     :model-value="modelValue"
     title="匹配规则使用帮助"
-    :width="'min(780px, calc(100vw - 36px))'"
+    :width="'min(720px, calc(100vw - 48px))'"
     align-center
     @update:model-value="emit('update:modelValue', $event)"
   >

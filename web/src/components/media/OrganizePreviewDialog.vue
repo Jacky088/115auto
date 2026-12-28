@@ -1,5 +1,5 @@
 <template>
-  <el-dialog :model-value="visible" class="media-dialog" title="目录整理预览 — 确认后执行" :width="'min(920px, calc(100vw - 36px))'" align-center
+  <el-dialog :model-value="visible" class="media-dialog" title="目录整理预览 — 确认后执行" :width="'min(860px, calc(100vw - 48px))'" align-center
              @update:model-value="(v) => emit('update:visible', v)">
     <el-alert
       v-if="!orgPendingItems.length"
@@ -17,7 +17,7 @@
         {{ fromCache ? '暂存的预览缓存，确认后重新扫描执行' : '预览快照，确认后重新扫描执行' }}
       </span>
     </div>
-    <div v-if="scanStats" class="skip-stats">
+    <div v-if="scanStats" class="tip-box skip-stats mb12">
       已过滤：非视频 {{ scanStats.non_video || 0 }} ·
       类型互斥 {{ scanStats.media_type_skip || 0 }} ·
       花絮广告 {{ scanStats.extra_skip || 0 }} ·
@@ -94,7 +94,7 @@
       <el-table-column label="现位置 → 目标" min-width="300" show-overflow-tooltip>
         <template #default="{ row }">
           <span style="color: var(--saas-text-sub)">{{ row.orig_path }}</span>
-          <span style="margin: 0 4px">➔</span>
+          <span style="margin: 0 4px">→</span>
           <span>{{ row.target_path }}/{{ row.target_name }}</span>
         </template>
       </el-table-column>
@@ -137,7 +137,7 @@
       <el-button :disabled="confirming" @click="emit('rescan')">重新扫描</el-button>
       <el-button :disabled="confirming" @click="emit('update:visible', false)">取消</el-button>
       <el-button type="primary" :loading="confirming" :disabled="!orgSelectedCount" @click="onConfirm">
-        🚀 确认执行（已选 {{ orgSelectedCount }} / {{ pending }} 个文件）
+        确认执行（已选 {{ orgSelectedCount }} / {{ pending }} 个文件）
       </el-button>
     </template>
   </el-dialog>

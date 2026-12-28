@@ -57,9 +57,11 @@
         <el-table-column prop="created_at" label="添加时间" width="160">
           <template #default="{ row }">{{ fmtTime(row.created_at) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="84" fixed="right">
+        <el-table-column label="操作" width="76" align="center" fixed="right">
           <template #default="{ row }">
-            <el-button type="danger" text @click="delBlacklistItem(row)">删除</el-button>
+            <div class="table-actions">
+              <el-button type="danger" text size="small" @click="delBlacklistItem(row)">删除</el-button>
+            </div>
           </template>
         </el-table-column>
       </el-table>
@@ -129,15 +131,16 @@
             </span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="252" fixed="right">
+        <el-table-column label="操作" width="224" align="center" fixed="right">
           <template #default="{ row }">
             <div class="table-actions">
-              <el-button text type="primary" @click="openDetail(row)">详情</el-button>
-              <el-button type="primary" text @click="releaseHit(row, false)">放行</el-button>
+              <el-button text type="primary" size="small" @click="openDetail(row)">详情</el-button>
+              <el-button type="primary" text size="small" @click="releaseHit(row, false)">放行</el-button>
               <el-button
                 v-if="canRemoveRule(row)"
                 type="warning"
                 text
+                size="small"
                 @click="releaseHit(row, true)"
               >放行并移除该词</el-button>
             </div>
@@ -175,7 +178,7 @@
     </template>
 
     <!-- 拦截详情弹窗 -->
-    <el-dialog v-model="detailVisible" title="拦截详情" :width="'min(640px, calc(100vw - 36px))'" align-center>
+    <el-dialog v-model="detailVisible" title="拦截详情" :width="'min(720px, calc(100vw - 48px))'" align-center>
       <el-descriptions :column="2" border size="small" v-if="detailRow">
         <el-descriptions-item label="时间">{{ fmtTime(detailRow.created_at) }}</el-descriptions-item>
         <el-descriptions-item label="来源频道">
@@ -206,7 +209,7 @@
     </el-dialog>
 
     <!-- 文件名正则帮助 -->
-    <el-dialog v-model="regexHelpVisible" title="文件名正则说明" :width="'min(780px, calc(100vw - 36px))'" align-center>
+    <el-dialog v-model="regexHelpVisible" title="文件名正则说明" :width="'min(720px, calc(100vw - 48px))'" align-center>
       <div class="help-body">
         <h4>一、作用机制</h4>
         <p>

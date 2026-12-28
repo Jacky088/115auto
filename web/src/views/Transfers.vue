@@ -1,15 +1,17 @@
 <template>
-  <el-card shadow="never" class="page-card">
-    <template #header>
-      <div class="card-head">
-        <div class="title-with-badge">
-          <span class="card-title">记录查询</span>
-          <el-tag v-if="activeTab === 'records'" size="small" class="count-tag">共 {{ total }} 条转存</el-tag>
-          <el-tag v-else-if="activeTab === 'ledger'" size="small" class="count-tag">共 {{ ledgerTotal }} 条分流</el-tag>
-        </div>
-      </div>
+  <div class="transfers-page">
+  <PageHeader
+    title="记录查询"
+    icon="list"
+    tone="doc"
+    desc="查看转存、分流归档、整理刮削与重复清理的执行记录"
+  >
+    <template #actions>
+      <el-tag v-if="activeTab === 'records'" size="small" class="count-tag">共 {{ total }} 条转存</el-tag>
+      <el-tag v-else-if="activeTab === 'ledger'" size="small" class="count-tag">共 {{ ledgerTotal }} 条分流</el-tag>
     </template>
-
+  </PageHeader>
+  <el-card shadow="never" class="page-card">
     <el-tabs v-model="activeTab">
       <!-- ============ Tab 1：转存记录 ============ -->
       <el-tab-pane label="转存记录" name="records" lazy>
@@ -36,7 +38,7 @@
             <el-option v-for="(v, k) in statusLabel" :key="k" :label="v" :value="k" />
             <el-option label="失败 / 已拦截" value="failed,blocked" />
           </el-select>
-          <el-select v-model="filter.category" placeholder="分类" clearable style="width: 115px" @change="loadFromFirstPage">
+          <el-select v-model="filter.category" placeholder="分类" clearable style="width: 120px" @change="loadFromFirstPage">
             <el-option v-for="r in routeOptions" :key="r.category" :label="r.category" :value="r.category" />
           </el-select>
           <el-select v-model="filter.kind" placeholder="类型" clearable style="width: 105px" @change="loadFromFirstPage">
@@ -73,22 +75,28 @@
           <el-table-column prop="created_at" label="时间" width="150">
             <template #default="{ row }">{{ fmtTime(row.created_at) }}</template>
           </el-table-column>
-          <el-table-column prop="title" label="标题" min-width="240">
+          <el-table-column label="标题" min-width="240">
             <template #default="{ row }">
-              <div class="row-title">{{ row.title || row.share_code }}</div>
-              <div v-if="row.error" class="row-error">{{ row.error }}</div>
-              <div v-if="row.inherit_note" class="row-note">{{ row.inherit_note }}</div>
+              <div class="title-cell">
+                <SoftIcon :name="kindMeta(row).icon" :tone="kindMeta(row).tone" size="sm" />
+                <div class="tx">
+                  <div class="row-title">{{ row.title || row.share_code }}</div>
+                  <div v-if="row.error" class="row-error">{{ row.error }}</div>
+                  <div v-if="row.inherit_note" class="row-note">{{ row.inherit_note }}</div>
+                </div>
+              </div>
             </template>
           </el-table-column>
           <el-table-column prop="channel" label="来源" width="120" />
-          <el-table-column prop="category" label="分类" width="85" />
-          <el-table-column prop="kind" label="类型" width="80">
+          <el-table-column prop="category" label="分类" width="98">
             <template #default="{ row }">
-              <el-tag :type="row.kind === 'offline' ? 'warning'
-                              : (row.priority > 0 ? 'danger' : 'primary')" size="small">
-                {{ row.kind === 'offline' ? '云下载'
-                   : (row.priority > 0 ? '补全' : (row.increment ? '追更' : '分享')) }}
-              </el-tag>
+              <CategoryTag v-if="row.category" :category="row.category" />
+              <span v-else style="color: var(--saas-text-sub)">—</span>
+            </template>
+          </el-table-column>
+          <el-table-column prop="kind" label="类型" width="88">
+            <template #default="{ row }">
+              <span class="ui-pill" :class="`is-${kindMeta(row).tone}`">{{ kindMeta(row).label }}</span>
             </template>
           </el-table-column>
           <el-table-column prop="target_dir" label="目标目录" width="150" show-overflow-tooltip />
@@ -97,14 +105,16 @@
           </el-table-column>
           <el-table-column prop="file_count" label="文件数" width="75" />
           <el-table-column prop="attempts" label="尝试次数" width="80" />
-          <el-table-column prop="status" label="状态" width="90">
+          <el-table-column prop="status" label="状态" width="96">
             <template #default="{ row }">
               <el-tooltip :content="row.error" :disabled="!row.error">
-                <el-tag :type="statusTag(row.status)" size="small">{{ statusLabel[row.status] || row.status }}</el-tag>
+                <span class="ui-pill" :class="`is-${transferStatusTone(row.status)}`">
+                  <span class="dot"></span>{{ statusLabel[row.status] || row.status }}
+                </span>
               </el-tooltip>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="220" fixed="right">
+          <el-table-column label="操作" width="144" align="center" fixed="right">
             <template #default="{ row }">
               <TransferRecordActions
                 :row="row"
@@ -126,14 +136,17 @@
           </el-empty>
           <div v-for="row in items" :key="row.id" class="m-card-item">
             <div class="m-card-head">
-              <div class="m-card-title">{{ row.title || row.share_code }}</div>
-              <el-tag :type="statusTag(row.status)" size="small">{{ statusLabel[row.status] || row.status }}</el-tag>
+              <div class="m-card-title m-tr-title">
+                <SoftIcon :name="kindMeta(row).icon" :tone="kindMeta(row).tone" size="sm" />
+                <span class="m-tr-text">{{ row.title || row.share_code }}</span>
+              </div>
+              <span class="ui-pill" :class="`is-${transferStatusTone(row.status)}`">
+                {{ statusLabel[row.status] || row.status }}
+              </span>
             </div>
             <div class="m-card-meta">
-              <el-tag :type="row.kind === 'offline' ? 'warning' : (row.priority > 0 ? 'danger' : 'primary')" size="small">
-                {{ row.kind === 'offline' ? '云下载' : (row.priority > 0 ? '补全' : (row.increment ? '追更' : '分享')) }}
-              </el-tag>
-              <span v-if="row.category">{{ row.category }}</span>
+              <span class="ui-pill" :class="`is-${kindMeta(row).tone}`">{{ kindMeta(row).label }}</span>
+              <CategoryTag v-if="row.category" :category="row.category" size="sm" />
               <span v-if="row.channel">{{ row.channel }}</span>
               <span v-if="row.size">{{ fmtSize(row.size) }}</span>
               <span>{{ fmtTime(row.created_at) }}</span>
@@ -175,14 +188,14 @@
           <el-select v-model="ledgerFilter.rule_id" placeholder="分流规则" clearable style="width: 200px"
                      @change="loadLedgerFromFirstPage">
             <el-option v-for="r in ledgerRules" :key="r.id" :value="r.id"
-                       :label="`${r.source_dir} ➔ ${r.target_dir}`" />
+                       :label="`${r.source_dir} ${r.target_dir}`" />
           </el-select>
           <el-select v-model="ledgerFilter.batch_id" placeholder="批次" clearable style="width: 260px"
                      @change="loadLedgerFromFirstPage">
             <el-option v-for="b in ledgerBatches" :key="b.batch_id" :value="b.batch_id"
                        :label="`${fmtTime(b.t0)} · ${b.c} 个文件`" />
           </el-select>
-          <el-select v-model="ledgerFilter.category" placeholder="分类" clearable style="width: 110px"
+          <el-select v-model="ledgerFilter.category" placeholder="分类" clearable style="width: 118px"
                      @change="loadLedgerFromFirstPage">
             <el-option v-for="c in ledgerCategories" :key="c" :label="c" :value="c" />
           </el-select>
@@ -204,31 +217,31 @@
           <template #empty>
             <el-empty :image-size="60" description="暂无分流记录" />
           </template>
-          <el-table-column prop="created_at" label="时间" width="150">
+          <el-table-column prop="created_at" label="时间" width="148">
             <template #default="{ row }">{{ fmtTime(row.created_at) }}</template>
           </el-table-column>
-          <el-table-column prop="orig_name" label="文件名" min-width="200" show-overflow-tooltip />
-          <el-table-column prop="orig_path" label="源位置" width="160" show-overflow-tooltip />
-          <el-table-column prop="dest_path" label="目标位置" min-width="220" show-overflow-tooltip />
-          <el-table-column label="分类" width="90">
-            <template #default="{ row }">
-              <el-tag v-if="row.category" size="small" effect="plain">{{ row.category }}</el-tag>
-              <span v-else style="color: var(--saas-text-sub)">—</span>
-            </template>
-          </el-table-column>
-          <el-table-column prop="rule_label" label="规则" width="170" show-overflow-tooltip />
-          <el-table-column label="状态" width="110">
+          <el-table-column prop="orig_name" label="文件名" min-width="170" show-overflow-tooltip />
+          <el-table-column label="状态" width="128">
             <template #default="{ row }">
               <el-tooltip :content="row.undo_note" :disabled="!row.undo_note">
-                <el-tag v-if="row.undone === 1" type="info" size="small">已撤销</el-tag>
-                <el-tag v-else-if="row.undo_note" type="warning" size="small">需人工核对</el-tag>
-                <el-tag v-else type="success" size="small">已归档</el-tag>
+                <ModuleStatusTag module="ledger" :status="row.undone === 1 ? 'undone' : (row.undo_note ? 'note' : 'archived')" />
               </el-tooltip>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="80" fixed="right">
+          <el-table-column prop="orig_path" label="源位置" width="105" show-overflow-tooltip />
+          <el-table-column prop="dest_path" label="目标位置" min-width="170" show-overflow-tooltip />
+          <el-table-column label="分类" width="96">
             <template #default="{ row }">
-              <el-button v-if="row.undone === 0" type="danger" text @click="openUndoOne(row)">撤销</el-button>
+              <CategoryTag v-if="row.category" :category="row.category" />
+              <span v-else style="color: var(--saas-text-sub)">—</span>
+            </template>
+          </el-table-column>
+          <el-table-column prop="rule_label" label="规则" min-width="120" show-overflow-tooltip />
+          <el-table-column label="操作" width="68" align="center" fixed="right">
+            <template #default="{ row }">
+              <div class="table-actions">
+                <el-button v-if="row.undone === 0" type="danger" text size="small" @click="openUndoOne(row)">撤销</el-button>
+              </div>
             </template>
           </el-table-column>
         </el-table>
@@ -237,13 +250,14 @@
           <el-empty v-if="!ledgerLoading && !ledgerItems.length" :image-size="56" description="暂无分流记录" />
           <div v-for="row in ledgerItems" :key="row.id" class="m-card-item">
             <div class="m-card-head">
-              <div class="m-card-title">{{ row.orig_name || '-' }}</div>
-              <el-tag v-if="row.undone === 1" type="info" size="small">已撤销</el-tag>
-              <el-tag v-else-if="row.undo_note" type="warning" size="small">需人工核对</el-tag>
-              <el-tag v-else type="success" size="small">已归档</el-tag>
+              <div class="m-card-title m-tr-title">
+                <SoftIcon name="swap" tone="blue" size="sm" />
+                <span class="m-tr-text">{{ row.orig_name || '-' }}</span>
+              </div>
+              <ModuleStatusTag module="ledger" :status="row.undone === 1 ? 'undone' : (row.undo_note ? 'note' : 'archived')" />
             </div>
             <div class="m-card-meta">
-              <el-tag v-if="row.category" size="small" effect="plain">{{ row.category }}</el-tag>
+              <CategoryTag v-if="row.category" :category="row.category" size="sm" />
               <span>{{ fmtTime(row.created_at) }}</span>
             </div>
             <div v-if="row.orig_path" class="m-card-sub">源：{{ row.orig_path }}</div>
@@ -285,6 +299,7 @@
       </el-tab-pane>
     </el-tabs>
   </el-card>
+  </div>
 </template>
 
 <script setup>
@@ -292,12 +307,14 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Search } from '@element-plus/icons-vue'
-import { api, errMsg, fmtSize, fmtTime, LONG_SCAN_TIMEOUT, saveOk, statusLabel, statusTagType } from '../api'
+import { api, errMsg, fmtSize, fmtTime, LONG_SCAN_TIMEOUT, saveOk, statusLabel } from '../api'
 import { confirmAction } from '../composables/confirmDialog'
+import { showScanLoading, closeScanLoading } from '../composables/scanLoading'
 import { usePersistedTab } from '../composables/usePersistedTab'
 import BackfillDialog from '../components/BackfillDialog.vue'
 import ManualTransferDialog from '../components/transfers/ManualTransferDialog.vue'
 import TransferRecordActions from '../components/transfers/TransferRecordActions.vue'
+import { transferKindMeta, transferStatusTone } from '../components/transfers/transferUi'
 import OrganizeLedgerTab from '../components/transfers/OrganizeLedgerTab.vue'
 import ScrapeRecordsTab from '../components/transfers/ScrapeRecordsTab.vue'
 import StrmLogsTab from '../components/transfers/StrmLogsTab.vue'
@@ -361,7 +378,7 @@ const QUICK_STATUS_CHIPS = [
   { key: 'duplicate', value: 'duplicate', label: '重复' },
   { key: 'success', value: 'success', label: '成功' },
 ]
-const statusTag = statusTagType
+const kindMeta = transferKindMeta
 
 const loadError = ref('')
 let loadSeq = 0
@@ -431,6 +448,11 @@ const backfillDestIds = async () => {
     confirmText: '开始补全',
   })) return
   backfilling.value = true
+  showScanLoading({
+    title: '正在补全历史落盘记录',
+    desc: '正在读取 115 目标目录，请勿切换页面或进行其他操作',
+    cancelable: false,
+  })
   try {
     const { data } = await api.post('/api/transfers/backfill-dest-ids', {}, { timeout: LONG_SCAN_TIMEOUT })
     if (!data.scanned) {
@@ -439,7 +461,10 @@ const backfillDestIds = async () => {
       saveOk('补全完成', `扫描 ${data.scanned} 条：补全 ${data.updated || 0} 条，未匹配 ${data.unmatched || 0} 条`)
     }
     load()
-  } catch (e) { ElMessage.error(errMsg(e)) } finally { backfilling.value = false }
+  } catch (e) { ElMessage.error(errMsg(e)) } finally {
+    closeScanLoading()
+    backfilling.value = false
+  }
 }
 
 const onActionCanceled = () => {
@@ -523,7 +548,7 @@ const openUndoBatch = () => {
   const ruleLabels = ids
     .map((id) => ledgerRules.value.find((r) => r.id === id))
     .filter(Boolean)
-    .map((r) => `${r.source_dir} ➔ ${r.target_dir}`)
+    .map((r) => `${r.source_dir} ${r.target_dir}`)
     .join('；') || '（规则已删除）'
   undoDlgRef.value?.openBatch({
     batchId: b.batch_id,
@@ -589,6 +614,8 @@ onMounted(() => {
 .card-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
 .title-with-badge { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .card-title { font-weight: 700; font-size: var(--fs-title); color: var(--saas-text-main); }
+.m-tr-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.m-tr-text { min-width: 0; word-break: break-all; }
 .status-chips { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
 .status-chip {
   display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; border-radius: 6px;

@@ -8,9 +8,10 @@
       v-loading="loading"
       row-key="id"
       :row-class-name="rowClassName"
-      @selection-change="$emit('selection-change', $event)"
+      @selection-change="onTableSelectionChange"
       @cell-click="onCellClick"
-      @row-dblclick="$emit('row-dblclick', $event)"
+      @row-click="onRowClick"
+      @row-dblclick="onRowDblclick"
       @row-contextmenu="onRowContextMenu"
       @sort-change="$emit('sort-change', $event)"
     >
@@ -24,14 +25,12 @@
             class="file-name"
             role="button"
             tabindex="0"
+            :title="(row.is_dir ? '双击打开文件夹：' : '双击查看详情：') + row.name"
             :aria-label="(row.is_dir ? '打开目录 ' : '查看详情 ') + row.name"
-            @click="$emit('name-click', row)"
             @keydown.enter="$emit('name-click', row)"
             @keydown.space.prevent="$emit('name-click', row)"
           >
-            <el-icon :size="17" :class="rowIconClass(row)">
-              <component :is="rowIconName(row)" />
-            </el-icon>
+            <FileTypeIcon :row="row" size="sm" />
             <span class="file-text">{{ row.name }}</span>
             <el-tag v-if="row.is_dir" size="small" type="warning" effect="plain" class="dir-tag">目录</el-tag>
           </div>
@@ -52,29 +51,29 @@
               </button>
             </el-tooltip>
           </template>
-          <el-button
+          <button
             v-else
-            text
-            type="primary"
-            size="small"
-            class="stat-calc-btn"
-            :loading="!!dirStatLoading[row.id]"
+            type="button"
+            class="stat-muted"
+            :disabled="!!dirStatLoading[row.id]"
             @click.stop="$emit('calc-dir-stat', row, false)"
           >
-            统计大小
-          </el-button>
+            <el-icon v-if="dirStatLoading[row.id]" class="is-loading"><Loading /></el-icon>
+            <span v-else>— 点击统计</span>
+          </button>
         </template>
       </el-table-column>
       <el-table-column prop="mtime" label="修改时间" width="155" sortable="custom">
         <template #default="{ row }">{{ row.mtime ? fmtTime(row.mtime) : '-' }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="185" fixed="right">
+      <el-table-column label="操作" width="144" align="center" fixed="right">
         <template #default="{ row }">
-          <div class="table-actions">
-            <el-button v-if="row.is_dir" text type="primary" @click="$emit('open-dir', row)">打开</el-button>
-            <el-button text class="detail-btn" @click="$emit('show-detail', row)">详情</el-button>
+          <div class="table-actions files-row-actions">
+            <el-button v-if="row.is_dir" text type="primary" size="small" class="open-dir-btn" @click.stop="$emit('open-dir', row)">打开</el-button>
+            <span v-else aria-hidden="true"></span>
+            <el-button text size="small" class="detail-btn" @click.stop="$emit('show-detail', row)">详情</el-button>
             <el-dropdown trigger="click" @command="$emit('row-command', $event, row)">
-              <el-button text class="more-btn" aria-label="更多操作"><el-icon><MoreFilled /></el-icon></el-button>
+              <el-button text size="small" class="more-btn" aria-label="更多操作"><el-icon><MoreFilled /></el-icon></el-button>
               <template #dropdown>
                 <el-dropdown-menu>
                   <el-dropdown-item v-if="row.is_dir" command="open_dir">打开目录</el-dropdown-item>
@@ -92,6 +91,13 @@
                   <el-dropdown-item command="copy" :disabled="busy">复制</el-dropdown-item>
                   <el-dropdown-item command="cut" :disabled="busy">剪切</el-dropdown-item>
                   <el-dropdown-item command="rename" :disabled="busy">重命名</el-dropdown-item>
+                  <el-dropdown-item
+                    v-if="canPasteHere && !isSearching"
+                    command="paste_here"
+                    :disabled="busy || isSearching"
+                  >
+                    粘贴到此处（{{ clipboard.items.length }} 项）
+                  </el-dropdown-item>
                   <el-dropdown-item command="delete" divided class="danger-dropdown-item" :disabled="busy">删除</el-dropdown-item>
                 </el-dropdown-menu>
               </template>
@@ -101,53 +107,56 @@
       </el-table-column>
     </el-table>
 
-    <!-- 移动端双行紧凑卡片列表 + 底部操作面板 -->
+    <!-- 移动端扁平分组列表（统一圆角柔彩图标 + 内缩分割线 + 底部操作面板） -->
     <div class="mobile-card-list files-m-list" v-loading="loading">
       <el-empty v-if="!loading && !items.length" :image-size="60" :description="emptyDesc" />
-      <div
-        v-for="row in items"
-        :key="row.id"
-        class="fm-card"
-        :class="{ 'is-selected': isMobileSelected(row.id) }"
-      >
-        <div class="fm-check-zone" @click.stop="toggleMobileSelect(row)">
-          <el-checkbox
-            :model-value="isMobileSelected(row.id)"
-            @click.stop
-            @change="() => toggleMobileSelect(row)"
-          />
-        </div>
+      <template v-for="(group, gIdx) in mobileGroups" :key="group.key">
+        <div v-if="group.label" class="fm-section-label">{{ group.label }}</div>
         <div
-          class="fm-main"
-          role="button"
-          tabindex="0"
-          :aria-label="(row.is_dir ? '打开目录 ' : '查看详情 ') + row.name"
-          @click="$emit('name-click', row)"
-          @keydown.enter="$emit('name-click', row)"
-          @keydown.space.prevent="$emit('name-click', row)"
+          v-for="(row, rIdx) in group.rows"
+          :key="row.id"
+          class="fm-row"
+          :class="{ 'is-selected': isMobileSelected(row.id), 'is-selecting': mobileSelectMode }"
+          @touchstart.passive="onRowTouchStart($event, row)"
+          @touchmove.passive="onRowTouchMove"
+          @touchend="onRowTouchEnd"
+          @touchcancel="onRowTouchEnd"
         >
-          <el-icon :size="20" class="fm-icon" :class="rowIconClass(row)">
-            <component :is="rowIconName(row)" />
-          </el-icon>
-          <div class="fm-info">
-            <div class="fm-name">{{ row.name }}</div>
-            <div class="fm-meta">
-              <span v-if="!row.is_dir">{{ fmtSize(row.size) }}</span>
-              <span v-else-if="dirStats[row.id]">{{ formatDirStatSize(dirStats[row.id]) }}</span>
-              <span v-else class="fm-dir-lbl">目录</span>
-              <span v-if="row.mtime">· {{ fmtTime(row.mtime) }}</span>
+          <div v-if="mobileSelectMode" class="fm-check-zone" @click.stop="toggleMobileSelect(row)">
+            <el-checkbox
+              :model-value="isMobileSelected(row.id)"
+              @click.stop
+              @change="() => toggleMobileSelect(row)"
+            />
+          </div>
+          <div
+            class="fm-row-main"
+            role="button"
+            tabindex="0"
+            :aria-label="(row.is_dir ? '打开目录 ' : '查看详情 ') + row.name"
+            @click="onMobileRowClick(row)"
+            @keydown.enter="onMobileRowKey(row)"
+            @keydown.space.prevent="onMobileRowKey(row)"
+          >
+            <FileTypeIcon :row="row" size="md" />
+            <div
+              class="fm-content"
+              :class="{ 'no-divider': rIdx === group.rows.length - 1 && gIdx === mobileGroups.length - 1 }"
+            >
+              <div class="fm-name">{{ row.name }}</div>
+              <div class="fm-meta">{{ mobileRowMeta(row) }}</div>
             </div>
           </div>
+          <button
+            type="button"
+            class="fm-more-btn"
+            aria-label="更多操作"
+            @click.stop="openSheet(row)"
+          >
+            <el-icon :size="18"><MoreFilled /></el-icon>
+          </button>
         </div>
-        <button
-          type="button"
-          class="fm-more-btn"
-          aria-label="更多操作"
-          @click.stop="openSheet(row)"
-        >
-          <el-icon :size="18"><MoreFilled /></el-icon>
-        </button>
-      </div>
+      </template>
     </div>
 
     <FilesMobileActionSheet
@@ -158,6 +167,7 @@
       :dir-stat="sheetRow ? (dirStats[sheetRow.id] || null) : null"
       :stat-loading="sheetRow ? !!dirStatLoading[sheetRow.id] : false"
       :bookmarked="sheetRow ? isBookmarked(sheetRow.id) : false"
+      :clipboard="clipboard"
       @action="onSheetAction"
     />
 
@@ -173,17 +183,41 @@
           </template>
         </template>
         <template v-if="clipboard"> · 剪贴板 {{ clipboard.items.length }} 项待{{ clipboard.mode === 'copy' ? '复制' : '剪切' }}</template>
+        <template v-if="selectedCount > 0"> · 已选 {{ selectedCount }} 项</template>
       </span>
-      <el-pagination
-        layout="total, sizes, prev, pager, next"
-        :total="total"
-        :page-size="size"
-        :page-sizes="[20, 50, 100]"
-        :current-page="page"
-        :disabled="loading"
-        @current-change="onCurrentChange"
-        @size-change="$emit('size-change', $event)"
-      />
+      <div class="pager-desktop">
+        <el-pagination
+          layout="total, sizes, prev, pager, next"
+          :total="total"
+          :page-size="size"
+          :page-sizes="[20, 50, 100]"
+          :current-page="page"
+          :disabled="loading"
+          @current-change="onCurrentChange"
+          @size-change="$emit('size-change', $event)"
+        />
+      </div>
+      <div class="pager-mobile">
+        <button
+          type="button"
+          class="m-page-btn"
+          :disabled="loading || page <= 1"
+          aria-label="上一页"
+          @click="onCurrentChange(page - 1)"
+        >
+          ‹
+        </button>
+        <span class="m-page-num">{{ page }} / {{ totalPages }}</span>
+        <button
+          type="button"
+          class="m-page-btn"
+          :disabled="loading || page >= totalPages"
+          aria-label="下一页"
+          @click="onCurrentChange(page + 1)"
+        >
+          ›
+        </button>
+      </div>
     </div>
   </div>
 </template>
@@ -192,7 +226,8 @@
 import { computed, ref, watch } from 'vue'
 import { Loading, MoreFilled } from '@element-plus/icons-vue'
 import { fmtSize, fmtTime } from '../../api'
-import { formatDirStatSize, rowIconClass, rowIconName } from './fileIcons'
+import { formatDirStatSize } from './fileIcons'
+import FileTypeIcon from './FileTypeIcon.vue'
 import FilesMobileActionSheet from './FilesMobileActionSheet.vue'
 
 const props = defineProps({
@@ -213,6 +248,7 @@ const props = defineProps({
   page: { type: Number, default: 1 },
   size: { type: Number, default: 50 },
   ctxActiveId: { type: [String, Number], default: '' },
+  selectedCount: { type: Number, default: 0 },
 })
 
 const emit = defineEmits([
@@ -231,16 +267,50 @@ const emit = defineEmits([
   'size-change',
 ])
 
+const canPasteHere = computed(() => Boolean(props.clipboard && props.clipboard.items?.length))
+
+const totalPages = computed(() => Math.max(1, Math.ceil((props.total || 0) / (props.size || 50))))
+
+const mobileGroups = computed(() => {
+  const dirs = []
+  const files = []
+  for (const r of props.items || []) {
+    if (r?.is_dir) dirs.push(r)
+    else files.push(r)
+  }
+  const out = []
+  if (dirs.length) out.push({ key: 'dirs', label: `文件夹 · ${dirs.length}`, rows: dirs })
+  if (files.length) out.push({ key: 'files', label: `文件 · ${files.length}`, rows: files })
+  return out
+})
+
+const mobileRowMeta = (row) => {
+  const timeText = row?.mtime ? fmtTime(row.mtime) : ''
+  if (row?.is_dir) {
+    const st = props.dirStats[row.id]
+    if (st) {
+      const cnt = Number(st.file_count || 0) + Number(st.folder_count || 0)
+      return [cnt > 0 ? `${cnt} 项` : formatDirStatSize(st), timeText].filter(Boolean).join(' · ')
+    }
+    return timeText || '文件夹'
+  }
+  return [fmtSize(row.size), timeText].filter(Boolean).join(' · ')
+}
+
 const isBookmarked = (id) => props.bookmarkedIds.some((x) => String(x) === String(id))
 
+const isTouchMobile = () => (
+  window.innerWidth <= 768 || Boolean(window.matchMedia?.('(hover: none)')?.matches)
+)
+
 const onRowContextMenu = (row, column, event) => {
-  if (event?.shiftKey) return
+  if (event?.shiftKey || isTouchMobile()) return
   event?.preventDefault?.()
   emit('row-contextmenu', event, row)
 }
 
 const onTableContextMenu = (event) => {
-  if (event?.shiftKey) return
+  if (event?.shiftKey || isTouchMobile()) return
   if (event?.target?.closest?.('.el-table__row, .el-table__header-wrapper, .pager')) return
   event?.preventDefault?.()
   emit('blank-contextmenu', event)
@@ -252,7 +322,14 @@ const onCurrentChange = (val) => {
 }
 
 const tableRef = ref(null)
+const desktopSelected = ref([])
+const onTableSelectionChange = (rows) => {
+  desktopSelected.value = rows || []
+  emit('selection-change', rows)
+}
+
 const mobileSelectedIds = ref([])
+const mobileSelectMode = ref(false)
 const mobileSelectedSet = computed(() => new Set(mobileSelectedIds.value.map((x) => String(x))))
 const isMobileSelected = (id) => mobileSelectedSet.value.has(String(id))
 
@@ -260,7 +337,19 @@ watch(
   () => props.items,
   (list) => {
     const alive = new Set((list || []).map((r) => String(r.id)))
-    mobileSelectedIds.value = mobileSelectedIds.value.filter((id) => alive.has(String(id)))
+    const next = mobileSelectedIds.value.filter((id) => alive.has(String(id)))
+    if (next.length !== mobileSelectedIds.value.length) {
+      mobileSelectedIds.value = next
+      const kept = new Set(next.map((x) => String(x)))
+      emit('selection-change', (list || []).filter((r) => kept.has(String(r.id))))
+    }
+  },
+)
+
+watch(
+  () => mobileSelectedIds.value.length,
+  (len) => {
+    if (len === 0 && mobileSelectMode.value) mobileSelectMode.value = false
   },
 )
 
@@ -272,6 +361,56 @@ const toggleMobileSelect = (row) => {
   mobileSelectedIds.value = Array.from(set)
   const rows = (props.items || []).filter((r) => set.has(String(r.id)))
   emit('selection-change', rows)
+}
+
+// 移动端长按进入多选态：450ms 内未滑动则勾选该行，并抑制随后的 click 以免误打开目录/详情
+let pressTimer = null
+let longPressFired = false
+let pressOrigin = null
+const clearPressTimer = () => {
+  if (pressTimer) {
+    clearTimeout(pressTimer)
+    pressTimer = null
+  }
+  pressOrigin = null
+}
+const onRowTouchStart = (event, row) => {
+  if (!isTouchMobile() || event.touches?.length !== 1) return
+  clearPressTimer()
+  longPressFired = false
+  const t = event.touches[0]
+  pressOrigin = { x: t.clientX, y: t.clientY }
+  pressTimer = setTimeout(() => {
+    pressTimer = null
+    longPressFired = true
+    if (!mobileSelectMode.value) mobileSelectMode.value = true
+    if (!isMobileSelected(row.id)) toggleMobileSelect(row)
+  }, 450)
+}
+const onRowTouchMove = (event) => {
+  const t = event.touches?.[0]
+  if (!pressOrigin || !t) return
+  if (Math.abs(t.clientX - pressOrigin.x) > 10 || Math.abs(t.clientY - pressOrigin.y) > 10) {
+    clearPressTimer()
+  }
+}
+const onRowTouchEnd = () => {
+  clearPressTimer()
+}
+const onMobileRowClick = (row) => {
+  if (longPressFired) {
+    longPressFired = false
+    return
+  }
+  if (mobileSelectMode.value) {
+    toggleMobileSelect(row)
+    return
+  }
+  emit('name-click', row)
+}
+const onMobileRowKey = (row) => {
+  if (mobileSelectMode.value) toggleMobileSelect(row)
+  else emit('name-click', row)
 }
 
 const sheetVisible = ref(false)
@@ -292,11 +431,12 @@ const onSheetAction = (cmd, row) => {
   emit('row-command', cmd, row)
 }
 
-const rowClassName = ({ row }) => (
-  props.ctxActiveId !== '' && String(row?.id) === String(props.ctxActiveId)
-    ? 'is-ctx-active'
-    : ''
-)
+const rowClassName = ({ row }) => {
+  const cls = []
+  if (props.ctxActiveId !== '' && String(row?.id) === String(props.ctxActiveId)) cls.push('is-ctx-active')
+  if (desktopSelected.value.some((r) => String(r?.id) === String(row?.id))) cls.push('is-row-selected')
+  return cls.join(' ')
+}
 
 const onCellClick = (row, column, cell, event) => {
   if (column?.type !== 'selection') return
@@ -305,12 +445,53 @@ const onCellClick = (row, column, cell, event) => {
   tableRef.value?.toggleRowSelection?.(row)
 }
 
+const _isRowControlTarget = (event) => {
+  const target = event?.target
+  if (!target || typeof target.closest !== 'function') return false
+  return Boolean(target.closest('button, a, input, .el-checkbox, .el-dropdown, .el-select, .el-tag__close'))
+}
+
+// 桌面端：单击行选中（Ctrl / Cmd 多选，复选框列保持独立多选），双击行打开目录 / 查看文件详情
+const onRowClick = (row, column, event) => {
+  if (isTouchMobile()) return
+  if (column?.type === 'selection' || _isRowControlTarget(event)) return
+  const table = tableRef.value
+  if (!table || !row) return
+  if (event?.ctrlKey || event?.metaKey) {
+    const checked = desktopSelected.value.some((r) => String(r?.id) === String(row.id))
+    table.toggleRowSelection?.(row, !checked)
+    return
+  }
+  table.clearSelection?.()
+  table.toggleRowSelection?.(row, true)
+}
+
+const onRowDblclick = (row, column, event) => {
+  if (isTouchMobile()) return
+  if (column?.type === 'selection' || _isRowControlTarget(event)) return
+  if (row) emit('row-dblclick', row)
+}
+
 defineExpose({
   sort: (prop, order) => tableRef.value?.sort(prop, order),
   clearSort: () => tableRef.value?.clearSort(),
   clearSelection: () => {
     mobileSelectedIds.value = []
+    mobileSelectMode.value = false
     tableRef.value?.clearSelection()
+  },
+  selectAll: () => {
+    const list = props.items || []
+    if (!list.length) return
+    if (isTouchMobile() || window.innerWidth <= 768) {
+      mobileSelectMode.value = true
+      mobileSelectedIds.value = list.map((r) => String(r.id))
+      emit('selection-change', [...list])
+      return
+    }
+    if (desktopSelected.value.length < list.length) {
+      tableRef.value?.toggleAllSelection?.()
+    }
   },
   toggleRowSelection: (row, selected) => tableRef.value?.toggleRowSelection?.(row, selected),
 })

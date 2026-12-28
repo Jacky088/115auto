@@ -80,7 +80,17 @@ export async function runPreviewJob(base, body = {}, opts = {}) {
   }
   const onAbort = () => sendCancel(false)
   if (signal) signal.addEventListener('abort', onAbort, { once: true })
-  const mask = showScanLoading(text)
+  const cleanTitle = String(text || '')
+    .replace(/[（(]按\s*Esc\s*可取消扫描[)）]/g, '')
+    .replace(/，?请勿进行其他操作.*$/, '')
+    .replace(/[…。]+$/, '')
+    .trim() || '正在扫描文件'
+  const mask = showScanLoading({
+    title: cleanTitle,
+    desc: '正在准备扫描任务，请勿切换页面或进行其他操作',
+    cancelable: true,
+    onCancel: () => sendCancel(true),
+  })
   const onKey = (e) => {
     if (e.key === 'Escape') sendCancel(true)
   }
@@ -104,16 +114,21 @@ export async function runPreviewJob(base, body = {}, opts = {}) {
         if (pollFailures >= 3) {
           throw new Error('扫描进度查询连续失败（网络或服务异常），请稍后重新点击预览查看结果', { cause: e })
         }
-        if (mask && typeof mask.setText === 'function') {
-          mask.setText(`进度查询失败，正在重试（${pollFailures}/3）……`)
-        }
+        mask?.update?.({
+          title: '进度查询重试中',
+          desc: `网络波动，正在第 ${pollFailures}/3 次重试，请稍候…`,
+        })
         continue
       }
       if (!st?.ok) throw new Error(st?.msg || '扫描状态查询失败')
-      const label = cancelRequested
-        ? '正在取消扫描，请稍候……'
-        : `正在扫描：${st.label || ''}（${st.dirs || 0} 个目录 / ${st.requests || 0} 次请求，已用 ${fmtElapsed(st.elapsed)}）请勿进行其他操作`
-      if (mask && typeof mask.setText === 'function') mask.setText(label)
+      mask?.update?.({
+        title: cancelRequested ? '正在取消扫描…' : cleanTitle,
+        desc: cancelRequested ? '正在安全中止当前扫描，请稍候…' : (st.label || '正在遍历目录，请勿进行其他操作'),
+        dirs: st.dirs || 0,
+        requests: st.requests || 0,
+        elapsed: fmtElapsed(st.elapsed),
+        cancelling: cancelRequested,
+      })
       if (st.state !== 'running') {
         const result = st.result || {}
         if (st.state === 'cancelled') {

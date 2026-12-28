@@ -1,5 +1,5 @@
 <template>
-  <el-dialog v-model="visible" title="修改用户名 / 密码" :width="'min(440px, calc(100vw - 36px))'" align-center class="pc-dialog">
+  <el-dialog v-model="visible" title="修改用户名 / 密码" :width="'min(420px, calc(100vw - 48px))'" align-center>
     <el-form ref="pwdFormRef" :rules="pwdRules" :model="pwdForm" label-width="96px" autocomplete="off" @submit.prevent>
       <el-form-item label="用户名" prop="username">
         <el-input v-model="pwdForm.username" autocomplete="off" maxlength="32" placeholder="登录用户名" />

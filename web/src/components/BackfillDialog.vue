@@ -2,7 +2,7 @@
   <el-dialog
     v-model="visible"
     title="向前补全早期分集"
-    :width="'min(480px, calc(100vw - 36px))'"
+    :width="'min(520px, calc(100vw - 48px))'"
     align-center
     destroy-on-close
     :close-on-click-modal="!loading"

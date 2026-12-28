@@ -30,9 +30,11 @@
       <el-table-column prop="strm_path" label="本地 .strm 路径" min-width="220" show-overflow-tooltip />
       <el-table-column prop="strm_url" label="映射直链 URL" min-width="240" show-overflow-tooltip />
       <el-table-column prop="detail" label="说明" width="150" show-overflow-tooltip />
-      <el-table-column label="操作" width="90" fixed="right">
+      <el-table-column label="操作" width="92" align="center" fixed="right">
         <template #default="{ row }">
-          <el-button v-if="row.strm_url" link type="primary" size="small" @click="copyUrl(row.strm_url)">复制链接</el-button>
+          <div class="table-actions">
+            <el-button v-if="row.strm_url" link type="primary" size="small" @click="copyUrl(row.strm_url)">复制链接</el-button>
+          </div>
         </template>
       </el-table-column>
     </el-table>

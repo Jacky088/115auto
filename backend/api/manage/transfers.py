@@ -84,21 +84,48 @@ def retry_transfer(t_id: int, force: bool = False, _=Depends(require_user)):
     return {"ok": True, "force": bool(force)}
 
 
-@router.post("/transfers/{t_id}/reclassify")
-def reclassify_transfer(t_id: int, _=Depends(require_user)):
-    """按当前分类规则重新判定该分享/云下载记录的分类与目标目录，并更新同链接全部记录。
+def _reclassify_available_categories(aid: int, kind: str) -> list[dict]:
+    """列出当前工作区可用于手动改判的分类及目标目录（按 routes 配置顺序）。"""
+    rows = db.query(
+        "SELECT category, target_dir, offline_dir FROM routes WHERE account_id=? ORDER BY rowid ASC",
+        (aid,),
+    )
+    out: list[dict] = []
+    for r in rows:
+        cat = str(r["category"] or "").strip()
+        if not cat:
+            continue
+        d = r["target_dir"]
+        if kind == "offline":
+            d = r["offline_dir"] or r["target_dir"]
+        d = "" if (not d or d == "skip") else str(d)
+        if d:
+            out.append({"category": cat, "target_dir": d})
+    return out
 
-    后续追更沿用历史目录时读取最新成功记录，因此改判后新集数会进入新目录。
-    已转存的旧文件不会自动移动：建议先把旧目录里的文件移动到新目录再改判，
-    否则下次追更按新目录比对时会把旧集数当成新增重新转存。
+
+@router.post("/transfers/{t_id}/reclassify")
+def reclassify_transfer(t_id: int, body: dict | None = None, _=Depends(require_user)):
+    """按当前规则或手动指定分类改判分享/云下载记录，并更新同链接全部历史记录。
+
+    body 可选：
+    - preview: bool  为 True 时仅预览改判结果与可用分类，不写数据库
+    - category: str  手动指定目标分类（留空则按当前匹配规则重新判定）
+
+    后续追更沿用历史目录时读取最新成功记录，因此改判后新集数会进入新目录/新分类。
+    已转存的旧文件不会自动移动：若目标目录发生变化，建议先把旧目录里的文件移动到新目录再改判。
     """
+    payload = body if isinstance(body, dict) else {}
+    preview = bool(payload.get("preview"))
+    manual_category = str(payload.get("category") or "").strip()[:40]
+
     aid = pan_mgr.resolve_account_id(None)
     row = db.query("SELECT * FROM transfers WHERE id=? AND account_id=?", (t_id, aid), one=True)
     if not row:
         raise HTTPException(404, "记录不存在")
     kind = str(row["kind"] or "share")
     if kind not in ("share", "offline"):
-        raise HTTPException(400, "仅分享转存与云下载记录支持按当前规则改判")
+        raise HTTPException(400, "仅分享转存与云下载记录支持改判")
     if row["status"] in ("queued", "running", "submitted"):
         raise HTTPException(400, "该任务正在排队或转存中，请等待结束后再改判")
     code = row["share_code"]
@@ -107,29 +134,75 @@ def reclassify_transfer(t_id: int, _=Depends(require_user)):
         " AND status IN ('queued','running','submitted') LIMIT 1", (aid, code, kind), one=True)
     if active:
         raise HTTPException(400, f"该链接已有排队/转存中的任务 #{active['id']}，请等待结束后再改判")
-    if kind == "offline":
-        text = str(row["title"] or "").strip()
-        if not text:
-            m_dn = re.search(r"dn=([^&]+)", str(row["share_url"] or ""))
-            text = unquote(m_dn.group(1)).strip() if m_dn else ""
-        channel = None
-    else:
-        msg = db.query(
-            "SELECT text FROM messages WHERE account_id=? AND channel=? AND message_id=?",
-            (aid, row["channel"] or "", row["message_id"] or 0), one=True)
-        text = str((msg["text"] if msg else "") or row["title"] or "").strip()
-        channel = row["channel"] or None
-    if not text:
-        raise HTTPException(400, "缺少标题或原始消息文本，无法按当前规则改判")
-    cat, matched = classifier.classify(text, account_id=aid, channel=channel)
-    if not cat:
-        raise HTTPException(400, "当前规则未命中任何分类，请先在「匹配规则」测试并补充规则后再改判")
-    new_dir = classifier.resolve_target(cat, kind=kind, account_id=aid)
-    if not new_dir:
-        label = "云下载目录" if kind == "offline" else "目录映射"
-        raise HTTPException(400, f"当前规则判为「{cat}」，但该分类未配置{label}或设为跳过，请先到「转存整理」配置")
+
     old_cat = str(row["category"] or "")
     old_dir = str(row["target_dir"] or "")
+    cnt_row = db.query(
+        "SELECT COUNT(*) AS c FROM transfers WHERE account_id=? AND share_code=? AND kind=?",
+        (aid, code, kind), one=True)
+    affected_count = int(cnt_row["c"] or 0) if cnt_row else 0
+    available = _reclassify_available_categories(aid, kind) if preview else []
+
+    cat = ""
+    matched = ""
+    new_dir = ""
+    rule_error = ""
+
+    if manual_category:
+        cat = manual_category
+        matched = "手动指定"
+        new_dir = classifier.resolve_target(cat, kind=kind, account_id=aid)
+        if not new_dir:
+            label = "云下载目录" if kind == "offline" else "目录映射"
+            rule_error = f"分类「{cat}」未配置{label}或设为跳过，请先到「转存整理」配置"
+            if not preview:
+                raise HTTPException(400, rule_error)
+    else:
+        if kind == "offline":
+            text = str(row["title"] or "").strip()
+            if not text:
+                m_dn = re.search(r"dn=([^&]+)", str(row["share_url"] or ""))
+                text = unquote(m_dn.group(1)).strip() if m_dn else ""
+            channel = None
+        else:
+            msg = db.query(
+                "SELECT text FROM messages WHERE account_id=? AND channel=? AND message_id=?",
+                (aid, row["channel"] or "", row["message_id"] or 0), one=True)
+            text = str((msg["text"] if msg else "") or row["title"] or "").strip()
+            channel = row["channel"] or None
+        if not text:
+            rule_error = "缺少标题或原始消息文本，无法按当前规则改判"
+            if not preview:
+                raise HTTPException(400, rule_error)
+        else:
+            cat, matched = classifier.classify(text, account_id=aid, channel=channel)
+            if not cat:
+                rule_error = "当前规则未命中任何分类，请先在「匹配规则」测试并补充规则，或切换为「手动指定分类」"
+                if not preview:
+                    raise HTTPException(400, "当前规则未命中任何分类，请先在「匹配规则」测试并补充规则后再改判")
+            else:
+                new_dir = classifier.resolve_target(cat, kind=kind, account_id=aid)
+                if not new_dir:
+                    label = "云下载目录" if kind == "offline" else "目录映射"
+                    rule_error = f"当前规则判为「{cat}」，但该分类未配置{label}或设为跳过，请先到「转存整理」配置"
+                    if not preview:
+                        raise HTTPException(400, rule_error)
+
+    if preview:
+        return {
+            "ok": True,
+            "preview": True,
+            "kind": kind,
+            "old_category": old_cat,
+            "old_target_dir": old_dir,
+            "category": cat,
+            "target_dir": new_dir,
+            "matched": matched,
+            "rule_error": rule_error,
+            "affected_count": affected_count,
+            "available_categories": available,
+        }
+
     n = db.execute(
         "UPDATE transfers SET category=?, target_dir=?, inherit_note=''"
         " WHERE account_id=? AND share_code=? AND kind=?"
@@ -140,9 +213,10 @@ def reclassify_transfer(t_id: int, _=Depends(require_user)):
     if not n:
         raise HTTPException(409, "该链接刚有任务入队或状态已变化，请稍后重试")
     link_label = "同链接" if kind == "offline" else "同分享"
+    action_label = "手动改判" if manual_category else "按当前规则改判"
     logstream.info(
         "transfer",
-        f"任务 #{t_id} 按当前规则改判：{old_cat or '-'} → {cat}（{matched or '规则'}），"
+        f"任务 #{t_id} {action_label}：{old_cat or '-'} → {cat}（{matched or '规则'}），"
         f"目标目录 {old_dir or '-'} → {new_dir}（共更新 {n} 条{link_label}记录，后续追更沿用新目录）")
     return {"ok": True, "category": cat, "target_dir": new_dir, "matched": matched,
             "old_category": old_cat, "old_target_dir": old_dir, "affected": n, "kind": kind}

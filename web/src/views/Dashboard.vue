@@ -1,7 +1,13 @@
 <template>
   <div>
+    <PageHeader
+      title="仪表盘"
+      icon="grid"
+      tone="blue"
+      desc="运行状态、网盘容量与最近转存动态概览"
+    />
     <div v-if="loadError" class="tip-box is-warn dash-err-bar">
-      <span>⚠️ 仪表盘数据加载失败，请检查服务连接后重试</span>
+      <span>仪表盘数据加载失败，请检查服务连接后重试</span>
       <el-button size="small" type="warning" plain @click="load(true); loadSpace()">立即重试</el-button>
     </div>
     <div v-if="pageLoading" class="stat-grid page-card">
@@ -22,9 +28,9 @@
         @keydown.space.prevent="$router.push(c.to)"
       >
         <div class="stat-top">
-          <div class="stat-icon" :style="{ background: c.chip, color: c.color }">
-            <el-icon :size="18"><component :is="c.icon" /></el-icon>
-          </div>
+          <span class="soft-ic sm" :class="c.tone">
+            <el-icon><component :is="c.icon" /></el-icon>
+          </span>
           <span class="stat-label">{{ c.label }}</span>
           <span class="stat-arrow" aria-hidden="true">↗</span>
         </div>
@@ -53,7 +59,7 @@
     <el-card shadow="never" class="page-card">
       <template #header>
         <div class="toolbar dash-toolbar">
-          <span>最近转存（最新 20 条）</span>
+          <span class="dash-head-title"><SoftIcon name="clock" tone="blue" size="sm" />最近转存（最新 20 条）</span>
           <el-button text type="primary" class="dash-head-link"
                      @click="$router.push('/transfers?tab=records')">查看全部转存记录 →</el-button>
         </div>
@@ -66,24 +72,34 @@
           <el-table-column prop="created_at" label="时间" width="150">
             <template #default="{ row }">{{ fmtTime(row.created_at) }}</template>
           </el-table-column>
-          <el-table-column prop="title" label="标题" min-width="260" show-overflow-tooltip />
-          <el-table-column prop="category" label="分类" width="90" />
-          <el-table-column prop="kind" label="类型" width="80">
+          <el-table-column label="标题" min-width="260">
             <template #default="{ row }">
-              <el-tag :type="row.kind === 'offline' ? 'warning'
-                              : (row.priority > 0 ? 'danger' : 'primary')" size="small">
-                {{ row.kind === 'offline' ? '云下载'
-                   : (row.priority > 0 ? '补全' : (row.increment ? '追更' : '分享')) }}
-              </el-tag>
+              <div class="title-cell">
+                <SoftIcon :name="kindMeta(row).icon" :tone="kindMeta(row).tone" size="sm" />
+                <div class="tx"><span class="tx-title" :title="row.title || '-'">{{ row.title || '-' }}</span></div>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column prop="category" label="分类" width="108">
+            <template #default="{ row }">
+              <CategoryTag v-if="row.category" :category="row.category" />
+              <span v-else style="color: var(--saas-text-sub)">—</span>
+            </template>
+          </el-table-column>
+          <el-table-column prop="kind" label="类型" width="88">
+            <template #default="{ row }">
+              <span class="ui-pill" :class="`is-${kindMeta(row).tone}`">{{ kindMeta(row).label }}</span>
             </template>
           </el-table-column>
           <el-table-column prop="target_dir" label="目标目录" min-width="150" show-overflow-tooltip />
           <el-table-column prop="size" label="大小" width="90">
             <template #default="{ row }">{{ row.size ? fmtSize(row.size) : '-' }}</template>
           </el-table-column>
-          <el-table-column prop="status" label="状态" width="90">
+          <el-table-column prop="status" label="状态" width="96">
             <template #default="{ row }">
-              <el-tag :type="statusTag(row.status)" size="small">{{ statusLabel[row.status] || row.status }}</el-tag>
+              <span class="ui-pill" :class="`is-${transferStatusTone(row.status)}`">
+                <span class="dot"></span>{{ statusLabel[row.status] || row.status }}
+              </span>
             </template>
           </el-table-column>
         </el-table>
@@ -91,14 +107,17 @@
           <el-empty v-if="!recent.length" :image-size="56" description="暂无转存记录" />
           <div v-for="row in mobileRecent" :key="row.id || row.created_at + row.title" class="m-card-item">
             <div class="m-card-head">
-              <div class="m-card-title">{{ row.title || '-' }}</div>
-              <el-tag :type="statusTag(row.status)" size="small">{{ statusLabel[row.status] || row.status }}</el-tag>
+              <div class="m-card-title m-recent-title">
+                <SoftIcon :name="kindMeta(row).icon" :tone="kindMeta(row).tone" size="sm" />
+                <span class="m-recent-text">{{ row.title || '-' }}</span>
+              </div>
+              <span class="ui-pill" :class="`is-${transferStatusTone(row.status)}`">
+                {{ statusLabel[row.status] || row.status }}
+              </span>
             </div>
             <div class="m-card-meta">
-              <el-tag :type="row.kind === 'offline' ? 'warning' : (row.priority > 0 ? 'danger' : 'primary')" size="small">
-                {{ row.kind === 'offline' ? '云下载' : (row.priority > 0 ? '补全' : (row.increment ? '追更' : '分享')) }}
-              </el-tag>
-              <span v-if="row.category">{{ row.category }}</span>
+              <span class="ui-pill" :class="`is-${kindMeta(row).tone}`">{{ kindMeta(row).label }}</span>
+              <CategoryTag v-if="row.category" :category="row.category" size="sm" />
               <span v-if="row.size">{{ fmtSize(row.size) }}</span>
               <span>{{ fmtTime(row.created_at) }}</span>
             </div>
@@ -117,6 +136,7 @@
       <template #header>
         <div class="toolbar dash-toolbar dash-log-toolbar">
           <div class="dash-log-title-group">
+            <SoftIcon name="term" tone="green" size="sm" />
             <span>实时日志</span>
             <el-tag size="small" :type="wsOk ? 'success' : 'danger'">{{ wsOk ? '已连接' : '未连接' }}</el-tag>
           </div>
@@ -165,10 +185,11 @@
 
 <script setup>
 import { computed, defineAsyncComponent, h, nextTick, onMounted, onUnmounted, ref } from 'vue'
-import { api, fmtSize, fmtTime, statusLabel, statusTagType } from '../api'
+import { api, fmtSize, fmtTime, statusLabel } from '../api'
 import { usePolling } from '../composables/usePolling'
 import { useAccountStore } from '../composables/accountStore'
 import { moduleLabel, LOG_LEVEL_LABELS } from '../utils/logModules'
+import { transferKindMeta, transferStatusTone } from '../components/transfers/transferUi'
 import RiskCooldownCard from '../components/dashboard/RiskCooldownCard.vue'
 import ScrollStrip from '../components/ScrollStrip.vue'
 
@@ -251,7 +272,7 @@ const cards = computed(() => {
       label: '今日成功',
       value: s.today_success ?? '-',
       color: '#16a34a',
-      chip: 'rgba(22,163,74,.12)',
+      tone: 't-green',
       icon: 'CircleCheck',
       badge: okRate ? `成功率 ${okRate}` : '暂无转存',
       badgeTone: okRate ? 'is-ok' : 'is-muted',
@@ -262,7 +283,7 @@ const cards = computed(() => {
       value: s.today_failed ?? '-',
       color: fail > 0 ? '#ef4444' : '#64748b',
       valueColor: fail > 0 ? '#ef4444' : 'var(--saas-text-main)',
-      chip: fail > 0 ? 'rgba(239,68,68,.12)' : 'rgba(100,116,139,.10)',
+      tone: fail > 0 ? 't-red' : 't-doc',
       icon: 'CircleClose',
       badge: fail > 0 ? '需关注' : '运行平稳',
       badgeTone: fail > 0 ? 'is-danger' : 'is-ok',
@@ -273,7 +294,7 @@ const cards = computed(() => {
       value: s.quota ?? 0,
       denom: `/${s.daily_limit ?? '-'}`,
       color: '#256bf5',
-      chip: 'rgba(37,107,245,.12)',
+      tone: 't-blue',
       icon: 'Odometer',
       sub: quotaLeft !== null ? `余 ${quotaLeft} 次` : '',
       progress: limit > 0 ? Math.max(quota > 0 ? 4 : 0, quotaPct) : 0,
@@ -285,7 +306,7 @@ const cards = computed(() => {
       value: s.queue ?? 0,
       color: queue > 0 ? '#d97706' : '#64748b',
       valueColor: queue > 0 ? '#d97706' : 'var(--saas-text-main)',
-      chip: queue > 0 ? 'rgba(217,119,6,.12)' : 'rgba(100,116,139,.10)',
+      tone: queue > 0 ? 't-amber' : 't-doc',
       icon: 'FolderOpened',
       badge: `${queue > 0 ? '待处理' : '队列空闲'} · 监控 ${channels} 频道`,
       badgeTone: queue > 0 ? 'is-info' : 'is-muted',
@@ -294,7 +315,7 @@ const cards = computed(() => {
   ]
 })
 
-const statusTag = statusTagType
+const kindMeta = transferKindMeta
 const { accounts, currentAccountId } = useAccountStore()
 const accountLabel = (id) => {
   const acc = (accounts.value || []).find(a => a.id === id)
@@ -519,6 +540,9 @@ onUnmounted(() => {
   width: 32px; height: 32px; border-radius: 9px; flex: none;
   display: flex; align-items: center; justify-content: center;
 }
+.dash-head-title { display: inline-flex; align-items: center; gap: 8px; }
+.m-recent-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.m-recent-text { min-width: 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; word-break: break-all; }
 .stat-label {
   color: var(--saas-text-sub);
   font-size: var(--fs-body);

@@ -17,7 +17,8 @@ function hasOpenModal() {
 }
 
 /**
- * 网盘文件页桌面快捷键：F2 重命名、Delete 删除、Ctrl+C/X/V 网盘剪贴板。
+ * 网盘文件页快捷键：F2 重命名、Delete 删除、Ctrl+C/X/V 网盘剪贴板、
+ * Ctrl+A 全选当前页、Esc 取消选择、Backspace / Alt+← 返回上一级。
  * 输入框聚焦、存在选中文本或弹窗打开时自动退让，不干扰浏览器原生操作。
  */
 export function useFileShortcuts({
@@ -31,10 +32,34 @@ export function useFileShortcuts({
   onCut,
   onPaste,
   onCloseContextMenu,
+  onUp,
+  canGoUp,
+  onSelectAll,
+  onEscape,
 }) {
   const onKeydown = (e) => {
     if (e.defaultPrevented) return
     if (isEditableTarget(e.target) || hasOpenModal()) return
+
+    if (e.key === 'Escape') {
+      if (selected.value.length > 0) {
+        e.preventDefault()
+        onCloseContextMenu?.()
+        onEscape?.()
+      }
+      return
+    }
+
+    const plainBack = e.key === 'Backspace' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey
+    const altLeft = e.altKey && e.key === 'ArrowLeft' && !e.ctrlKey && !e.metaKey && !e.shiftKey
+    if (plainBack || altLeft) {
+      if (canGoUp?.()) {
+        e.preventDefault()
+        onCloseContextMenu?.()
+        onUp?.()
+      }
+      return
+    }
 
     if (e.key === 'F2' && !e.ctrlKey && !e.metaKey && !e.altKey) {
       if (selected.value.length === 1 && !busy.value) {
@@ -57,6 +82,15 @@ export function useFileShortcuts({
     const mod = e.ctrlKey || e.metaKey
     if (!mod || e.altKey || e.shiftKey) return
     const key = e.key.toLowerCase()
+
+    if (key === 'a') {
+      if (onSelectAll) {
+        e.preventDefault()
+        onCloseContextMenu?.()
+        onSelectAll()
+      }
+      return
+    }
 
     if (key === 'c') {
       const textSel = typeof window !== 'undefined' ? String(window.getSelection?.() || '') : ''

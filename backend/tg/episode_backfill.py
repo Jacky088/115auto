@@ -262,9 +262,10 @@ def _match_post_eps(text: str, base: str, cur_season: int | None, cur_ep: int) -
         season, ep_st, ep_ed, _kind = episode.parse_range((text or "")[:200])
     if ep_st is None or ep_ed is None:
         return []
-    if (cur_season is None) != (season is None):
-        return []
-    if cur_season is not None and season != cur_season:
+    # 第 1 季（S01）与未标注季号的帖子（如 第01集 / EP01）视为同一季互认；S02+ 仍严格要求季号一致防混季
+    eff_cur_s = 1 if cur_season is None else cur_season
+    eff_post_s = 1 if season is None else season
+    if eff_cur_s != eff_post_s:
         return []
     end = min(ep_ed, cur_ep - 1)
     if end < ep_st or ep_st >= cur_ep:
@@ -543,7 +544,7 @@ async def _process_request(req: dict) -> None:
     missing = [f"E{epn:02d}" for epn in range(1, cur_ep) if epn not in found]
     lines = ["🔎 追剧向前补全", "",
              f"📺 《{base}》当前已转存第 {cur_ep} 集",
-             f"✅ 已找到早期分集：{'、'.join(episodes)}（新加入转存队列 {enqueued} 个任务）"]
+             f"✅ 已找到早期分集：{'、'.join(episodes)}（新加入转存队列 {enqueued} 个任务；执行时会按网盘现有文件增量去重，已存在集数自动跳过）"]
     if already:
         lines.append(f"ℹ️ 已在网盘、无需重复转存："
                      f"{'、'.join(f'E{e:02d}' for e in sorted(already))}")

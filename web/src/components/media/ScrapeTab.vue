@@ -6,7 +6,7 @@
   <div class="pipe-node">
     <div class="pipe-box">
       <div class="pipe-head has-body">
-        <div class="pipe-title">刮削媒体目录</div>
+        <div class="pipe-title"><SoftIcon name="spark" tone="purple" size="sm" />刮削媒体目录</div>
         <div class="step-ops">
           <template v-if="status.tmdb_configured">
             <el-tag size="small" type="success" effect="plain">TMDB 已就绪</el-tag>
@@ -24,7 +24,7 @@
       </div>
 
       <div v-if="!status.tmdb_configured" class="tip-box is-warn mb12" style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap">
-        <span>🔑 媒体刮削需填写你个人专属的 TMDB API Key（可在 themoviedb.org 免费申请），避免公共接口限流或超时。</span>
+        <span>媒体刮削需填写你个人专属的 TMDB API Key（可在 themoviedb.org 免费申请），避免公共接口限流或超时。</span>
         <el-button type="primary" plain size="small" @click="$router.push('/subscriptions')">去订阅追剧填写 →</el-button>
       </div>
 
@@ -39,10 +39,12 @@
             <el-switch :model-value="!!row.enabled" size="small" @change="(v) => toggleRuleEnabled(row, v)" />
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="120" align="center">
+        <el-table-column label="操作" width="104" align="center">
           <template #default="{ row }">
-            <el-button link type="primary" size="small" @click="openScrapeRuleDialog(row)">编辑</el-button>
-            <el-button link type="danger" size="small" @click="confirmDelRule(row.id)">删除</el-button>
+            <div class="table-actions">
+              <el-button link type="primary" size="small" @click="openScrapeRuleDialog(row)">编辑</el-button>
+              <el-button link type="danger" size="small" @click="confirmDelRule(row.id)">删除</el-button>
+            </div>
           </template>
         </el-table-column>
       </el-table>
@@ -70,17 +72,16 @@
   <div class="pipe-node">
     <div class="pipe-box">
       <div class="pipe-head">
-        <div class="pipe-title">执行控制</div>
+        <div class="pipe-title"><SoftIcon name="play" tone="blue" size="sm" />执行控制</div>
         <div class="step-actions">
           <el-tag
             v-if="status.schedule?.scrape_auto_on_new"
             type="success"
             effect="plain"
-            size="small"
-            style="cursor: pointer"
+            class="clickable-tag"
             @click="switchTab('settings')"
           >
-            ✨ 自动增量已开启
+            自动增量已开启
           </el-tag>
           <template v-else>
             <el-tag type="info" effect="plain" size="small">自动增量未开启</el-tag>
@@ -99,7 +100,7 @@
                 :loading="startingScrape || status.gate.scrape_running"
                 @click="runScrape"
               >
-                🎬 运行媒体刮削
+                运行媒体刮削
               </el-button>
             </span>
           </el-tooltip>
@@ -107,7 +108,7 @@
       </div>
 
       <div v-if="!scrapeEnabled" class="tip-box is-warn mt12" style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap">
-        <span>⚠️ 「媒体刮削」功能总开关已关闭，手动刮削、提交入队与新片自动增量刮削均已停用。</span>
+        <span>「媒体刮削」功能总开关已关闭，手动刮削、提交入队与新片自动增量刮削均已停用。</span>
         <el-button type="primary" plain size="small" @click="switchTab('settings')">前往开启 →</el-button>
       </div>
       <div v-if="status.gate.active_mode === 'scrape'" class="running-banner">
@@ -135,7 +136,7 @@
   <div class="pipe-node">
     <div class="pipe-box pipe-ledger">
       <div class="pipe-head has-body">
-        <div class="pipe-title">待核对与提交队列</div>
+        <div class="pipe-title"><SoftIcon name="check-list" tone="amber" size="sm" />待核对与提交队列</div>
       </div>
 
     <!-- 统一暂存 & 提交控制台 -->
@@ -163,7 +164,7 @@
               :loading="batchStaging"
               @click="batchStageTop1"
             >
-              ✨ 批量暂存首选项 (≥50分)
+              批量暂存首选项 (≥50分)
             </el-button>
           </span>
         </el-tooltip>
@@ -190,7 +191,7 @@
               :loading="committing"
               @click="commitStaged"
             >
-              🚀 提交队列（执行已选 {{ status.counts.staged || 0 }} 条）
+              提交队列（执行已选 {{ status.counts.staged || 0 }} 条）
             </el-button>
           </span>
         </el-tooltip>

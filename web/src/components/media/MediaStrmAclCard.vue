@@ -44,12 +44,14 @@
           <div
             v-for="item in group.items"
             :key="item.id"
-            class="feature-switch-pill"
+            class="feature-switch-pill preset-pill"
             :class="{ 'is-active': isPresetSelected(item.id) }"
           >
-            <div class="feature-meta">
+            <div class="preset-pill-label">
               <span class="feature-name">{{ item.label }}</span>
-              <span class="feature-hint">{{ item.desc }}</span>
+              <el-tooltip v-if="item.desc" placement="top" effect="dark" :content="item.desc">
+                <el-icon class="info-tip-icon" :size="14" tabindex="0"><InfoFilled /></el-icon>
+              </el-tooltip>
             </div>
             <el-switch
               :model-value="isPresetSelected(item.id)"
@@ -73,9 +75,11 @@
               <el-switch v-model="row.enabled" size="small" />
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="70">
+          <el-table-column label="操作" width="70" align="center">
             <template #default="{ $index }">
-              <el-button link type="danger" size="small" @click="removeRule($index)">删除</el-button>
+              <div class="table-actions">
+                <el-button link type="danger" size="small" @click="removeRule($index)">删除</el-button>
+              </div>
             </template>
           </el-table-column>
         </el-table>
@@ -97,7 +101,7 @@
       <el-form-item label="最近访问客户端观测">
         <div class="obs-head">
           <span class="tip-inline">用播放器实播 1 次后刷新，可看清真实 UA 并避免误封 Emby 本体（内存最多保留 100 条）</span>
-          <el-button size="small" plain :loading="loadingObs" @click="loadObserved">🔄 刷新观测列表</el-button>
+          <el-button size="small" plain :loading="loadingObs" @click="loadObserved">刷新观测列表</el-button>
         </div>
         <el-table v-if="observed.length" :data="observed" size="small" stripe class="mt8 pc-only-table">
           <el-table-column prop="ua" label="User-Agent 原文" min-width="220" show-overflow-tooltip>
@@ -153,6 +157,7 @@
 
 <script setup>
 import { computed, onMounted, ref } from 'vue'
+import { InfoFilled } from '@element-plus/icons-vue'
 import { api, errMsg, toast } from '../../api'
 import { alertWarning } from '../../composables/confirmDialog'
 
@@ -307,7 +312,20 @@ onMounted(() => {
 .mt8 { margin-top: 8px; }
 .mb6 { margin-bottom: 6px; }
 .preset-group-ops { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; width: 100%; }
-.preset-grid { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
+.preset-grid { grid-template-columns: repeat(auto-fill, minmax(195px, 1fr)); }
+.preset-pill { padding: 8px 12px; min-height: 42px; align-items: center; }
+.preset-pill-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+.preset-pill-label .feature-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .acl-add-row { display: flex; gap: 8px; width: 100%; flex-wrap: wrap; align-items: center; }
 .acl-add-row .el-input { flex: 1; min-width: 160px; }
 .obs-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; width: 100%; flex-wrap: wrap; }

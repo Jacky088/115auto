@@ -101,6 +101,11 @@
   cursor: pointer;
   min-height: 28px;
 }
+@media (max-width: 768px) {
+  .settings-page .bundle-check {
+    min-height: 34px;
+  }
+}
 
 .settings-page .bundle-check .el-switch {
   flex: none;

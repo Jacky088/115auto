@@ -1,5 +1,6 @@
 <template>
   <div class="notify-settings-group">
+    <div class="settings-col">
     <!-- TG 通知 -->
     <div class="section-card">
       <div class="section-title">TG 通知</div>
@@ -129,6 +130,9 @@
       </el-form-item>
     </div>
 
+    </div>
+
+    <div class="settings-col">
     <!-- 通知渠道扩展 -->
     <div class="section-card">
       <div class="section-title">通知渠道扩展</div>
@@ -358,6 +362,7 @@
           </template>
         </SecretConfig>
       </el-form-item>
+    </div>
     </div>
   </div>
 </template>

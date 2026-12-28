@@ -2,7 +2,7 @@
   <el-dialog
     v-model="visible"
     title="添加归档分流规则"
-    :width="'min(540px, calc(100vw - 36px))'"
+    :width="'min(520px, calc(100vw - 48px))'"
     align-center
     destroy-on-close
     @open="onOpen"
@@ -61,7 +61,7 @@
             源目录不是云下载目录（{{ cloudDirs.join('、') || '尚未配置' }}），此模式不可用。
           </div>
           <div v-if="newRuleForm.dir_match" class="tip-box is-warn">
-            ⚠️ 已开启按任务子目录名匹配：散落单文件与字幕不移动，广告/小文件自动过滤；若源目录不再是云下载目录将自动失效。
+            已开启按任务子目录名匹配：散落单文件与字幕不移动，广告/小文件自动过滤；若源目录不再是云下载目录将自动失效。
           </div>
         </div>
       </el-form-item>
@@ -118,7 +118,7 @@
       </el-button>
     </template>
 
-    <DirPicker v-model="pickerVisible" :title="pickerTitle" @pick="onPickDir" />
+    <DirPicker v-model="pickerVisible" :title="pickerTitle" :memory-key="`auto-move-rule-${pickerKind}`" @pick="onPickDir" />
   </el-dialog>
 </template>
 

@@ -3,9 +3,9 @@
   <el-dialog
     v-model="manualDialog.open"
     title="手动添加转存"
-    width="min(540px, calc(100vw - 36px))"
+    width="min(520px, calc(100vw - 48px))"
     align-center
-    class="pc-dialog"
+   
     :close-on-click-modal="!manualDialog.submitting"
     :close-on-press-escape="!manualDialog.submitting"
     :show-close="!manualDialog.submitting"
@@ -57,7 +57,7 @@
     </template>
   </el-dialog>
 
-  <DirPicker v-model="manualDirPicker" title="选择手动转存目标目录" @pick="onPickManualDir" />
+  <DirPicker v-model="manualDirPicker" title="选择手动转存目标目录" memory-key="manual-transfer-dir" @pick="onPickManualDir" />
 </template>
 
 <script setup>

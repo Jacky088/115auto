@@ -1,7 +1,7 @@
 <template>
   <div class="saas-hero-bg setup-bg">
     <el-card class="setup-card">
-      <h2 style="margin-top: 0">🎉 初始化向导</h2>
+      <h2 style="margin-top: 0">初始化向导</h2>
       <el-steps :active="step" align-center finish-status="success" style="margin-bottom: 24px">
         <el-step title="115 扫码登录" />
         <el-step title="TG 接入方式" />
@@ -23,8 +23,8 @@
                  @click="createQr" @keydown.enter="createQr" @keydown.space.prevent="createQr">
               <img :src="qrSvgUrl" alt="115 登录二维码">
             </div>
-            <p v-if="qr.err" class="qr-err">❌ {{ qr.err }}</p>
-            <p v-else-if="qr.scanned" style="color: var(--el-color-success); margin: 4px">✅ 已扫描，请在手机上确认</p>
+            <p v-if="qr.err" class="qr-err">{{ qr.err }}</p>
+            <p v-else-if="qr.scanned" style="color: var(--el-color-success); margin: 4px">已扫描，请在手机上确认</p>
             <p v-else style="color: var(--text-muted); font-size: var(--fs-caption); margin: 4px">点击二维码可刷新</p>
           </template>
           <el-button v-else type="primary" @click="createQr">生成二维码</el-button>
@@ -66,7 +66,7 @@
               重新登录 / 测试
             </el-button>
           </div>
-          <div v-if="!ub.connected" class="tip-box is-warn" style="margin-top: 10px">⚠️ 未完成 Userbot 登录时「下一步」不可点击</div>
+          <div v-if="!ub.connected" class="tip-box is-warn" style="margin-top: 10px">未完成 Userbot 登录时「下一步」不可点击</div>
         </div>
         <div class="btn-row end" style="margin-top: 16px">
           <el-button @click="step = 0">上一步</el-button>
@@ -99,7 +99,7 @@
             全盘转存：转存全部资源；仅订阅：仅转存命中订阅关键词的内容（后续可在「账号管理」调整）。
           </div>
           <div v-if="wizardSubOnly === null" class="tip-box is-warn" style="margin-top: 6px">
-            ⚠️ 请先选择订阅模式
+            请先选择订阅模式
           </div>
         </div>
         <!-- both 模式：逐行指定接入方式（默认网页轮询；私密频道请选 Userbot） -->
@@ -167,7 +167,7 @@
     <CookieImportDialog v-model="cookieVisible" @success="onCookieImported" />
 
     <!-- Userbot 登录弹窗：选择 Userbot 模式后必须登录 TG 账号，否则校验不通过 -->
-    <el-dialog v-model="ubDialog" title="登录 Telegram Userbot" :width="'min(500px, calc(100vw - 36px))'" align-center
+    <el-dialog v-model="ubDialog" title="登录 Telegram Userbot" :width="'min(520px, calc(100vw - 48px))'" align-center
                destroy-on-close :close-on-click-modal="false">
       <UserbotLogin compact @update="onUbUpdate" />
       <template #footer>

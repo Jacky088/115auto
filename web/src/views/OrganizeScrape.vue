@@ -1,5 +1,11 @@
 <template>
   <div class="media-page" v-loading="pageLoading">
+    <PageHeader
+      title="媒体中心"
+      icon="spark"
+      tone="purple"
+      desc="目录整理、媒体刮削、STRM 生成、重复清理与策略设置"
+    />
     <!-- 顶部状态加载失败或系统运行状态联动警告 -->
     <el-alert
       v-if="statusLoadError"

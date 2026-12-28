@@ -6,7 +6,7 @@
   <div class="pipe-node">
     <div class="pipe-box">
       <div class="pipe-head has-body">
-        <div class="pipe-title">整理规则</div>
+        <div class="pipe-title"><SoftIcon name="layers" tone="purple" size="sm" />整理规则</div>
         <div class="step-ops">
           <el-button type="primary" size="small" @click="openOrganizeRuleDialog()">+ 添加整理规则</el-button>
         </div>
@@ -35,10 +35,12 @@
             <el-switch :model-value="!!row.enabled" size="small" @change="(v) => toggleRuleEnabled(row, v)" />
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="120" align="center">
+        <el-table-column label="操作" width="104" align="center">
           <template #default="{ row }">
-            <el-button link type="primary" size="small" @click="openOrganizeRuleDialog(row)">编辑</el-button>
-            <el-button link type="danger" size="small" @click="confirmDelRule(row.id)">删除</el-button>
+            <div class="table-actions">
+              <el-button link type="primary" size="small" @click="openOrganizeRuleDialog(row)">编辑</el-button>
+              <el-button link type="danger" size="small" @click="confirmDelRule(row.id)">删除</el-button>
+            </div>
           </template>
         </el-table-column>
       </el-table>
@@ -72,17 +74,16 @@
   <div class="pipe-node">
     <div class="pipe-box">
       <div class="pipe-head">
-        <div class="pipe-title">执行控制</div>
+        <div class="pipe-title"><SoftIcon name="play" tone="blue" size="sm" />执行控制</div>
         <div class="step-actions">
           <el-tag
             v-if="status.schedule?.organize_enabled"
             type="success"
             effect="plain"
-            size="small"
-            style="cursor: pointer"
+            class="clickable-tag"
             @click="switchTab('settings')"
           >
-            ⏰ 定时已开启（{{ status.schedule.organize_type === 'fixed_times' ? '固定时段' : `每 ${status.schedule.organize_hours || 12} 小时` }}）
+            定时已开启（{{ status.schedule.organize_type === 'fixed_times' ? '固定时段' : `每 ${status.schedule.organize_hours || 12} 小时` }}）
           </el-tag>
           <template v-else>
             <el-tag type="info" effect="plain" size="small">定时未开启</el-tag>
@@ -92,7 +93,7 @@
             启用规则 {{ activeOrganizeRules.length }} 条 · 上次运行：{{ status.last_run.organize ? fmtTime(status.last_run.organize) : '尚未执行' }}
           </span>
           <el-button size="default" :disabled="organizeBtnDisabled || startingOrganize" :loading="previewing" @click="openPreview">
-            🔍 预览整理效果
+            预览整理效果
           </el-button>
           <el-tooltip :content="organizeBtnTip" :disabled="!organizeBtnDisabled && !previewing" placement="top">
             <span>
@@ -103,7 +104,7 @@
                 :loading="startingOrganize || status.gate.organize_running"
                 @click="runOrganize"
               >
-                🚀 运行目录整理
+                运行目录整理
               </el-button>
             </span>
           </el-tooltip>
@@ -111,7 +112,7 @@
       </div>
 
       <div v-if="!organizeEnabled" class="tip-box is-warn mt12" style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap">
-        <span>⚠️ 「目录整理」功能总开关已关闭，手动预览/执行与后台定时整理均已停用。</span>
+        <span>「目录整理」功能总开关已关闭，手动预览/执行与后台定时整理均已停用。</span>
         <el-button type="primary" plain size="small" @click="switchTab('settings')">前往开启 →</el-button>
       </div>
       <div v-if="status.gate.active_mode === 'organize'" class="running-banner">
@@ -139,7 +140,7 @@
   <div class="pipe-node">
     <div class="pipe-box pipe-ledger">
       <div class="pipe-head has-body">
-        <div class="pipe-title">最近一轮整理战报</div>
+        <div class="pipe-title"><SoftIcon name="clock" tone="green" size="sm" />最近一轮整理战报</div>
         <div class="step-ops">
           <el-button
             v-if="!latestReport.empty && latestReport.active_count > 0"
@@ -149,9 +150,9 @@
             :loading="undoingBatch"
             @click="undoBatch(latestReport.batch_id)"
           >
-            ↩️ 撤销本轮整理
+            撤销本轮整理
           </el-button>
-          <el-button size="small" plain @click="loadRecords">🔄 刷新</el-button>
+          <el-button size="small" plain @click="loadRecords">刷新</el-button>
           <el-button link type="primary" size="small" @click="$router.push('/transfers?tab=organize')">
             查看详细整理记录 →
           </el-button>
@@ -185,7 +186,7 @@
         <el-table v-if="latestReport.groups && latestReport.groups.length" :data="latestReport.groups" stripe size="small" class="pc-only-table">
           <el-table-column label="作品 / 剧集" min-width="200" show-overflow-tooltip>
             <template #default="{ row }">
-              <span>{{ row.media_type === 'tv' ? '📺' : '🎬' }} {{ row.title }}</span>
+              <span><SoftIcon :name="row.media_type === 'tv' ? 'tv' : 'video'" :tone="row.media_type === 'tv' ? 'sub' : 'blue'" size="sm" style="margin-right:6px;vertical-align:middle" />{{ row.title }}</span>
               <span v-if="row.year" class="step-meta"> ({{ row.year }})</span>
             </template>
           </el-table-column>
@@ -200,7 +201,7 @@
         <div v-if="latestReport.groups && latestReport.groups.length" class="mobile-card-list">
           <div v-for="(row, idx) in latestReport.groups" :key="row.target_disp || idx" class="m-card-item">
             <div class="m-card-head">
-              <div class="m-card-title">{{ row.media_type === 'tv' ? '📺' : '🎬' }} {{ row.title }}<span v-if="row.year" class="step-meta"> ({{ row.year }})</span></div>
+              <div class="m-card-title title-with-soft"><SoftIcon :name="row.media_type === 'tv' ? 'tv' : 'video'" :tone="row.media_type === 'tv' ? 'sub' : 'blue'" size="sm" /><span class="m-title-text">{{ row.title }}<span v-if="row.year" class="step-meta"> ({{ row.year }})</span></span></div>
               <el-tag size="small" effect="plain">{{ row.count }} {{ row.media_type === 'tv' ? '集' : (row.is_bdmv ? '套' : '部') }}</el-tag>
             </div>
             <div class="m-card-sub">目标：{{ row.target_disp }}<span v-if="row.sub_count > 0">（含 {{ row.sub_count }} 字幕）</span></div>

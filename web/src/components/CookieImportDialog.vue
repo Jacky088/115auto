@@ -1,5 +1,5 @@
 <template>
-  <el-dialog :model-value="modelValue" title="手动导入 115 Cookie" :width="'min(600px, calc(100vw - 36px))'" align-center
+  <el-dialog :model-value="modelValue" title="手动导入 115 Cookie" :width="'min(720px, calc(100vw - 48px))'" align-center
              destroy-on-close :close-on-click-modal="false" @update:model-value="emitVisible" @open="cookie = ''" @close="cookie = ''">
     <el-alert type="info" :closable="false" show-icon class="ci-scene">
       <template #title>适用场景：服务器在海外/机房，扫码确认后被 115 风控拦截</template>
@@ -13,7 +13,7 @@
     </el-alert>
     <el-input v-model="cookie" type="textarea" :rows="5"
               placeholder="UID=xxx;CID=xxx;SEID=xxx" class="ci-input" />
-    <div class="tip-box is-warn" style="margin-top: 10px">⚠️ Cookie 等同于账号登录凭证，仅保存在你服务器的 data/ 目录，请勿泄露给他人。</div>
+    <div class="tip-box is-warn" style="margin-top: 10px">Cookie 等同于账号登录凭证，仅保存在你服务器的 data/ 目录，请勿泄露给他人。</div>
     <template #footer>
       <div class="ci-footer">
         <el-button @click="emitVisible(false)">取消</el-button>
